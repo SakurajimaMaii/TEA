@@ -1,9 +1,9 @@
 import type { StandardSchemaWithJSON } from "@modelcontextprotocol/server";
 import { z } from "zod/v4";
-import { DeviceError, TARGET_PLATFORMS } from "./device/types.js";
+import { DeviceError, EXPOSED_PLATFORMS } from "./device/types.js";
 import { portablePattern } from "./text.js";
 
-export const PlatformSchema = z.enum(TARGET_PLATFORMS);
+export const PlatformSchema = z.enum(EXPOSED_PLATFORMS);
 
 export function validateOpenUrl(raw: string): string {
   const url = raw.trim();

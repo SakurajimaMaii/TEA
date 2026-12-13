@@ -5,6 +5,8 @@ import { TimelineEvent } from "../timeline.js";
 
 export const TARGET_PLATFORMS = ["android", "ios-simulator", "ios-device"] as const;
 export type TargetPlatform = (typeof TARGET_PLATFORMS)[number];
+export const EXPOSED_PLATFORMS = ["android", "ios-simulator"] as const;
+export type ExposedPlatform = (typeof EXPOSED_PLATFORMS)[number];
 export type OsFamily = "android" | "ios";
 
 export function platformOsFamily(platform: TargetPlatform | OsFamily): OsFamily {
@@ -32,6 +34,7 @@ export interface PlatformCapabilities {
   readonly supportedKeys: readonly PressKey[];
   readonly supportsAppEntry: boolean;
   readonly supportsInputAppend: boolean;
+  readonly supportsElementRef: boolean;
 }
 
 export interface PrepareResult {
@@ -41,6 +44,7 @@ export interface PrepareResult {
 
 export type DeviceOp =
   | "find_elements"
+  | "resolve_ref"
   | "click_element"
   | "click_screen"
   | "long_press"
@@ -49,6 +53,20 @@ export type DeviceOp =
   | "press_key"
   | "wait_transient"
   | "landing";
+
+/**
+ * Replaces a leading host `homeDir` prefix with `"~"` so MCP-facing diagnostics
+ * and traces never expose the local OS username.
+ */
+export function redactHomePath(rawPath: string, homeDir: string): string {
+  const trimmedHome = homeDir.replace(/\/+$/, "");
+  if (!trimmedHome) return rawPath;
+  if (rawPath === trimmedHome) return "~";
+  if (rawPath.startsWith(`${trimmedHome}/`)) {
+    return `~${rawPath.slice(trimmedHome.length)}`;
+  }
+  return rawPath;
+}
 
 export interface TransientWaitResult {
   matched: boolean;
@@ -98,11 +116,9 @@ export class DeviceError extends Error {
 }
 
 export const HELPER_SETUP_SCRIPT_REL_PATH = "<tea_skill_dir>/scripts/setup-helper.mjs";
-export const HELPER_SETUP_COMMAND_TEMPLATE =
-  `node ${HELPER_SETUP_SCRIPT_REL_PATH} --platform <platform> [--device <id>]`;
 
 export function formatHelperSetupCommand(
-  platform: TargetPlatform,
+  platform: ExposedPlatform,
   deviceId?: string | null,
 ): string {
   const trimmedDevice = deviceId?.trim();
@@ -117,10 +133,18 @@ export function helperSetupRequiredError(
   reason: string,
   deviceId?: string | null,
 ): DeviceError {
+  if (platform === "ios-device") {
+    const trimmedDevice = deviceId?.trim();
+    const deviceArg = trimmedDevice ? `, device: ${JSON.stringify(trimmedDevice)}` : "";
+    return DeviceError.failure(
+      "helper_setup_required",
+      `${reason} Build the unsigned device helper via \`apps/ios-helper/scripts/build-device-unsigned.sh\` and run internal \`runHelperSetup({ platform: "ios-device"${deviceArg} })\` in \`mcp_server/src/device/setup.ts\` (\`ios-device\` is not exposed in \`setup-helper.mjs\`).`,
+    );
+  }
   const cmd = formatHelperSetupCommand(platform, deviceId);
   return DeviceError.failure(
     "helper_setup_required",
-    `${reason} Run \`${cmd}\` in a terminal to prepare/install the helper with live progress, then retry \`preflight\`.`,
+    `${reason} Setup command: \`${cmd}\``,
   );
 }
 
@@ -255,6 +279,23 @@ export interface Connection {
   token?: string;
 }
 
+export interface ProviderRuntimeInfo {
+  hardwareKeyboardConnected?: boolean | null;
+}
+
+export interface DisplayMetrics {
+  width: number;
+  height: number;
+}
+
+export interface FindElementsCaptureResult {
+  matches: string;
+  /** Foreground page/app identifier captured atomically with `matches`, if supplied by the provider. */
+  page?: string | null;
+  /** Display dimensions captured atomically with `matches`, if supplied by the provider. */
+  geometry?: DisplayMetrics | null;
+}
+
 export interface AccessibilityReadinessResult {
   ready: boolean;
   app: string | null;
@@ -281,6 +322,12 @@ export interface DeviceProvider {
   capabilities(): PlatformCapabilities;
   prepare(requested?: string | null): Promise<PrepareResult>;
   dispose?(c: Connection): Promise<void>;
+  runtimeInfo?(c: Connection): Promise<ProviderRuntimeInfo | null>;
+  displayMetrics?(c: Connection): Promise<DisplayMetrics | null>;
+  findElements?(
+    c: Connection,
+    body: Record<string, unknown>,
+  ): Promise<FindElementsCaptureResult>;
   drainBufferedEvents?(
     c: Connection,
     toDeviceEpochMs: (hostEpochMs: number) => number,
@@ -291,7 +338,7 @@ export interface DeviceProvider {
     c: Connection,
     targetAppId?: string | null,
   ): Promise<AccessibilityReadinessResult>;
-  tree(c: Connection, system?: boolean, targetAppId?: string | null): Promise<TreeResult>;
+  tree(c: Connection, system?: boolean): Promise<TreeResult>;
   shot(c: Connection): Promise<Frame>;
   apps(c: Connection, includeSystemApps: boolean): Promise<AppInfo[]>;
   launch(c: Connection, appId: string, entry?: string): Promise<string>;

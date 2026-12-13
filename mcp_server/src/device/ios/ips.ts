@@ -8,7 +8,6 @@ import {
   Connection,
   CrashReport,
   WatchdogReport,
-  pkgMatchesTracked,
 } from "../types.js";
 import { asRecord, asTextOutput, nonEmptyString, parseJsonObject } from "./process.js";
 
@@ -41,6 +40,7 @@ export interface IpsDiagnosticsScannerOptions {
   fallbackCrashSummary?: string;
   resolveReportsDir: (c: Connection) => string | Promise<string>;
   matchesConnection?: (diag: ParsedIpsReport, c: Connection) => boolean;
+  excludedApps?: (c: Connection) => ReadonlySet<string> | undefined;
   readDir?: (dirPath: string) => Promise<string[]>;
   readFile?: (filePath: string, encoding?: BufferEncoding) => Promise<string | Buffer>;
   stat?: (filePath: string) => Promise<{
@@ -48,6 +48,37 @@ export interface IpsDiagnosticsScannerOptions {
     isDirectory(): boolean;
     mtimeMs: number;
   }>;
+}
+
+/**
+ * Returns true if `app` belongs to TEA's own iOS helper / XCTest runner (or any
+ * caller-supplied helper bundle IDs), so helper diagnostics never masquerade as
+ * target-app crashes or watchdogs.
+ */
+export function isTeaHelperAppId(
+  app: string,
+  extraExcluded?: ReadonlySet<string>,
+): boolean {
+  const normalized = app.trim().toLowerCase();
+  if (!normalized) return false;
+  if (
+    normalized === "dev.tea.helper" ||
+    normalized.startsWith("dev.tea.helper.") ||
+    normalized === "dev.tea.ioshelper" ||
+    normalized.startsWith("dev.tea.ioshelper.") ||
+    normalized.endsWith(".xctrunner")
+  ) {
+    return true;
+  }
+  if (extraExcluded && extraExcluded.size > 0) {
+    if (extraExcluded.has(app.trim())) return true;
+    for (const item of extraExcluded) {
+      if (item.trim().toLowerCase() === normalized) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 function parseIpsTimestampMs(raw: unknown): number | null {
@@ -425,6 +456,7 @@ export class IpsDiagnosticsScanner {
     );
     const recent = statted.slice(-MAX_IPS_FILES_PER_SCAN);
 
+    const excludedApps = this.opts.excludedApps?.(c);
     const parsedList: ParsedIpsReport[] = [];
     for (const { fullPath, mtimeMs } of recent) {
       let diag: ParsedIpsReport | null;
@@ -456,6 +488,7 @@ export class IpsDiagnosticsScanner {
 
       if (!diag) continue;
       if (!this.matchesExpectedPlatform(diag, c)) continue;
+      if (isTeaHelperAppId(diag.report.app, excludedApps)) continue;
       parsedList.push(diag);
     }
 
@@ -492,22 +525,22 @@ export class IpsDiagnosticsScanner {
   async pollWatchdogs(
     c: Connection,
     sinceEpochMs: number,
-    trackedPackages: ReadonlySet<string>,
   ): Promise<{ reports: WatchdogReport[]; maxEpochMs: number | null }> {
     const diagnostics = await this.scan(c);
     const watchdogs = diagnostics
       .filter(
         (d): d is Extract<ParsedIpsReport, { kind: "watchdog" }> =>
-          d.kind === "watchdog" &&
-          d.report.timestampMs > sinceEpochMs &&
-          pkgMatchesTracked(d.report.app, trackedPackages),
+          d.kind === "watchdog" && d.report.timestampMs > sinceEpochMs,
       )
       .map((d) => d.report);
 
-    const maxEpochMs =
-      watchdogs.length > 0
-        ? watchdogs.reduce((max, w) => Math.max(max, w.timestampMs), watchdogs[0]!.timestampMs)
-        : null;
+    if (watchdogs.length === 0) {
+      return { reports: [], maxEpochMs: null };
+    }
+    const maxEpochMs = watchdogs.reduce(
+      (max, w) => Math.max(max, w.timestampMs),
+      watchdogs[0]!.timestampMs,
+    );
     const bounded =
       watchdogs.length > MAX_REPORTS_PER_POLL
         ? watchdogs.slice(watchdogs.length - MAX_REPORTS_PER_POLL)

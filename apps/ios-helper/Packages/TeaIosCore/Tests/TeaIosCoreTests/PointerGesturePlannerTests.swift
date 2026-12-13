@@ -64,7 +64,7 @@ final class PointerGesturePlannerTests: XCTestCase {
             XCTAssertEqual((err as? HelperCommandError)?.code, .badRequest)
         }
 
-        // Mismatched expected geometry -> .screenGeometryChanged
+        // Mismatched expected geometry -> .screenGeometryChanged with pure-fact detail.
         XCTAssertThrowsError(
             try PointerGesturePlanner.planClickScreen(
                 ClickScreenRequest(x: 10, y: 10, description: "Btn", expected_width: 1000, expected_height: 2000),
@@ -74,7 +74,9 @@ final class PointerGesturePlannerTests: XCTestCase {
                 rotation: 0
             )
         ) { err in
-            XCTAssertEqual((err as? HelperCommandError)?.code, .screenGeometryChanged)
+            let cmdErr = err as? HelperCommandError
+            XCTAssertEqual(cmdErr?.code, .screenGeometryChanged)
+            XCTAssertFalse(cmdErr?.message.contains("re-observe") ?? true)
         }
 
         // Out-of-bounds px -> .badRequest
@@ -104,8 +106,8 @@ final class PointerGesturePlannerTests: XCTestCase {
         }
     }
 
-    func testSwipeDurationClampingZeroAntiFlingHoldAndDegeneratePress() throws {
-        // Normal swipe: liftOffsetSec == moveOffsetSec (zero anti-fling hold).
+    func testSwipeDurationClampingAntiFlingEndHoldAndDegeneratePress() throws {
+        // Normal swipe: pressDuration=0.0 (via moveOffsetSec) + 0.18s anti-fling end hold before touch-up.
         let fastSwipe = try PointerGesturePlanner.planSwipe(
             SwipeRequest(x1: 300, y1: 1800, x2: 300, y2: 600, duration: 10),
             screenWidthPx: 1179,
@@ -116,10 +118,14 @@ final class PointerGesturePlannerTests: XCTestCase {
         XCTAssertEqual(fastSwipe.startPt, IosPointPt(x: 100, y: 600))
         XCTAssertEqual(fastSwipe.endPt, IosPointPt(x: 100, y: 200))
         XCTAssertEqual(fastSwipe.moveOffsetSec ?? -1, 0.05, accuracy: 0.0001)
-        XCTAssertEqual(fastSwipe.liftOffsetSec, fastSwipe.moveOffsetSec ?? -1, accuracy: 0.000001)
+        XCTAssertEqual(
+            fastSwipe.liftOffsetSec,
+            (fastSwipe.moveOffsetSec ?? -1) + PointerGesturePlanner.defaultSwipeEndHoldSec,
+            accuracy: 0.000001
+        )
         XCTAssertEqual(fastSwipe.portraitInterfaceOrientation, 1)
 
-        // Upper clamp to 5000ms.
+        // Upper clamp to 5000ms drag + anti-fling end hold.
         let slowSwipe = try PointerGesturePlanner.planSwipe(
             SwipeRequest(x1: 300, y1: 1800, x2: 300, y2: 600, duration: 99_000),
             screenWidthPx: 1179,
@@ -128,7 +134,11 @@ final class PointerGesturePlannerTests: XCTestCase {
             rotation: 0
         )
         XCTAssertEqual(slowSwipe.moveOffsetSec ?? -1, 5.0, accuracy: 0.0001)
-        XCTAssertEqual(slowSwipe.liftOffsetSec, 5.0, accuracy: 0.0001)
+        XCTAssertEqual(
+            slowSwipe.liftOffsetSec,
+            5.0 + PointerGesturePlanner.defaultSwipeEndHoldSec,
+            accuracy: 0.0001
+        )
 
         // Zero-distance swipe degrades cleanly to stationary hold (no moveToPoint).
         let zeroDist = try PointerGesturePlanner.planSwipe(
@@ -248,5 +258,97 @@ final class PointerGesturePlannerTests: XCTestCase {
         XCTAssertEqual(rotated.startPt.y, 100, accuracy: 0.01)
         XCTAssertEqual(rotated.endPt?.x ?? -1, 393 - 150, accuracy: 0.01)
         XCTAssertEqual(rotated.endPt?.y ?? -1, 300, accuracy: 0.01)
+    }
+
+    func testLandscape2556x1179AtRotation90And270ForTapClickScreenAndSwipe() throws {
+        // iPhone landscape physical dimensions: 2556x1179 @ 3x -> 852x393 pt.
+        let tap90 = PointerGesturePlanner.planTap(
+            atScreenPt: IosPointPt(x: 600, y: 120),
+            screenSizePt: IosSizePt(width: 852, height: 393),
+            rotation: 90
+        )
+        XCTAssertEqual(tap90.startPt.x, 393 - 120, accuracy: 0.001)
+        XCTAssertEqual(tap90.startPt.y, 600, accuracy: 0.001)
+        XCTAssertEqual(tap90.portraitInterfaceOrientation, 1)
+
+        let tap270 = PointerGesturePlanner.planTap(
+            atScreenPt: IosPointPt(x: 600, y: 120),
+            screenSizePt: IosSizePt(width: 852, height: 393),
+            rotation: 270
+        )
+        XCTAssertEqual(tap270.startPt.x, 120, accuracy: 0.001)
+        XCTAssertEqual(tap270.startPt.y, 852 - 600, accuracy: 0.001)
+        XCTAssertEqual(tap270.portraitInterfaceOrientation, 1)
+
+        // Matching landscape expected_width/expected_height succeeds without screenGeometryChanged.
+        let click90 = try PointerGesturePlanner.planClickScreen(
+            ClickScreenRequest(
+                x: 1800,
+                y: 360,
+                unit: "px",
+                description: "Landscape button",
+                expected_width: 2556,
+                expected_height: 1179
+            ),
+            screenWidthPx: 2556,
+            screenHeightPx: 1179,
+            scale: 3.0,
+            rotation: 90
+        )
+        XCTAssertEqual(click90.startPt.x, 393 - 120, accuracy: 0.001)
+        XCTAssertEqual(click90.startPt.y, 600, accuracy: 0.001)
+        XCTAssertEqual(click90.portraitInterfaceOrientation, 1)
+
+        let click270 = try PointerGesturePlanner.planClickScreen(
+            ClickScreenRequest(
+                x: 1800,
+                y: 360,
+                unit: "px",
+                description: "Landscape button",
+                expected_width: 2556,
+                expected_height: 1179
+            ),
+            screenWidthPx: 2556,
+            screenHeightPx: 1179,
+            scale: 3.0,
+            rotation: 270
+        )
+        XCTAssertEqual(click270.startPt.x, 120, accuracy: 0.001)
+        XCTAssertEqual(click270.startPt.y, 852 - 600, accuracy: 0.001)
+        XCTAssertEqual(click270.portraitInterfaceOrientation, 1)
+
+        // Stale portrait expected geometry against live landscape metrics still fails cleanly.
+        XCTAssertThrowsError(
+            try PointerGesturePlanner.planClickScreen(
+                ClickScreenRequest(
+                    x: 300,
+                    y: 300,
+                    unit: "px",
+                    description: "Stale portrait tap",
+                    expected_width: 1179,
+                    expected_height: 2556
+                ),
+                screenWidthPx: 2556,
+                screenHeightPx: 1179,
+                scale: 3.0,
+                rotation: 90
+            )
+        ) { err in
+            XCTAssertEqual((err as? HelperCommandError)?.code, .screenGeometryChanged)
+        }
+
+        // Landscape swipe at rotation 270° inverts both endpoints into SpringBoard portrait space.
+        let swipe270 = try PointerGesturePlanner.planSwipe(
+            SwipeRequest(x1: 300, y1: 150, x2: 900, y2: 450, duration: 400),
+            screenWidthPx: 2556,
+            screenHeightPx: 1179,
+            scale: 3.0,
+            rotation: 270
+        )
+        XCTAssertEqual(swipe270.startPt.x, 50, accuracy: 0.01)
+        XCTAssertEqual(swipe270.startPt.y, 852 - 100, accuracy: 0.01)
+        XCTAssertEqual(swipe270.endPt?.x ?? -1, 150, accuracy: 0.01)
+        XCTAssertEqual(swipe270.endPt?.y ?? -1, 852 - 300, accuracy: 0.01)
+        XCTAssertEqual(swipe270.portraitInterfaceOrientation, 1)
     }
 }

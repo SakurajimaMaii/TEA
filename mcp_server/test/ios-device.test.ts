@@ -464,6 +464,7 @@ describe("IosDeviceProvider", () => {
       supportedKeys: ["home", "enter", "backspace"],
       supportsAppEntry: false,
       supportsInputAppend: false,
+      supportsElementRef: true,
     });
 
     const prepared = await h.provider.prepare();
@@ -626,26 +627,41 @@ describe("IosDeviceProvider", () => {
 
     // 7. Missing unsigned .ipa -> helper_setup_required (NEVER compiles or installs inside preflight)
     const noIpaHarness = createHarness({ createIpa: false });
-    await expect(noIpaHarness.provider.prepare()).rejects.toMatchObject({
-      code: "helper_setup_required",
-      message: expect.stringMatching(/setup-helper\.mjs --platform ios-device/),
+    await expect(noIpaHarness.provider.prepare()).rejects.toSatisfy((err: unknown) => {
+      expect(err).toBeInstanceOf(DeviceError);
+      const de = err as DeviceError;
+      expect(de.code).toBe("helper_setup_required");
+      expect(de.message).toContain("build-device-unsigned.sh");
+      expect(de.message).toContain('runHelperSetup({ platform: "ios-device"');
+      expect(de.message).not.toContain("setup-helper.mjs --platform ios-device");
+      return true;
     });
     expect(noIpaHarness.spawnedCmds).toHaveLength(0);
     expect(noIpaHarness.installedApps).toHaveLength(0);
 
     // 7b. Uncached resign -> helper_setup_required (never codesigns inside preflight)
     const uncachedHarness = createHarness({ resignCacheHit: false });
-    await expect(uncachedHarness.provider.prepare()).rejects.toMatchObject({
-      code: "helper_setup_required",
-      message: expect.stringMatching(/not cached yet[\s\S]*setup-helper\.mjs --platform ios-device/),
+    await expect(uncachedHarness.provider.prepare()).rejects.toSatisfy((err: unknown) => {
+      expect(err).toBeInstanceOf(DeviceError);
+      const de = err as DeviceError;
+      expect(de.code).toBe("helper_setup_required");
+      expect(de.message).toMatch(/not cached yet/);
+      expect(de.message).toContain('runHelperSetup({ platform: "ios-device"');
+      expect(de.message).not.toContain("setup-helper.mjs --platform ios-device");
+      return true;
     });
     expect(uncachedHarness.installedApps).toHaveLength(0);
 
     // 7c. Cached resign but not installed on device -> helper_setup_required (never installs inside preflight)
     const notInstalledHarness = createHarness({ hasInstalledApp: false });
-    await expect(notInstalledHarness.provider.prepare()).rejects.toMatchObject({
-      code: "helper_setup_required",
-      message: expect.stringMatching(/not installed[\s\S]*setup-helper\.mjs --platform ios-device/),
+    await expect(notInstalledHarness.provider.prepare()).rejects.toSatisfy((err: unknown) => {
+      expect(err).toBeInstanceOf(DeviceError);
+      const de = err as DeviceError;
+      expect(de.code).toBe("helper_setup_required");
+      expect(de.message).toMatch(/not installed/);
+      expect(de.message).toContain('runHelperSetup({ platform: "ios-device"');
+      expect(de.message).not.toContain("setup-helper.mjs --platform ios-device");
+      return true;
     });
     expect(notInstalledHarness.installedApps).toHaveLength(0);
 
@@ -1086,7 +1102,7 @@ describe("IosDeviceProvider", () => {
     }
   });
 
-  it("forwards isAccessibilityReady and tree target_app over usbmuxd loopback and propagates HTTP 409 app_not_ready", async () => {
+  it("forwards isAccessibilityReady and tree (without target_app) over usbmuxd loopback and propagates HTTP 409 app_not_ready", async () => {
     const h = createHarness();
     const seenPaths: string[] = [];
     let readyFlag = false;
@@ -1147,7 +1163,7 @@ describe("IosDeviceProvider", () => {
         app: null,
         detail: "com.example.shop is still starting.",
       });
-      await expect(provider.tree(connection, false, "com.example.shop")).rejects.toMatchObject({
+      await expect(provider.tree(connection, false)).rejects.toMatchObject({
         code: "app_not_ready",
       });
 
@@ -1156,15 +1172,318 @@ describe("IosDeviceProvider", () => {
         ready: true,
         app: "com.example.shop",
       });
-      const treeRes = await provider.tree(connection, true, "com.example.shop");
+      const treeRes = await provider.tree(connection, true);
       expect(treeRes.page).toBe("com.example.shop");
 
       expect(seenPaths).toEqual([
         "/accessibility_ready?app_id=com.example.shop",
-        "/tree?target_app=com.example.shop",
+        "/tree",
         "/accessibility_ready",
-        "/tree?system=1&target_app=com.example.shop",
+        "/tree?system=1",
       ]);
+    } finally {
+      await provider.dispose(connection);
+    }
+  });
+
+  it("redacts host homeDir in missing unsigned .ipa preflight errors", async () => {
+    const h = createHarness({ createIpa: false });
+    await expect(h.provider.prepare()).rejects.toSatisfy((err: unknown) => {
+      expect(err).toBeInstanceOf(DeviceError);
+      const de = err as DeviceError;
+      expect(de.code).toBe("helper_setup_required");
+      expect(de.message).not.toContain(h.homeDir);
+      expect(de.message).toContain("cache (~/.TEA/ios-helper/device)");
+      return true;
+    });
+  });
+
+  it("reports untracked app 0x8badf00d watchdogs while excluding resigned runnerBundleId and helperBundleIds from crashes and watchdogs", async () => {
+    const deviceWatermarkMs = Date.parse("2020-05-01T10:00:00Z");
+    const wdTime = "2020-05-01 10:00:08.00 +0000";
+    const crashTime = "2020-05-01 10:00:05.00 +0000";
+
+    const crashBodies = new Map<string, string>([
+      [
+        "Untracked-watchdog.ips",
+        makeDeviceIpsFixture({
+          bundleId: "com.other.Unrelated",
+          pid: 501,
+          captureTime: wdTime,
+          platform: 2,
+          watchdog: true,
+        }),
+      ],
+      [
+        "Runner-watchdog.ips",
+        makeDeviceIpsFixture({
+          bundleId: "com.acme.tea-helper.xctrunner",
+          pid: 502,
+          captureTime: wdTime,
+          platform: 2,
+          watchdog: true,
+        }),
+      ],
+      [
+        "CustomHelper-watchdog.ips",
+        makeDeviceIpsFixture({
+          bundleId: "com.acme.custom-helper.host",
+          pid: 503,
+          captureTime: wdTime,
+          platform: 2,
+          watchdog: true,
+        }),
+      ],
+      [
+        "CustomHelper-crash.ips",
+        makeDeviceIpsFixture({
+          bundleId: "com.acme.custom-helper.host",
+          pid: 504,
+          captureTime: crashTime,
+          platform: 2,
+          watchdog: false,
+        }),
+      ],
+    ]);
+
+    const h = createHarness({
+      pingEpochMs: deviceWatermarkMs,
+      resignOverrides: {
+        runnerBundleId: "com.acme.tea-helper.xctrunner",
+        helperBundleIds: [
+          "com.acme.tea-helper.xctrunner",
+          "com.acme.custom-helper.host",
+          "dev.tea.helper.uitests",
+        ],
+      },
+      crashFiles: [
+        {
+          name: "Untracked-watchdog.ips",
+          relativePath: "Untracked-watchdog.ips",
+          modifiedEpochMs: deviceWatermarkMs + 8_000,
+        },
+        {
+          name: "Runner-watchdog.ips",
+          relativePath: "Runner-watchdog.ips",
+          modifiedEpochMs: deviceWatermarkMs + 8_000,
+        },
+        {
+          name: "CustomHelper-watchdog.ips",
+          relativePath: "CustomHelper-watchdog.ips",
+          modifiedEpochMs: deviceWatermarkMs + 8_000,
+        },
+        {
+          name: "CustomHelper-crash.ips",
+          relativePath: "CustomHelper-crash.ips",
+          modifiedEpochMs: deviceWatermarkMs + 5_000,
+        },
+      ],
+      crashFileBodies: crashBodies,
+    });
+
+    const { connection } = await h.provider.prepare();
+    try {
+      // IosDeviceProvider intentionally omits runtimeInfo (Simulator-only A1 hook)
+      expect((h.provider as { runtimeInfo?: unknown }).runtimeInfo).toBeUndefined();
+
+      const crashes = await h.provider.pollCrashes(connection, deviceWatermarkMs);
+      expect(crashes.reports).toEqual([]);
+
+      const sysEvents = await h.provider.pollSystemEvents(
+        connection,
+        deviceWatermarkMs,
+        new Set(["com.example.shop"]),
+        "com.example.shop",
+        emptyEnvBaseline(),
+      );
+      expect(sysEvents.watchdogs).toHaveLength(1);
+      expect(sysEvents.watchdogs![0]!.app).toBe("com.other.Unrelated");
+      expect(sysEvents.watchdogs![0]!.pid).toBe(501);
+    } finally {
+      await h.provider.dispose(connection);
+    }
+  });
+
+  it("supports displayMetrics() via GET /ping, provider-owned markActionBoundary on launch() only, and findElements() headers + fallback", async () => {
+    const h = createHarness();
+    const timeline: string[] = [];
+    let pingCount = 0;
+    let boundaryStatus = 200;
+    let findMode: "headers_match" | "headers_empty" | "fallback_match" = "headers_match";
+
+    const origFetch = h.provider["helperClient"]["fetchImpl"];
+    const customFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const parsed = new URL(String(input));
+      if (parsed.pathname === "/ping") {
+        pingCount += 1;
+        if (pingCount >= 2) {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              service: "tea-helper",
+              scale: 3,
+              width_pt: 852,
+              height_pt: 393,
+              rotation: 90,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+      }
+      if (parsed.pathname === "/action_boundary") {
+        timeline.push("http:POST:/action_boundary");
+        if (boundaryStatus !== 200) {
+          return new Response(JSON.stringify({ ok: false, error: { code: "not_found", message: "404" } }), {
+            status: boundaryStatus,
+          });
+        }
+        return new Response(JSON.stringify({ ok: true, detail: "action boundary marked" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (
+        parsed.pathname === "/terminate_app" ||
+        parsed.pathname === "/open_url" ||
+        parsed.pathname === "/clipboard" ||
+        parsed.pathname === "/key"
+      ) {
+        timeline.push(`http:POST:${parsed.pathname}`);
+      }
+      if (parsed.pathname === "/find_elements") {
+        if (findMode === "headers_match") {
+          return new Response(
+            '[2556x1179 rotation=90]\n- Button label="Buy" [60,600][1119,720]',
+            {
+              status: 200,
+              headers: {
+                "Content-Type": "text/plain; charset=utf-8",
+                "X-Tea-Active-App": "com.example.shop",
+                "X-Tea-Width": "2556",
+                "X-Tea-Height": "1179",
+              },
+            },
+          );
+        }
+        if (findMode === "headers_empty") {
+          return new Response("", {
+            status: 200,
+            headers: {
+              "Content-Type": "text/plain; charset=utf-8",
+              "X-Tea-Active-App": "com.example.shop",
+              "X-Tea-Width": "1179",
+              "X-Tea-Height": "2556",
+            },
+          });
+        }
+        return new Response(
+          '[1179x2556 rotation=0]\n- Button label="Buy" [60,600][1119,720]',
+          { status: 200 },
+        );
+      }
+      return origFetch(input, init);
+    }) as unknown as typeof globalThis.fetch;
+
+    const origLaunch = h.devicectl.launchProcess;
+    h.devicectl.launchProcess = vi.fn(
+      async (
+        device: string,
+        bundleId: string,
+        opts?: Parameters<DevicectlClient["launchProcess"]>[2],
+      ) => {
+        timeline.push(`devicectl:launch:${bundleId}`);
+        return origLaunch(device, bundleId, opts);
+      },
+    );
+
+    const provider = new IosDeviceProvider({
+      devicectl: h.devicectl,
+      usbmux: h.usbmux,
+      checkResignedRunner: h.checkResignedRunner,
+      spawn: h.spawn,
+      fetch: customFetch,
+      sleep: async () => {},
+      homeDir: () => h.homeDir,
+      tempDir: () => h.tempDir,
+      cwd: () => h.cwd,
+      helperRootDir: () => path.join(h.cwd, "apps", "ios-helper"),
+      env: () => ({}),
+      pingAttempts: 2,
+      pingIntervalMs: 1,
+    });
+
+    const { connection } = await provider.prepare();
+    try {
+      // 1. displayMetrics() hits GET /ping and updates connection dimensions
+      const metrics = await provider.displayMetrics(connection);
+      expect(metrics).toEqual({ width: 2556, height: 1179 });
+      expect(connection.widthPx).toBe(2556);
+      expect(connection.heightPx).toBe(1179);
+
+      // 2. markActionBoundary: launch() only (not stop/openUrl/setClipboard/pressKey), after validation
+      timeline.length = 0;
+      await expect(provider.launch(connection, "com.example.shop", ".Main")).rejects.toMatchObject({
+        code: "invalid_argument",
+      });
+      expect(timeline).toEqual([]);
+
+      await provider.launch(connection, "com.example.shop");
+      await provider.stop(connection, "com.example.shop");
+      await provider.openUrl(connection, "https://example.com");
+      await provider.setClipboard(connection, "abc");
+      await provider.pressKey(connection, "home");
+
+      expect(timeline).toEqual([
+        "http:POST:/action_boundary",
+        "devicectl:launch:com.example.shop",
+        "http:POST:/terminate_app",
+        "http:POST:/open_url",
+        "http:POST:/clipboard",
+        "http:POST:/key",
+      ]);
+
+      // 404 degradation on older helper
+      timeline.length = 0;
+      boundaryStatus = 404;
+      await expect(provider.launch(connection, "com.example.shop")).resolves.toBe(
+        "com.example.shop",
+      );
+      expect(timeline).toEqual([
+        "http:POST:/action_boundary",
+        "devicectl:launch:com.example.shop",
+      ]);
+
+      // Aborted signal stops before devicectl.launchProcess
+      timeline.length = 0;
+      boundaryStatus = 200;
+      const ac = new AbortController();
+      ac.abort(new Error("cancelled"));
+      await expect(
+        runWithAbortSignal(ac.signal, () => provider.launch(connection, "com.example.shop")),
+      ).rejects.toMatchObject({ kind: "timeout" });
+      expect(timeline).toEqual([]);
+
+      // 3. findElements() headers + 0-match empty body + fallback
+      expect(await provider.findElements(connection, { selector: { label: "Buy" } })).toEqual({
+        matches: '[2556x1179 rotation=90]\n- Button label="Buy" [60,600][1119,720]',
+        page: "com.example.shop",
+        geometry: { width: 2556, height: 1179 },
+      });
+
+      findMode = "headers_empty";
+      expect(await provider.findElements(connection, { selector: { label: "Missing" } })).toEqual({
+        matches: "",
+        page: "com.example.shop",
+        geometry: { width: 1179, height: 2556 },
+      });
+
+      findMode = "fallback_match";
+      const fallback = await provider.findElements(connection, { selector: { label: "Buy" } });
+      expect(fallback).toEqual({
+        matches: '[1179x2556 rotation=0]\n- Button label="Buy" [60,600][1119,720]',
+        geometry: { width: 1179, height: 2556 },
+      });
+      expect("page" in fallback).toBe(false);
     } finally {
       await provider.dispose(connection);
     }

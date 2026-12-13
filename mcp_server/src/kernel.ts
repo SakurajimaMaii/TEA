@@ -1,8 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { types as utilTypes } from "node:util";
 import { z } from "zod/v4";
-import { abortableSleep, combineAbortSignals } from "./abort.js";
-import { DeviceError, isIosPlatform, normalizeTreeResult } from "./device/types.js";
+import { abortableSleep, combineAbortSignals, raceWithAbort, runWithAbortSignal } from "./abort.js";
+import {
+  DeviceError,
+  ProviderRuntimeInfo,
+  isIosPlatform,
+  normalizeTreeResult,
+} from "./device/types.js";
 import { HOLD_MS, currentForegroundField, foregroundField } from "./execution.js";
 import { errorDetail } from "./failure.js";
 import { handleMapInspect, handleMapOverview, handleMapRoute } from "./map/index.js";
@@ -226,27 +232,101 @@ export function formatUiTreeThrottleDelay(delayMs: number): string {
   return `delayed ${formatDelaySec(delayMs)} by uiTree throttle`;
 }
 
+function describeRawSelectorFallback(rec: Record<string, unknown>): string {
+  try {
+    const desc = describeCriteria(extractSelector(rec));
+    if (desc) return desc;
+  } catch {
+    // Fall back to direct formatting when one selector field has an invalid type.
+  }
+  const parts: string[] = [];
+  if (rec.matchText !== undefined) {
+    parts.push(`text=${typeof rec.matchText === "string" ? JSON.stringify(rec.matchText) : String(rec.matchText)}`);
+  }
+  if (rec.matchLabel !== undefined) {
+    parts.push(`label=${typeof rec.matchLabel === "string" ? JSON.stringify(rec.matchLabel) : String(rec.matchLabel)}`);
+  }
+  if (rec.matchType !== undefined) {
+    parts.push(`type=${typeof rec.matchType === "string" ? JSON.stringify(rec.matchType) : String(rec.matchType)}`);
+  }
+  if (rec.matchId !== undefined) {
+    parts.push(`id=${typeof rec.matchId === "string" ? JSON.stringify(rec.matchId) : String(rec.matchId)}`);
+  }
+  if (rec.anchorText !== undefined) {
+    parts.push(`anchor=${typeof rec.anchorText === "string" ? JSON.stringify(rec.anchorText) : String(rec.anchorText)}`);
+  }
+  if (rec.matchIndex !== undefined) {
+    parts.push(`index=${String(rec.matchIndex)}`);
+  }
+  if (rec.matchMode !== undefined && rec.matchMode !== "contains") {
+    parts.push(`mode=${String(rec.matchMode)}`);
+  }
+  return parts.join(", ");
+}
+
 function buildFallbackActionLabel(method: string, args: readonly unknown[]): string {
   const first = args[0];
+  if (method === "click") {
+    const second = args[1];
+    const isLongPress =
+      (first && typeof first === "object" && !Array.isArray(first) && (first as Record<string, unknown>).longPress === true) ||
+      (second && typeof second === "object" && !Array.isArray(second) && (second as Record<string, unknown>).longPress === true);
+    const actionName = isLongPress ? "longPress" : "click";
+    if (Array.isArray(first) && first.length === 2) {
+      return `${actionName}(${String(first[0])}, ${String(first[1])})`;
+    }
+    if (first && typeof first === "object") {
+      const rec = first as Record<string, unknown>;
+      const hasRef = rec.ref !== undefined;
+      const hasCoords = rec.x !== undefined || rec.y !== undefined;
+      const selectorDesc = describeRawSelectorFallback(rec);
+      const hasSelector = selectorDesc.length > 0;
+      if (hasCoords && !hasRef && !hasSelector) {
+        return `${actionName}(${String(rec.x)}, ${String(rec.y)})`;
+      }
+      const parts: string[] = [];
+      if (hasRef) {
+        parts.push(
+          `ref=${typeof rec.ref === "string" ? JSON.stringify(rec.ref) : String(rec.ref)}`,
+        );
+      }
+      if (hasCoords) {
+        if (rec.x !== undefined) parts.push(`x=${String(rec.x)}`);
+        if (rec.y !== undefined) parts.push(`y=${String(rec.y)}`);
+      }
+      if (hasSelector) {
+        parts.push(selectorDesc);
+      }
+      if (parts.length > 0) {
+        return `${actionName}(${parts.join(", ")})`;
+      }
+    }
+    return `${actionName}()`;
+  }
   if (typeof first === "string") {
-    return `${method}(${truncateTraceStr(first, 40)})`;
+    return `${method}(${first})`;
   }
   if (Array.isArray(first) && first.length === 2) {
     return `${method}(${String(first[0])},${String(first[1])})`;
   }
   if (first && typeof first === "object") {
-    try {
-      const crit = extractSelector(first as Record<string, unknown>);
-      const desc = describeCriteria(crit);
-      if (desc) return `${method}(${desc})`;
-    } catch {
-      // Ignore invalid selector when forming fallback label.
-    }
+    const selectorDesc = describeRawSelectorFallback(first as Record<string, unknown>);
+    if (selectorDesc) return `${method}(${selectorDesc})`;
     const rec = first as Record<string, unknown>;
-    if (typeof rec.direction === "string") return `${method}(${rec.direction})`;
+    if (typeof rec.ref === "string") return `${method}(ref=${JSON.stringify(rec.ref)})`;
+    if (typeof rec.direction === "string") {
+      if (rec.within && typeof rec.within === "object" && !Array.isArray(rec.within)) {
+        const w = rec.within as Record<string, unknown>;
+        if (w.ref !== undefined) {
+          const refPart = typeof w.ref === "string" ? JSON.stringify(w.ref) : String(w.ref);
+          return `${method}(${rec.direction}, within=ref=${refPart})`;
+        }
+      }
+      return `${method}(${rec.direction})`;
+    }
     if (typeof rec.appId === "string") return `${method}(${rec.appId})`;
-    if (typeof rec.url === "string") return `${method}(${JSON.stringify(truncateTraceStr(rec.url, 40))})`;
-    if (typeof rec.text === "string") return `${method}(${JSON.stringify(truncateTraceStr(rec.text, 40))})`;
+    if (typeof rec.url === "string") return `${method}(${JSON.stringify(rec.url)})`;
+    if (typeof rec.text === "string") return `${method}(${JSON.stringify(rec.text)})`;
     if (typeof rec.key === "string") return `${method}(${rec.key})`;
   }
   return `${method}()`;
@@ -407,6 +487,29 @@ function extractSelectorOrThrow(
   }
 }
 
+const ELEMENT_REF_PATTERN = /^@e[1-9]\d*$/;
+const REF_CLICK_OPT_KEYS = ["ref", "longPress", "timeoutMs"] as const;
+
+function readStrictClickTimeoutMs(obj: Record<string, unknown>): {
+  explicit: boolean;
+  timeoutMs: number;
+} {
+  const rawTimeout = readOptionalNumber(obj, "timeoutMs", "click");
+  if (rawTimeout === undefined) {
+    return { explicit: false, timeoutMs: 0 };
+  }
+  if (!Number.isInteger(rawTimeout) || rawTimeout < 0 || rawTimeout > 500) {
+    throw makeKernelError(
+      DeviceError.failure(
+        "invalid_argument",
+        "click timeoutMs must be an integer between 0 and 500.",
+      ),
+      "click",
+    );
+  }
+  return { explicit: true, timeoutMs: rawTimeout };
+}
+
 const COORD_OPT_KEYS = [
   "unit",
   "description",
@@ -491,7 +594,6 @@ function resolveWithinMatchBounds(
   };
 }
 
-const MAX_TRACE_STR = 120;
 const TRACE_SKIP_KEYS = new Set([
   "tree",
   "matches",
@@ -510,29 +612,77 @@ interface TraceCallContext {
   callSummary?: string;
 }
 
-function truncateTraceStr(val: string, maxLen = MAX_TRACE_STR): string {
-  if (val.length <= maxLen) return val;
-  return `${val.slice(0, maxLen)}...(truncated, total ${val.length} chars)`;
-}
-
-function compactTraceValue(val: unknown, depth = 0): unknown {
+export function sanitizeTraceValue(val: unknown, seen = new WeakSet<object>()): unknown {
   if (val === null || val === undefined) return val;
-  if (typeof val === "string") return truncateTraceStr(val);
-  if (typeof val === "number" || typeof val === "boolean") return val;
-  if (depth >= 3) return "[Object]";
+  if (typeof val === "string" || typeof val === "number" || typeof val === "boolean") {
+    return val;
+  }
+  if (typeof val === "bigint") return String(val);
+  if (
+    Buffer.isBuffer(val) ||
+    ArrayBuffer.isView(val) ||
+    utilTypes.isAnyArrayBuffer(val)
+  ) {
+    return "[Binary]";
+  }
+  if (val instanceof Date || utilTypes.isDate(val)) {
+    const ms = val.getTime();
+    return Number.isFinite(ms) ? val.toISOString() : String(val);
+  }
+  if (val instanceof RegExp || utilTypes.isRegExp(val)) {
+    return String(val);
+  }
   if (Array.isArray(val)) {
-    const slice = val.slice(0, 10).map((item) => compactTraceValue(item, depth + 1));
-    if (val.length > 10) slice.push(`...(+${val.length - 10} more)`);
-    return slice;
+    if (seen.has(val)) return "[Circular]";
+    seen.add(val);
+    const out = val.map((item) => sanitizeTraceValue(item, seen));
+    seen.delete(val);
+    return out;
+  }
+  if (val instanceof Error || utilTypes.isNativeError(val)) {
+    if (seen.has(val)) return "[Circular]";
+    seen.add(val);
+    const out: Record<string, unknown> = {
+      name: val.name,
+      message: val.message,
+    };
+    const errWithCause = val as Error & { cause?: unknown };
+    if (errWithCause.cause !== undefined) {
+      out.cause = sanitizeTraceValue(errWithCause.cause, seen);
+    }
+    for (const [k, v] of Object.entries(val as unknown as Record<string, unknown>)) {
+      if (v === undefined || TRACE_SKIP_KEYS.has(k)) continue;
+      out[k] = sanitizeTraceValue(v, seen);
+    }
+    seen.delete(val);
+    return out;
+  }
+  if (val instanceof Map || utilTypes.isMap(val)) {
+    if (seen.has(val)) return "[Circular]";
+    seen.add(val);
+    const out = Array.from(val.entries(), ([k, v]) => [
+      sanitizeTraceValue(k, seen),
+      sanitizeTraceValue(v, seen),
+    ]);
+    seen.delete(val);
+    return out;
+  }
+  if (val instanceof Set || utilTypes.isSet(val)) {
+    if (seen.has(val)) return "[Circular]";
+    seen.add(val);
+    const out = Array.from(val.values(), (v) => sanitizeTraceValue(v, seen));
+    seen.delete(val);
+    return out;
   }
   if (typeof val === "object") {
+    if (seen.has(val)) return "[Circular]";
+    seen.add(val);
     const out: Record<string, unknown> = {};
-    const entries = Object.entries(val as Record<string, unknown>);
-    for (let i = 0; i < entries.length && i < 20; i += 1) {
-      const [k, v] = entries[i]!;
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
       if (v === undefined || TRACE_SKIP_KEYS.has(k)) continue;
-      out[k] = compactTraceValue(v, depth + 1);
+      out[k] = sanitizeTraceValue(v, seen);
     }
+    seen.delete(val);
     return out;
   }
   return String(val);
@@ -762,7 +912,7 @@ export class TeaKernel {
           args:
             rec.traceCtx.args !== undefined
               ? rec.traceCtx.args
-              : compactTraceValue(rec.args.length <= 1 ? (rec.args[0] ?? {}) : rec.args),
+              : sanitizeTraceValue(rec.args.length <= 1 ? (rec.args[0] ?? {}) : rec.args),
           ...foregroundField(
             rec.boundSession.platform,
             rec.traceCtx.page !== undefined ? rec.traceCtx.page : rec.boundSession.currentPage,
@@ -775,7 +925,7 @@ export class TeaKernel {
             ? { delayed_ms: rec.traceCtx.delayedMs }
             : {}),
           error_code: errorCode,
-          error_msg: truncateTraceStr(errorMsg, 300),
+          error_msg: errorMsg,
         });
       }
       if (!TIMELINE_EXCLUDED_METHODS.has(rec.method)) {
@@ -837,7 +987,7 @@ export class TeaKernel {
           args:
             traceCtx.args !== undefined
               ? traceCtx.args
-              : compactTraceValue(args.length <= 1 ? (args[0] ?? {}) : args),
+              : sanitizeTraceValue(args.length <= 1 ? (args[0] ?? {}) : args),
           ...foregroundField(
             boundSession.platform,
             traceCtx.page !== undefined ? traceCtx.page : boundSession.currentPage,
@@ -847,9 +997,7 @@ export class TeaKernel {
           ...(traceCtx.shot ? { shot: traceCtx.shot } : {}),
           ...(traceCtx.tree ? { tree: traceCtx.tree } : {}),
           ...(traceCtx.delayedMs && traceCtx.delayedMs > 0 ? { delayed_ms: traceCtx.delayedMs } : {}),
-          ...(traceCtx.actionWarning !== undefined
-            ? { warning: truncateTraceStr(traceCtx.actionWarning, 300) }
-            : {}),
+          ...(traceCtx.actionWarning !== undefined ? { warning: traceCtx.actionWarning } : {}),
           ...(traceCtx.result !== undefined ? { result: traceCtx.result } : {}),
         });
       }
@@ -891,7 +1039,7 @@ export class TeaKernel {
           args:
             traceCtx.args !== undefined
               ? traceCtx.args
-              : compactTraceValue(args.length <= 1 ? (args[0] ?? {}) : args),
+              : sanitizeTraceValue(args.length <= 1 ? (args[0] ?? {}) : args),
           ...foregroundField(
             boundSession.platform,
             traceCtx.page !== undefined ? traceCtx.page : boundSession.currentPage,
@@ -902,7 +1050,7 @@ export class TeaKernel {
           ...(traceCtx.tree ? { tree: traceCtx.tree } : {}),
           ...(traceCtx.delayedMs && traceCtx.delayedMs > 0 ? { delayed_ms: traceCtx.delayedMs } : {}),
           ...(rawCode ? { error_code: rawCode } : {}),
-          error_msg: truncateTraceStr(errMsg, 300),
+          error_msg: errMsg,
         });
       }
       if (scope && shouldRecord && !TIMELINE_EXCLUDED_METHODS.has(method)) {
@@ -988,7 +1136,7 @@ export class TeaKernel {
     }
   }
 
-  getCapabilities(traceCtx?: TraceCallContext) {
+  async getCapabilities(traceCtx?: TraceCallContext) {
     const active = this.server.sessions.getActive();
     const caps = active ? active.provider.capabilities() : null;
     const fgField = active
@@ -1002,6 +1150,29 @@ export class TeaKernel {
             ...TEA_METHOD_NAMES.slice(5),
           ]
         : [...TEA_METHOD_NAMES];
+    const activeSignal = this.activeScope?.signal;
+    let runtimeInfo: ProviderRuntimeInfo | null = null;
+    if (active && !active.closed && active.provider.runtimeInfo) {
+      try {
+        runtimeInfo = await raceWithAbort(
+          runWithAbortSignal(activeSignal, () => active.provider.runtimeInfo!(active.connection)),
+          activeSignal,
+          () => DeviceError.timeout("Operation cancelled because the run or session ended."),
+        );
+      } catch (err) {
+        if (activeSignal?.aborted || active.closed) {
+          throw this.kernelError(
+            err instanceof DeviceError
+              ? err
+              : DeviceError.timeout("Operation cancelled because the run or session ended."),
+            "getCapabilities",
+          );
+        }
+        runtimeInfo = null;
+      }
+    }
+    const hasHardwareKeyboardConnected =
+      runtimeInfo?.hardwareKeyboardConnected !== undefined;
     const out = {
       platform: active?.platform ?? null,
       activeSession: active !== null,
@@ -1011,6 +1182,10 @@ export class TeaKernel {
       supportedKeys: caps ? [...caps.supportedKeys] : ([] as PressKey[]),
       supportsAppEntry: caps ? caps.supportsAppEntry : false,
       supportsInputAppend: caps ? caps.supportsInputAppend : false,
+      supportsElementRef: caps ? caps.supportsElementRef : false,
+      ...(hasHardwareKeyboardConnected
+        ? { hardwareKeyboardConnected: runtimeInfo!.hardwareKeyboardConnected }
+        : {}),
       methods,
     };
     if (traceCtx) {
@@ -1022,6 +1197,10 @@ export class TeaKernel {
         supportedKeys: out.supportedKeys,
         supportsAppEntry: out.supportsAppEntry,
         supportsInputAppend: out.supportsInputAppend,
+        supportsElementRef: out.supportsElementRef,
+        ...(hasHardwareKeyboardConnected
+          ? { hardwareKeyboardConnected: runtimeInfo!.hardwareKeyboardConnected }
+          : {}),
       };
     }
     return out;
@@ -1035,7 +1214,7 @@ export class TeaKernel {
     const includeSystem = readOptionalBoolean(opts, "includeSystemApps", "listApps") ?? false;
     const query = readOptionalString(opts, "query", "listApps");
     if (traceCtx) {
-      traceCtx.args = { includeSystem, ...(query ? { query: truncateTraceStr(query) } : {}) };
+      traceCtx.args = { includeSystem, ...(query ? { query } : {}) };
     }
 
     return this.serializeSession(session, async () => {
@@ -1106,7 +1285,7 @@ export class TeaKernel {
     }
     const trimmedAppId = appId.trim();
     if (traceCtx) {
-      traceCtx.args = { appId: trimmedAppId, ...(entry ? { entry: truncateTraceStr(entry) } : {}) };
+      traceCtx.args = { appId: trimmedAppId, ...(entry ? { entry } : {}) };
     }
 
     return this.serializeSession(session, async () => {
@@ -1122,7 +1301,7 @@ export class TeaKernel {
         undefined,
         traceCtx,
       );
-      if (traceCtx) traceCtx.result = compactTraceValue(out);
+      if (traceCtx) traceCtx.result = sanitizeTraceValue(out);
       return out;
     });
   }
@@ -1156,7 +1335,7 @@ export class TeaKernel {
         undefined,
         traceCtx,
       );
-      if (traceCtx) traceCtx.result = compactTraceValue(out);
+      if (traceCtx) traceCtx.result = sanitizeTraceValue(out);
       return out;
     });
   }
@@ -1174,7 +1353,7 @@ export class TeaKernel {
     }
     const parsed = parseWithSchema(OpenUrlParamsSchema, { url: urlInput }, "openUrl");
     if (traceCtx) {
-      traceCtx.args = { url: truncateTraceStr(parsed.url) };
+      traceCtx.args = { url: parsed.url };
     }
 
     return this.serializeSession(session, async () => {
@@ -1189,13 +1368,9 @@ export class TeaKernel {
         undefined,
         traceCtx,
       );
-      if (traceCtx) traceCtx.result = compactTraceValue(out);
+      if (traceCtx) traceCtx.result = sanitizeTraceValue(out);
       return out;
     });
-  }
-
-  private pendingTargetApp(session: Session): string | null {
-    return isIosPlatform(session.platform) ? session.pendingLaunchAppId : null;
   }
 
   async isAccessibilityReady(args: readonly unknown[], traceCtx?: TraceCallContext) {
@@ -1209,14 +1384,56 @@ export class TeaKernel {
         "isAccessibilityReady",
       );
     }
-    if (args.some((arg) => arg !== undefined)) {
+    if (args.slice(1).some((arg) => arg !== undefined)) {
       throw this.kernelError(
         DeviceError.failure(
           "invalid_argument",
-          "`isAccessibilityReady()` takes no arguments; it automatically checks the app opened by `openApp` or the current foreground app.",
+          "`isAccessibilityReady()` accepts at most one optional argument: `appId` string or `{ appId?: string }`.",
         ),
         "isAccessibilityReady",
       );
+    }
+    const rawArg = args[0];
+    let targetApp: string | null = null;
+    if (rawArg !== undefined) {
+      let rawAppId: unknown;
+      if (typeof rawArg === "string") {
+        rawAppId = rawArg;
+      } else if (rawArg !== null && typeof rawArg === "object" && !Array.isArray(rawArg)) {
+        const obj = rawArg as Record<string, unknown>;
+        validateAllowedKeys(obj, ["appId"], "isAccessibilityReady");
+        rawAppId = obj.appId;
+      } else {
+        throw this.kernelError(
+          DeviceError.failure(
+            "invalid_argument",
+            "`isAccessibilityReady()` expects an optional `appId` string or `{ appId?: string }` object.",
+          ),
+          "isAccessibilityReady",
+        );
+      }
+      if (rawAppId !== undefined) {
+        if (typeof rawAppId !== "string") {
+          throw this.kernelError(
+            DeviceError.failure(
+              "invalid_argument",
+              "isAccessibilityReady `appId` must be a non-empty string without whitespace.",
+            ),
+            "isAccessibilityReady",
+          );
+        }
+        const trimmed = rawAppId.trim();
+        if (trimmed.length === 0 || /\s/.test(trimmed)) {
+          throw this.kernelError(
+            DeviceError.failure(
+              "invalid_argument",
+              "isAccessibilityReady `appId` must be a non-empty string without whitespace.",
+            ),
+            "isAccessibilityReady",
+          );
+        }
+        targetApp = trimmed;
+      }
     }
     const providerFn = session.provider.isAccessibilityReady;
     if (!providerFn) {
@@ -1228,17 +1445,13 @@ export class TeaKernel {
     this.markTouched();
 
     return this.serializeSession(session, async () => {
-      const targetApp = session.pendingLaunchAppId;
       if (traceCtx) {
-        traceCtx.args = targetApp !== null ? { target_app: targetApp } : {};
+        traceCtx.args = targetApp !== null ? { appId: targetApp } : {};
       }
       try {
         const result = await providerFn.call(session.provider, session.connection, targetApp);
-        if (result.ready) {
-          session.clearPendingLaunch();
-          if (result.app !== null) {
-            session.observePage(result.app);
-          }
+        if (result.ready && result.app !== null) {
+          session.observePage(result.app);
         }
         const out = {
           ready: result.ready,
@@ -1253,7 +1466,7 @@ export class TeaKernel {
               ? `ready=true (${result.app})`
               : "ready=true"
             : result.detail
-              ? `ready=false (${truncateTraceStr(result.detail, 100)})`
+              ? `ready=false (${result.detail})`
               : result.app
                 ? `ready=false (${result.app})`
                 : "ready=false";
@@ -1295,15 +1508,9 @@ export class TeaKernel {
             this.activeScope?.recordUiTreeThrottle(delayedMs, this.uiTreeMinIntervalMs);
           }
         }
-        const targetApp = this.pendingTargetApp(session);
         const treeCapture = normalizeTreeResult(
-          targetApp !== null
-            ? await session.provider.tree(session.connection, includeSystemUi, targetApp)
-            : await session.provider.tree(session.connection, includeSystemUi),
+          await session.provider.tree(session.connection, includeSystemUi),
         );
-        if (targetApp !== null) {
-          session.clearPendingLaunch();
-        }
         const tree = treeCapture.tree;
         const page = session.observePage(
           treeCapture.page !== undefined
@@ -1329,7 +1536,7 @@ export class TeaKernel {
         return {
           ...foregroundField(session.platform, page),
           tree,
-          savedPath: saved.absPath,
+          savedPath: saved.relPath,
         };
       } catch (err) {
         const devErr =
@@ -1371,7 +1578,7 @@ export class TeaKernel {
     const limit = Math.min(100, Math.max(1, Math.round(rawLimit)));
     if (traceCtx) {
       traceCtx.args = {
-        selector: compactTraceValue(criteria),
+        selector: sanitizeTraceValue(criteria),
         includeSystemUi,
         limit,
       };
@@ -1379,25 +1586,37 @@ export class TeaKernel {
 
     return this.serializeSession(session, async () => {
       try {
-        const targetApp = this.pendingTargetApp(session);
-        const rawMatches = await session.provider.perform(session.connection, "find_elements", {
+        const findBody = {
           selector: wired,
           include_system_ui: includeSystemUi,
           limit,
-          ...(targetApp !== null ? { target_app: targetApp } : {}),
-        });
-        if (targetApp !== null) {
-          session.clearPendingLaunch();
+        };
+        const capture = session.provider.findElements
+          ? await session.provider.findElements(session.connection, findBody)
+          : {
+              matches: await session.provider.perform(
+                session.connection,
+                "find_elements",
+                findBody,
+              ),
+            };
+        const dims = capture.geometry ?? parseCompactTreeDimensions(capture.matches);
+        if (dims && dims.width > 0 && dims.height > 0) {
+          session.observation.recordGeometry(dims.width, dims.height);
         }
-        const count = countTopLevelMatches(rawMatches);
-        const matches = count === 0 ? "" : rawMatches;
+        const page =
+          capture.page !== undefined
+            ? session.observePage(capture.page)
+            : session.currentPage;
+        const count = countTopLevelMatches(capture.matches);
+        const matches = count === 0 ? "" : capture.matches;
         if (traceCtx) {
-          traceCtx.page = session.currentPage;
+          traceCtx.page = page;
           traceCtx.result = { count };
           traceCtx.callSummary = `${describeCriteria(criteria)} -> ${count} matched`;
         }
         return {
-          ...foregroundField(session.platform, session.currentPage),
+          ...foregroundField(session.platform, page),
           matches,
           count,
         };
@@ -1461,7 +1680,7 @@ export class TeaKernel {
           width: frame.meta.width,
           height: frame.meta.height,
           format: frame.meta.format,
-          savedPath: saved.absPath,
+          savedPath: saved.relPath,
         };
       } catch (err) {
         const devErr =
@@ -1536,6 +1755,89 @@ export class TeaKernel {
     const rawX = obj.x;
     const rawY = obj.y;
 
+    if (obj.ref !== undefined) {
+      if (!session.provider.capabilities().supportsElementRef) {
+        throw makeKernelError(
+          DeviceError.failure(
+            "invalid_argument",
+            "ref targeting is only supported on iOS platforms.",
+          ),
+          "click",
+        );
+      }
+      if (rawX !== undefined || rawY !== undefined) {
+        throw makeKernelError(
+          DeviceError.failure(
+            "invalid_argument",
+            "Provide either ref or coordinates (x, y), not both.",
+          ),
+          "click",
+        );
+      }
+      if (SELECTOR_KEYS.some((k) => obj[k] !== undefined)) {
+        throw makeKernelError(
+          DeviceError.failure(
+            "invalid_argument",
+            "ref cannot be combined with selector fields (matchText, matchLabel, matchType, matchId, anchorText, matchIndex, matchMode).",
+          ),
+          "click",
+        );
+      }
+      if (rawOpts !== undefined) {
+        throw makeKernelError(
+          DeviceError.failure(
+            "invalid_argument",
+            "Element ref click options (longPress, timeoutMs) belong on the target object; the second argument is only for coordinate/located clicks.",
+          ),
+          "click",
+        );
+      }
+      validateAllowedKeys(obj, REF_CLICK_OPT_KEYS, "click");
+      if (typeof obj.ref !== "string" || !ELEMENT_REF_PATTERN.test(obj.ref)) {
+        throw makeKernelError(
+          DeviceError.failure(
+            "invalid_argument",
+            'ref must be a string matching "@e<positive-int>" (e.g. "@e9").',
+          ),
+          "click",
+        );
+      }
+      const ref = obj.ref;
+      const longPress = readOptionalBoolean(obj, "longPress", "click") ?? false;
+      const { explicit: explicitTimeout, timeoutMs } = readStrictClickTimeoutMs(obj);
+
+      const op = longPress ? "long_press" : "click_element";
+      const label = `${longPress ? "longPress" : "click"}(ref=${JSON.stringify(ref)})`;
+      if (traceCtx) {
+        traceCtx.args = {
+          ref,
+          longPress,
+          ...(explicitTimeout ? { timeoutMs } : {}),
+        };
+      }
+
+      return this.serializeSession(session, async () => {
+        const out = await this.runAction(
+          session,
+          "click",
+          label,
+          {
+            kind: "device",
+            op,
+            body: {
+              ref,
+              timeout_ms: timeoutMs,
+              ...(longPress ? { duration_ms: HOLD_MS } : {}),
+            },
+          },
+          ref,
+          traceCtx,
+        );
+        if (traceCtx) traceCtx.result = sanitizeTraceValue(out);
+        return out;
+      });
+    }
+
     if (rawX !== undefined || rawY !== undefined) {
       const hasSelectorKeys = SELECTOR_KEYS.some((k) => obj[k] !== undefined);
       if (hasSelectorKeys) {
@@ -1601,11 +1903,7 @@ export class TeaKernel {
 
     const includeSystemUi = readOptionalBoolean(obj, "includeSystemUi", "click") ?? false;
     const longPress = readOptionalBoolean(obj, "longPress", "click") ?? false;
-    const rawTimeout = readOptionalNumber(obj, "timeoutMs", "click");
-    const timeoutMs = Math.min(
-      500,
-      Math.max(0, Math.round(rawTimeout ?? 0)),
-    );
+    const { explicit: explicitTimeout, timeoutMs } = readStrictClickTimeoutMs(obj);
 
     const op = longPress ? "long_press" : "click_element";
     const desc = describeCriteria(criteria);
@@ -1616,14 +1914,14 @@ export class TeaKernel {
     };
     if (traceCtx) {
       traceCtx.args = {
-        selector: compactTraceValue(criteria),
+        selector: sanitizeTraceValue(criteria),
         includeSystemUi,
         longPress,
+        ...(explicitTimeout ? { timeoutMs } : {}),
       };
     }
 
     return this.serializeSession(session, async () => {
-      const targetApp = this.pendingTargetApp(session);
       const out = await this.runAction(
         session,
         "click",
@@ -1635,16 +1933,12 @@ export class TeaKernel {
             selector,
             timeout_ms: timeoutMs,
             ...(longPress ? { duration_ms: HOLD_MS } : {}),
-            ...(targetApp !== null ? { target_app: targetApp } : {}),
           },
         },
         desc,
         traceCtx,
       );
-      if (targetApp !== null) {
-        session.clearPendingLaunch();
-      }
-      if (traceCtx) traceCtx.result = compactTraceValue(out);
+      if (traceCtx) traceCtx.result = sanitizeTraceValue(out);
       return out;
     });
   }
@@ -1737,7 +2031,7 @@ export class TeaKernel {
         coords: [x, y],
         ...(unit ? { unit } : {}),
         ...(resolvedDurationMs !== undefined ? { durationMs: resolvedDurationMs } : {}),
-        description: truncateTraceStr(description),
+        description,
       };
     }
 
@@ -1763,7 +2057,7 @@ export class TeaKernel {
         description,
         traceCtx,
       );
-      if (traceCtx) traceCtx.result = compactTraceValue(out);
+      if (traceCtx) traceCtx.result = sanitizeTraceValue(out);
       return out;
     });
   }
@@ -1847,7 +2141,7 @@ export class TeaKernel {
     const append = rawAppend ?? false;
     if (traceCtx) {
       traceCtx.args = {
-        text: truncateTraceStr(text),
+        text,
         ...(caps.supportsInputAppend ? { append } : {}),
       };
     }
@@ -1865,7 +2159,7 @@ export class TeaKernel {
         undefined,
         traceCtx,
       );
-      if (traceCtx) traceCtx.result = compactTraceValue(out);
+      if (traceCtx) traceCtx.result = sanitizeTraceValue(out);
       return out;
     });
   }
@@ -1883,7 +2177,7 @@ export class TeaKernel {
     }
     const parsed = parseWithSchema(SetClipboardParamsSchema, { text: rawText }, "setClipboard");
     if (traceCtx) {
-      traceCtx.args = { text: truncateTraceStr(parsed.text) };
+      traceCtx.args = { text: parsed.text };
     }
 
     return this.serializeSession(session, async () => {
@@ -1898,7 +2192,7 @@ export class TeaKernel {
         undefined,
         traceCtx,
       );
-      if (traceCtx) traceCtx.result = compactTraceValue(out);
+      if (traceCtx) traceCtx.result = sanitizeTraceValue(out);
       return out;
     });
   }
@@ -1906,23 +2200,15 @@ export class TeaKernel {
   private async ensureDisplayGeometry(
     session: Session,
   ): Promise<{ width: number; height: number }> {
+    if (session.provider.displayMetrics) {
+      const metrics = await session.provider.displayMetrics(session.connection);
+      if (metrics && metrics.width > 0 && metrics.height > 0) {
+        return { width: metrics.width, height: metrics.height };
+      }
+    }
     const cached = session.observation.geometry;
     if (cached && cached.width > 0 && cached.height > 0) {
       return cached;
-    }
-    const targetApp = this.pendingTargetApp(session);
-    const { tree } = normalizeTreeResult(
-      targetApp !== null
-        ? await session.provider.tree(session.connection, false, targetApp)
-        : await session.provider.tree(session.connection, false),
-    );
-    if (targetApp !== null) {
-      session.clearPendingLaunch();
-    }
-    const dims = parseCompactTreeDimensions(tree);
-    if (dims && dims.width > 0 && dims.height > 0) {
-      session.observation.recordGeometry(dims.width, dims.height);
-      return { width: dims.width, height: dims.height };
     }
     throw DeviceError.failure(
       "display_metrics_unavailable",
@@ -2095,7 +2381,7 @@ export class TeaKernel {
           undefined,
           traceCtx,
         );
-        if (traceCtx) traceCtx.result = compactTraceValue(out);
+        if (traceCtx) traceCtx.result = sanitizeTraceValue(out);
         return out;
       });
     }
@@ -2124,16 +2410,19 @@ export class TeaKernel {
       distance = rawDistance;
     }
 
+    const includeSystemUiExplicit = obj.includeSystemUi !== undefined;
     const includeSystemUi = readOptionalBoolean(obj, "includeSystemUi", "swipe") ?? false;
 
     type ParsedWithin =
       | { kind: "fullscreen" }
       | { kind: "rect"; rect: CompactBounds; unit: "px" | "percent" }
+      | { kind: "ref"; ref: string }
       | { kind: "selector"; wired: Record<string, unknown>; desc: string; hasExplicitIndex: boolean };
 
     let parsedWithin: ParsedWithin = { kind: "fullscreen" };
     if (obj.within !== undefined) {
       const withinObj = asObject(obj.within, "swipe", "swipe.within");
+      const hasRefKey = withinObj.ref !== undefined;
       const hasRectKeys =
         withinObj.left !== undefined ||
         withinObj.top !== undefined ||
@@ -2141,17 +2430,54 @@ export class TeaKernel {
         withinObj.bottom !== undefined;
       const hasSelectorKeys = SELECTOR_KEYS.some((k) => withinObj[k] !== undefined);
 
-      if (hasRectKeys && hasSelectorKeys) {
+      if (hasRefKey) {
+        if (!session.provider.capabilities().supportsElementRef) {
+          throw makeKernelError(
+            DeviceError.failure(
+              "invalid_argument",
+              "ref targeting is only supported on iOS platforms.",
+            ),
+            "swipe",
+          );
+        }
+        if (hasRectKeys || hasSelectorKeys) {
+          throw makeKernelError(
+            DeviceError.failure(
+              "invalid_argument",
+              "swipe `within` ref cannot be combined with selector fields or rect coordinates.",
+            ),
+            "swipe",
+          );
+        }
+        if (includeSystemUiExplicit) {
+          throw makeKernelError(
+            DeviceError.failure(
+              "invalid_argument",
+              "includeSystemUi is not supported with swipe `within.ref`; ref uses the window scope of the latest uiTree snapshot.",
+            ),
+            "swipe",
+          );
+        }
+        validateAllowedKeys(withinObj, ["ref"], "swipe", "swipe.within (ref)");
+        if (typeof withinObj.ref !== "string" || !ELEMENT_REF_PATTERN.test(withinObj.ref)) {
+          throw makeKernelError(
+            DeviceError.failure(
+              "invalid_argument",
+              'swipe `within.ref` must be a string matching "@e<positive-int>" (e.g. "@e31").',
+            ),
+            "swipe",
+          );
+        }
+        parsedWithin = { kind: "ref", ref: withinObj.ref };
+      } else if (hasRectKeys && hasSelectorKeys) {
         throw makeKernelError(
           DeviceError.failure(
             "invalid_argument",
-            "swipe `within` must be either a container Selector or a { left, top, right, bottom, unit? } rect, not both.",
+            "swipe `within` must be either a container Selector, { ref }, or a { left, top, right, bottom, unit? } rect, not a mix.",
           ),
           "swipe",
         );
-      }
-
-      if (hasRectKeys) {
+      } else if (hasRectKeys) {
         validateAllowedKeys(
           withinObj,
           ["left", "top", "right", "bottom", "unit"],
@@ -2245,9 +2571,11 @@ export class TeaKernel {
         ...(explicitDurationMs !== undefined ? { durationMs: explicitDurationMs } : {}),
         ...(parsedWithin.kind === "rect"
           ? { within: { ...parsedWithin.rect, unit: parsedWithin.unit } }
-          : parsedWithin.kind === "selector"
-            ? { within: parsedWithin.desc, includeSystemUi }
-            : {}),
+          : parsedWithin.kind === "ref"
+            ? { within: { ref: parsedWithin.ref } }
+            : parsedWithin.kind === "selector"
+              ? { within: parsedWithin.desc, includeSystemUi }
+              : {}),
       };
     }
 
@@ -2278,17 +2606,49 @@ export class TeaKernel {
           } else {
             box = parsedWithin.rect;
           }
+        } else if (parsedWithin.kind === "ref") {
+          const rawResolved = await session.provider.perform(session.connection, "resolve_ref", {
+            ref: parsedWithin.ref,
+          });
+          let parsedBounds: unknown;
+          try {
+            const payload = JSON.parse(rawResolved) as { bounds?: unknown };
+            parsedBounds = payload?.bounds;
+          } catch {
+            parsedBounds = null;
+          }
+          const b =
+            parsedBounds && typeof parsedBounds === "object"
+              ? (parsedBounds as Record<string, unknown>)
+              : null;
+          if (
+            !b ||
+            typeof b.left !== "number" ||
+            typeof b.top !== "number" ||
+            typeof b.right !== "number" ||
+            typeof b.bottom !== "number" ||
+            !Number.isFinite(b.left) ||
+            !Number.isFinite(b.top) ||
+            !Number.isFinite(b.right) ||
+            !Number.isFinite(b.bottom)
+          ) {
+            throw DeviceError.command(
+              `Helper /resolve_ref returned invalid bounds for ${parsedWithin.ref}.`,
+            );
+          }
+          box = {
+            left: b.left,
+            top: b.top,
+            right: b.right,
+            bottom: b.bottom,
+          };
         } else {
-          const targetApp = this.pendingTargetApp(session);
           const matches = await session.provider.perform(session.connection, "find_elements", {
             selector: parsedWithin.wired,
             include_system_ui: includeSystemUi,
             limit: parsedWithin.hasExplicitIndex ? 1 : 100,
-            ...(targetApp !== null ? { target_app: targetApp } : {}),
+            visible_only: true,
           });
-          if (targetApp !== null) {
-            session.clearPendingLaunch();
-          }
           const resolved = resolveWithinMatchBounds(matches);
           if (!resolved) {
             throw DeviceError.failure(
@@ -2351,11 +2711,13 @@ export class TeaKernel {
         duration = explicitDurationMs ?? adaptiveSwipeDurationMs(Math.hypot(x2 - x1, y2 - y1));
         throwIfCancelled(signal, session);
         label =
-          parsedWithin.kind === "selector"
-            ? `swipe(${direction}, within=${parsedWithin.desc})`
-            : parsedWithin.kind === "rect"
-              ? `swipe(${direction}, ${x1},${y1}->${x2},${y2})`
-              : `swipe(${direction})`;
+          parsedWithin.kind === "ref"
+            ? `swipe(${direction}, within=ref=${JSON.stringify(parsedWithin.ref)})`
+            : parsedWithin.kind === "selector"
+              ? `swipe(${direction}, within=${parsedWithin.desc})`
+              : parsedWithin.kind === "rect"
+                ? `swipe(${direction}, ${x1},${y1}->${x2},${y2})`
+                : `swipe(${direction})`;
       } catch (err) {
         const devErr =
           err instanceof DeviceError
@@ -2364,7 +2726,11 @@ export class TeaKernel {
         throw this.kernelError(
           devErr,
           "swipe",
-          parsedWithin.kind === "selector" ? parsedWithin.desc : undefined,
+          parsedWithin.kind === "ref"
+            ? parsedWithin.ref
+            : parsedWithin.kind === "selector"
+              ? parsedWithin.desc
+              : undefined,
         );
       }
       const out = await this.runAction(
@@ -2386,7 +2752,7 @@ export class TeaKernel {
         traceCtx,
         withinWarning,
       );
-      if (traceCtx) traceCtx.result = compactTraceValue(out);
+      if (traceCtx) traceCtx.result = sanitizeTraceValue(out);
       return out;
     });
   }
@@ -2454,7 +2820,7 @@ export class TeaKernel {
         undefined,
         traceCtx,
       );
-      if (traceCtx) traceCtx.result = compactTraceValue(out);
+      if (traceCtx) traceCtx.result = sanitizeTraceValue(out);
       return out;
     });
   }
@@ -2513,7 +2879,7 @@ export class TeaKernel {
         if (meta.shotRelPath) {
           traceCtx.shot = meta.shotRelPath;
         }
-        traceCtx.result = compactTraceValue(output);
+        traceCtx.result = sanitizeTraceValue(output);
         traceCtx.callSummary = summarizeFastFindForTimeline(output, meta.mode);
       }
       return output;
@@ -2620,8 +2986,8 @@ export class TeaKernel {
             elapsedMs: res.elapsedMs,
           };
           traceCtx.callSummary = res.matched
-            ? `matched ${res.kind ?? "transient"} ${JSON.stringify(res.text ?? "")} (${formatDurationSec(res.elapsedMs)})`
-            : `timed out (${formatDurationSec(res.elapsedMs)})`;
+            ? `matched ${res.kind ?? "transient"} ${JSON.stringify(res.text ?? "")}`
+            : "timed out";
         }
         return res;
       } catch (err) {
@@ -2649,7 +3015,7 @@ export class TeaKernel {
       max_depth: parsed.maxDepth,
       include_audit: parsed.includeAudit,
     };
-    if (traceCtx) traceCtx.args = compactTraceValue(params);
+    if (traceCtx) traceCtx.args = sanitizeTraceValue(params);
     const res = handleMapOverview(this.server.maps, params, this.server.mapContext());
     if (!res.ok) {
       throw makeKernelError(DeviceError.failure("invalid_argument", res.error), "map.overview");
@@ -2691,7 +3057,7 @@ export class TeaKernel {
       edge_types: parsed.edgeTypes,
       limit: parsed.limit,
     };
-    if (traceCtx) traceCtx.args = compactTraceValue(params);
+    if (traceCtx) traceCtx.args = sanitizeTraceValue(params);
     const res = handleMapInspect(this.server.maps, params, this.server.mapContext());
     if (!res.ok) {
       throw makeKernelError(DeviceError.failure("invalid_argument", res.error), "map.inspect");
@@ -2719,7 +3085,7 @@ export class TeaKernel {
       alternatives: parsed.alternatives,
       exclude: parsed.exclude,
     };
-    if (traceCtx) traceCtx.args = compactTraceValue(params);
+    if (traceCtx) traceCtx.args = sanitizeTraceValue(params);
     const res = handleMapRoute(this.server.maps, params, this.server.mapContext());
     if (!res.ok) {
       throw makeKernelError(DeviceError.failure("invalid_argument", res.error), "map.route");
@@ -2765,26 +3131,26 @@ export class TeaKernel {
           action.key,
           action.count,
         );
-        if (action.key === "home") {
-          session.clearPendingLaunch();
-        }
       } else if (action.kind === "launch") {
-        session.trackPackage(action.appId);
+        if (!isIosPlatform(session.platform)) {
+          session.trackPackage(action.appId);
+        }
         const started = await session.provider.launch(
           session.connection,
           action.appId,
           action.entry,
         );
-        session.markPendingLaunch(action.appId);
         rawResult = `launched: ${started}`;
       } else if (action.kind === "stop") {
         await session.provider.stop(session.connection, action.appId);
-        session.clearPendingLaunch();
         rawResult = `stopped: ${action.appId}`;
       } else {
         const opened = await session.provider.openUrl(session.connection, action.url);
-        session.clearPendingLaunch();
         rawResult = `opened: ${opened}`;
+      }
+
+      if (action.kind !== "set_clipboard") {
+        session.lastUiTreeFinishedAtMs = null;
       }
 
       const trimmed = rawResult.trim();
@@ -2827,6 +3193,9 @@ export class TeaKernel {
         err instanceof DeviceError
           ? err
           : DeviceError.command(err instanceof Error ? err.message : String(err));
+      if (devErr.code === "screen_geometry_changed") {
+        session.observation.clearGeometry();
+      }
       throw this.kernelError(devErr, opName, selectorNote);
     }
   }

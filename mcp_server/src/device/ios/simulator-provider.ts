@@ -17,14 +17,18 @@ import {
   DeviceEventBatch,
   DeviceOp,
   DeviceProvider,
+  DisplayMetrics,
   EnvBaseline,
+  FindElementsCaptureResult,
   PlatformCapabilities,
   PrepareResult,
+  ProviderRuntimeInfo,
   TransientWaitResult,
   TreeCaptureResult,
   UiSignals,
   helperSetupRequiredError,
 } from "../types.js";
+import { parsePlistXml } from "./device/resigner.js";
 import {
   IosHelperClient,
   IosHelperConnection,
@@ -199,6 +203,57 @@ export function parseSimctlAppsPlistJson(
   return apps;
 }
 
+function parsePlistBool(value: unknown): boolean | null {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "number" && Number.isFinite(value)) return value !== 0;
+  return null;
+}
+
+/**
+ * Resolves the Simulator's `ConnectHardwareKeyboard` preference for a specific
+ * simulator UDID from parsed `com.apple.iphonesimulator` preferences.
+ *
+ * Returns `null` when the preference dictionary is empty (domain absent or
+ * sandboxed), checks `DevicePreferences[udid].ConnectHardwareKeyboard` (exact
+ * key first, then case-insensitive UDID), falls back to top-level
+ * `ConnectHardwareKeyboard`, and defaults to `true` when absent on a non-empty
+ * preference dictionary (Simulator's native default).
+ */
+export function resolveHardwareKeyboardConnected(
+  prefs: Record<string, unknown>,
+  udid: string,
+): boolean | null {
+  if (Object.keys(prefs).length === 0) {
+    return null;
+  }
+
+  const trimmedUdid = udid.trim();
+  const devicePrefs = asRecord(prefs.DevicePreferences);
+  if (trimmedUdid && devicePrefs) {
+    let entry = Object.prototype.hasOwnProperty.call(devicePrefs, trimmedUdid)
+      ? asRecord(devicePrefs[trimmedUdid])
+      : null;
+    if (!entry) {
+      const lowerUdid = trimmedUdid.toLowerCase();
+      for (const [key, val] of Object.entries(devicePrefs)) {
+        if (key.toLowerCase() === lowerUdid) {
+          entry = asRecord(val);
+          if (entry) break;
+        }
+      }
+    }
+    if (entry) {
+      const perDevice = parsePlistBool(entry.ConnectHardwareKeyboard);
+      if (perDevice !== null) return perDevice;
+    }
+  }
+
+  const topLevel = parsePlistBool(prefs.ConnectHardwareKeyboard);
+  if (topLevel !== null) return topLevel;
+
+  return true;
+}
+
 export class IosSimulatorProvider implements DeviceProvider {
   readonly platform = "ios-simulator" as const;
   private readonly deps: IosSimDeps;
@@ -232,6 +287,80 @@ export class IosSimulatorProvider implements DeviceProvider {
 
   capabilities(): PlatformCapabilities {
     return iosCapabilities("ios-simulator");
+  }
+
+  private async readHardwareKeyboardConnected(udid: string): Promise<boolean | null> {
+    const extSignal = currentAbortSignal();
+    if (extSignal?.aborted) {
+      throw DeviceError.timeout("Device command cancelled.");
+    }
+    try {
+      const exportOut = await this.deps.execFile(
+        "defaults",
+        ["export", "com.apple.iphonesimulator", "-"],
+        { encoding: "buffer", timeout: 3_000, signal: extSignal },
+      );
+      if (extSignal?.aborted) {
+        throw DeviceError.timeout("Device command cancelled.");
+      }
+      const isEmpty = Buffer.isBuffer(exportOut.stdout)
+        ? exportOut.stdout.length === 0
+        : exportOut.stdout.trim().length === 0;
+      if (!exportOut.success || isEmpty) {
+        return null;
+      }
+
+      let prefs: Record<string, unknown> | null = null;
+      try {
+        const jsonOut = await this.deps.execFile(
+          "plutil",
+          ["-convert", "json", "-o", "-", "-"],
+          { input: exportOut.stdout, timeout: 3_000, signal: extSignal },
+        );
+        if (extSignal?.aborted) {
+          throw DeviceError.timeout("Device command cancelled.");
+        }
+        if (jsonOut.success) {
+          prefs = parseJsonObject(asTextOutput(jsonOut.stdout));
+        }
+      } catch (err) {
+        if (extSignal?.aborted) {
+          throw err instanceof DeviceError
+            ? err
+            : DeviceError.timeout("Device command cancelled.");
+        }
+        // Fall through to XML plist parser fallback below
+      }
+
+      if (!prefs) {
+        try {
+          prefs = asRecord(parsePlistXml(asTextOutput(exportOut.stdout)));
+        } catch {
+          return null;
+        }
+      }
+
+      if (!prefs) {
+        return null;
+      }
+      return resolveHardwareKeyboardConnected(prefs, udid);
+    } catch (err) {
+      if (extSignal?.aborted) {
+        throw err instanceof DeviceError
+          ? err
+          : DeviceError.timeout("Device command cancelled.");
+      }
+      return null;
+    }
+  }
+
+  async runtimeInfo(c: Connection): Promise<ProviderRuntimeInfo> {
+    const hardwareKeyboardConnected = await this.readHardwareKeyboardConnected(c.serial);
+    return { hardwareKeyboardConnected };
+  }
+
+  displayMetrics(c: Connection): Promise<DisplayMetrics | null> {
+    return this.helperClient.displayMetrics(c);
   }
 
   async prepare(requested?: string | null): Promise<IosPrepareResult> {
@@ -289,7 +418,7 @@ export class IosSimulatorProvider implements DeviceProvider {
     if (!readyBuild) {
       throw helperSetupRequiredError(
         "ios-simulator",
-        `iOS Simulator helper bundle (.xctestrun) is not built or cached for the current Xcode/helper source.`,
+        `iOS Simulator helper bundle (.xctestrun) is not ready or cached locally.`,
         selected.udid,
       );
     }
@@ -443,12 +572,15 @@ export class IosSimulatorProvider implements DeviceProvider {
     return this.helperClient.isAccessibilityReady(c, targetAppId);
   }
 
-  tree(
+  tree(c: Connection, system = false): Promise<TreeCaptureResult> {
+    return this.helperClient.tree(c, system);
+  }
+
+  findElements(
     c: Connection,
-    system = false,
-    targetAppId?: string | null,
-  ): Promise<TreeCaptureResult> {
-    return this.helperClient.tree(c, system, targetAppId);
+    body: Record<string, unknown>,
+  ): Promise<FindElementsCaptureResult> {
+    return this.helperClient.findElements(c, body);
   }
 
   shot(c: Connection): Promise<Frame> {
@@ -507,6 +639,7 @@ export class IosSimulatorProvider implements DeviceProvider {
         "openApp requires a valid non-empty iOS bundle ID.",
       );
     }
+    await this.helperClient.markActionBoundary(c);
     const extSignal = currentAbortSignal();
     const out = await this.deps
       .execFile("xcrun", ["simctl", "launch", c.serial, trimmed], {
@@ -533,6 +666,7 @@ export class IosSimulatorProvider implements DeviceProvider {
         "closeApp requires a valid non-empty iOS bundle ID.",
       );
     }
+    await this.helperClient.markActionBoundary(c);
     const extSignal = currentAbortSignal();
     const out = await this.deps
       .execFile("xcrun", ["simctl", "terminate", c.serial, trimmed], {
@@ -554,6 +688,7 @@ export class IosSimulatorProvider implements DeviceProvider {
 
   async openUrl(c: Connection, rawUrl: string): Promise<string> {
     const url = validateOpenUrl(rawUrl);
+    await this.helperClient.markActionBoundary(c);
     const extSignal = currentAbortSignal();
     const out = await this.deps
       .execFile("xcrun", ["simctl", "openurl", c.serial, url], {
@@ -576,6 +711,7 @@ export class IosSimulatorProvider implements DeviceProvider {
     if (!text) {
       throw DeviceError.failure("invalid_argument", "Clipboard text must not be empty.");
     }
+    await this.helperClient.markActionBoundary(c);
     const extSignal = currentAbortSignal();
     const pbOut = await this.deps
       .execFile("xcrun", ["simctl", "pbcopy", c.serial], {
@@ -634,14 +770,13 @@ export class IosSimulatorProvider implements DeviceProvider {
   async pollSystemEvents(
     c: Connection,
     sinceEpochMs: number,
-    trackedPackages: ReadonlySet<string>,
+    _trackedPackages: ReadonlySet<string>,
     _lastKnownPage: string | null,
     envBaseline: EnvBaseline,
   ): Promise<DeviceEventBatch> {
     const { reports: watchdogs, maxEpochMs } = await this.ipsScanner.pollWatchdogs(
       c,
       sinceEpochMs,
-      trackedPackages,
     );
     return {
       events: [],

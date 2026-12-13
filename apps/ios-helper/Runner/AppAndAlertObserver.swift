@@ -1,7 +1,6 @@
 import CoreGraphics
 import Foundation
 import TeaIosCore
-import UIKit
 import XCTest
 
 internal struct ScreenMetrics: Sendable {
@@ -35,16 +34,14 @@ internal struct LightStateObservation {
 }
 
 /// Observes display metrics, honest foreground application identity, accessibility readiness,
-/// multi-process system alert overlays (including iOS 18+ `ContactsUI.LimitedAccessPromptView`),
-/// and runtime lock-screen state — delegating all low-level XCTest/AX calls to `TEAWDABridge`.
+/// multi-process system alert overlays, native multi-`UIWindow` hierarchies, and runtime
+/// lock-screen state — delegating low-level XCTest/AX calls to `TEAWDABridge` (`WebDriverAgentLib`).
 @MainActor
 internal final class AppAndAlertObserver {
     private static let activeAppSnapshotTimeoutSec: TimeInterval = 4.0
     private static let springboardSnapshotTimeoutSec: TimeInterval = 2.0
-    private static let springboardFrameTimeoutSec: TimeInterval = 1.5
 
     private let snapshotEngine: SnapshotEngine
-    private var cachedDisplayBaseline: DisplayBaseline?
     private var lastObservedKeyboardVisible: Bool = false
 
     init(snapshotEngine: SnapshotEngine) {
@@ -58,15 +55,10 @@ internal final class AppAndAlertObserver {
 
     // MARK: - Lock-Screen Guard
 
-    /// Throws `.deviceLocked` if the screen is locked (`fb_isScreenLocked || !isProtectedDataAvailable`).
-    /// Full SpringBoard CoverSheet / lock-screen marker inspection still runs inside `captureSnapshotContext`
-    /// reusing the already-captured SpringBoard snapshot with zero extra XPC queries.
+    /// Throws `.deviceLocked` (pure-fact detail) if the screen is locked.
     func ensureDeviceUnlocked() throws {
         if isDeviceLockedLight() {
-            throw HelperCommandError(
-                code: .deviceLocked,
-                message: "Device is locked. Unlock the device before performing UI observation or actions."
-            )
+            throw HelperCommandError(code: .deviceLocked, message: "Device is locked.")
         }
     }
 
@@ -89,96 +81,29 @@ internal final class AppAndAlertObserver {
         )
     }
 
-    // MARK: - Display Metrics
+    // MARK: - Display Metrics (WDA-Native)
 
-    func readScreenMetrics(
-        allowSpringboardFallback: Bool = true,
-        knownSpringboardSize: CGSize? = nil
-    ) throws -> ScreenMetrics {
-        let liveSbSizePt: IosSizePt?
-        if let known = knownSpringboardSize,
-           known.width.isFinite, known.width > 1,
-           known.height.isFinite, known.height > 1
-        {
-            liveSbSizePt = IosSizePt(width: Double(known.width), height: Double(known.height))
-        } else if allowSpringboardFallback && cachedDisplayBaseline == nil {
-            let sbFrame: CGRect
-            do {
-                sbFrame = try TEAWDABridge.springBoardFrame(withTimeout: Self.springboardFrameTimeoutSec).cgRectValue
-            } catch {
-                let nsErr = error as NSError
-                let descriptions = SnapshotPolicy.errorDescriptions(from: error)
-                let kind = SnapshotPolicy.classifySnapshotError(
-                    descriptions: descriptions,
-                    domain: nsErr.domain,
-                    code: nsErr.code
-                )
-                let shortName = SnapshotPolicy.extractShortErrorName(from: error)
-                if kind == .timeout {
-                    throw HelperCommandError(
-                        code: .timeout,
-                        message: "System UI (SpringBoard) did not return display metrics within \(String(format: "%.1fs", Self.springboardFrameTimeoutSec)) (\(shortName))."
-                    )
-                }
-                throw HelperCommandError(
-                    code: .displayMetricsUnavailable,
-                    message: "Failed to read SpringBoard display frame (\(shortName))."
-                )
-            }
-            guard isFiniteRect(sbFrame), sbFrame.width > 1, sbFrame.height > 1 else {
-                throw HelperCommandError(
-                    code: .displayMetricsUnavailable,
-                    message: "SpringBoard returned an invalid display frame (\(sbFrame))."
-                )
-            }
-            liveSbSizePt = IosSizePt(width: Double(sbFrame.width), height: Double(sbFrame.height))
-        } else {
-            liveSbSizePt = nil
-        }
-
-        let mainScreen = UIScreen.main
-        let nativeSize = mainScreen.nativeBounds.size
-        let nativeBoundsPx: IosSizePt? =
-            (nativeSize.width.isFinite && nativeSize.width > 1 && nativeSize.height.isFinite && nativeSize.height > 1)
-                ? IosSizePt(width: Double(nativeSize.width), height: Double(nativeSize.height))
-                : nil
-        let nativeScale = Double(mainScreen.nativeScale)
-
-        let resolved = try SnapshotPolicy.resolveDisplayMetrics(
-            springboardSizePt: liveSbSizePt,
-            cachedBaseline: cachedDisplayBaseline,
-            nativeBoundsPx: nativeBoundsPx,
-            nativeScale: nativeScale,
-            deviceOrientationRaw: XCUIDevice.shared.orientation.rawValue
-        )
-
-        if liveSbSizePt != nil {
-            cachedDisplayBaseline = DisplayBaseline(
-                portraitShortPt: resolved.portraitShortPt,
-                portraitLongPt: resolved.portraitLongPt,
-                scale: resolved.scale,
-                portraitShortPx: resolved.portraitShortPx,
-                portraitLongPx: resolved.portraitLongPx,
-                lastObservedLandscape: resolved.isLandscape
+    func readScreenMetrics(knownSnapshotSize: CGSize? = nil, activePid: Int32 = 0) throws -> ScreenMetrics {
+        let raw: TEAWDADisplayMetrics
+        do {
+            raw = try TEAWDABridge.displayMetrics(
+                withKnownSnapshotSize: knownSnapshotSize ?? .zero,
+                activePid: activePid
             )
-        } else if let existing = cachedDisplayBaseline, resolved.rotation != nil {
-            cachedDisplayBaseline = DisplayBaseline(
-                portraitShortPt: existing.portraitShortPt,
-                portraitLongPt: existing.portraitLongPt,
-                scale: existing.scale,
-                portraitShortPx: existing.portraitShortPx,
-                portraitLongPx: existing.portraitLongPx,
-                lastObservedLandscape: resolved.isLandscape
+        } catch {
+            let shortName = SnapshotPolicy.extractShortErrorName(from: error)
+            throw HelperCommandError(
+                code: .displayMetricsUnavailable,
+                message: "Display metrics are unavailable (\(shortName))."
             )
         }
-
         return ScreenMetrics(
-            widthPt: resolved.widthPt,
-            heightPt: resolved.heightPt,
-            scale: resolved.scale,
-            widthPx: resolved.widthPx,
-            heightPx: resolved.heightPx,
-            rotation: resolved.rotation
+            widthPt: raw.widthPt,
+            heightPt: raw.heightPt,
+            scale: raw.scale,
+            widthPx: raw.widthPx,
+            heightPx: raw.heightPx,
+            rotation: OrientationGeometry.clockwiseRotationDegrees(interfaceOrientationRaw: raw.interfaceOrientation)
         )
     }
 
@@ -212,12 +137,11 @@ internal final class AppAndAlertObserver {
             }
             let sbDeadline = Date().addingTimeInterval(0.4)
             var sbState = SnapshotEngine.ConversionState()
-            let convertedSbNode: IosUiNode? = snapshotEngine.convertSnapshot(
+            let convertedSbNode = snapshotEngine.convertSnapshot(
                 sbSnapshot,
                 depth: 0,
                 state: &sbState,
-                deadline: sbDeadline,
-                parentWindowContextID: nil
+                deadline: sbDeadline
             )
             if let convertedSbNode, WindowPartitioner.containsLockScreenMarker(in: convertedSbNode) {
                 lastObservedKeyboardVisible = false
@@ -229,17 +153,15 @@ internal final class AppAndAlertObserver {
                     locked: true
                 )
             }
-            let metrics = try readScreenMetrics(knownSpringboardSize: sbSnapshot.frame.size)
+            let metrics = try readScreenMetrics(knownSnapshotSize: sbSnapshot.frame.size)
             let activeBundleId = resolveForegroundBundleId()
             var bannerTexts: [String] = []
-            var sbHasKeyboard = false
             if let convertedSbNode {
                 let partition = WindowPartitioner.partitionSpringBoardNode(
                     convertedSbNode,
                     screenWidthPt: metrics.widthPt,
                     screenHeightPt: metrics.heightPt
                 )
-                sbHasKeyboard = !partition.keyboards.isEmpty
                 for banner in partition.banners {
                     let text = WindowPartitioner.extractReadableText(from: banner.node)
                     if !text.isEmpty && !bannerTexts.contains(text) {
@@ -247,14 +169,10 @@ internal final class AppAndAlertObserver {
                     }
                 }
             }
-            if sbHasKeyboard {
-                lastObservedKeyboardVisible = true
-            }
-            let sampledKeyboardVisible: Bool? = sbHasKeyboard ? true : nil
             return LightStateObservation(
                 activeBundleId: activeBundleId,
                 keyboardVisible: lastObservedKeyboardVisible,
-                sampledKeyboardVisible: sampledKeyboardVisible,
+                sampledKeyboardVisible: nil,
                 bannerTexts: bannerTexts,
                 locked: false
             )
@@ -270,98 +188,151 @@ internal final class AppAndAlertObserver {
         )
     }
 
-    // MARK: - Full Snapshot Capture & Multi-Process Window Merging
+    // MARK: - Full Snapshot Capture & Multi-Window Merging
 
     func captureSnapshotContext(
-        includeSystem: Bool,
-        targetBundleId: String? = nil
+        includeSystem: Bool
     ) async throws -> SnapshotContext {
         if isDeviceLockedLight() {
             lastObservedKeyboardVisible = false
-            throw HelperCommandError(
-                code: .deviceLocked,
-                message: "Device is locked. Unlock the device before capturing UI hierarchy."
-            )
+            throw HelperCommandError(code: .deviceLocked, message: "Device is locked.")
         }
 
-        let normalizedTarget = targetBundleId
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .flatMap { $0.isEmpty ? nil : $0 }
-
-        // Fast-fail accessibility readiness guard BEFORE issuing any deep snapshot IPC.
-        // Prevents cold-launching apps from triggering testmanagerd's 60s target-session hang
-        // or holding AsyncSerialGate.
-        let readiness = TEAWDABridge.checkAccessibilityReadiness(forTargetBundleId: normalizedTarget)
-        if !readiness.isReady {
-            let reason = readiness.detail
+        let resolution = TEAWDABridge.resolveActiveSnapshotContext()
+        if !resolution.isReady {
+            let reason = resolution.detail
                 ?? "Target application accessibility service is not ready yet."
-            throw HelperCommandError(
-                code: .appNotReady,
-                message: reason
-            )
+            throw HelperCommandError(code: .appNotReady, message: reason)
         }
 
-        guard let activeBundleId = normalizedTarget ?? readiness.activeBundleId ?? resolveForegroundBundleId() else {
+        guard let initialActiveBundleId = resolution.activeBundleId else {
             throw HelperCommandError(
                 code: .internalError,
                 message: "Could not determine the foreground application; unable to capture foreground UI tree."
             )
         }
 
-        let sbSnapshot: any XCUIElementSnapshot
-        do {
-            sbSnapshot = try TEAWDABridge.captureSpringBoardSnapshot(
-                withTimeout: Self.springboardSnapshotTimeoutSec
-            )
-        } catch {
-            throw Self.mapSnapshotError(
-                error,
-                bundleId: SnapshotPolicy.springboardBundleId,
-                role: .springBoard,
-                timeoutSec: Self.springboardSnapshotTimeoutSec
-            )
-        }
-        let sbDeadline = Date().addingTimeInterval(SnapshotPolicy.springboardBudgetSec)
+        // Only capture a full deep SpringBoard snapshot when needed:
+        // 1. `includeSystem == true`, OR
+        // 2. SpringBoard itself is the resolved active app (Home Screen or SpringBoard TCC alert), OR
+        // 3. The bounded 3-attribute SpringBoard AX probe detects an alert/sheet/dialog, banner, or CoverSheet marker.
+        let isSpringBoardActive = (initialActiveBundleId == SnapshotPolicy.springboardBundleId)
+        let needsSpringBoardSnapshot = includeSystem || isSpringBoardActive || TEAWDABridge.springBoardHasActiveOverlay()
 
+        var sbSnapshot: (any XCUIElementSnapshot)? = nil
+        var convertedSbNode: IosUiNode? = nil
         var sbState = SnapshotEngine.ConversionState()
-        let convertedSbNode = snapshotEngine.convertSnapshot(
-            sbSnapshot,
-            depth: 0,
-            state: &sbState,
-            deadline: sbDeadline,
-            parentWindowContextID: nil
-        )
+        var sbOwnerPid: Int32? = nil
 
-        if let convertedSbNode, WindowPartitioner.containsLockScreenMarker(in: convertedSbNode) {
-            lastObservedKeyboardVisible = false
-            throw HelperCommandError(
-                code: .deviceLocked,
-                message: "Device is locked. Unlock the device before capturing UI hierarchy."
+        if needsSpringBoardSnapshot {
+            let capturedSb: any XCUIElementSnapshot
+            do {
+                capturedSb = try TEAWDABridge.captureSpringBoardSnapshot(
+                    withTimeout: Self.springboardSnapshotTimeoutSec
+                )
+            } catch {
+                throw Self.mapSnapshotError(
+                    error,
+                    bundleId: SnapshotPolicy.springboardBundleId,
+                    role: .springBoard,
+                    timeoutSec: Self.springboardSnapshotTimeoutSec
+                )
+            }
+            sbSnapshot = capturedSb
+            let rawSbPid = TEAWDABridge.processIdentifierForSnapshot(capturedSb)
+            sbOwnerPid = rawSbPid > 0 ? rawSbPid : nil
+
+            let sbDeadline = Date().addingTimeInterval(SnapshotPolicy.springboardBudgetSec)
+            convertedSbNode = snapshotEngine.convertSnapshot(
+                capturedSb,
+                depth: 0,
+                state: &sbState,
+                deadline: sbDeadline,
+                parentOwnerPid: sbOwnerPid
             )
+            if let convertedSbNode, WindowPartitioner.containsLockScreenMarker(in: convertedSbNode) {
+                lastObservedKeyboardVisible = false
+                throw HelperCommandError(code: .deviceLocked, message: "Device is locked.")
+            }
         }
 
-        let metrics = try readScreenMetrics(knownSpringboardSize: sbSnapshot.frame.size)
-        let screenRectPt = IosRectPt(x: 0, y: 0, width: metrics.widthPt, height: metrics.heightPt)
+        var metrics = try readScreenMetrics(
+            knownSnapshotSize: sbSnapshot?.frame.size,
+            activePid: resolution.activePid
+        )
+        var screenRectPt = IosRectPt(x: 0, y: 0, width: metrics.widthPt, height: metrics.heightPt)
 
         var allWindows: [IosWindowSnapshot] = []
-        var appKeyboards: [ExtractedNode] = []
-        var sbKeyboards: [ExtractedNode] = []
         var alertWindows: [IosWindowSnapshot] = []
         var bannerWindows: [IosWindowSnapshot] = []
         var systemChromeWindows: [IosWindowSnapshot] = []
         var bannerTexts: [String] = []
         var appState = SnapshotEngine.ConversionState()
 
-        if activeBundleId != SnapshotPolicy.springboardBundleId {
-            if let sbNode = convertedSbNode {
-                let sbPartition = WindowPartitioner.partitionSpringBoardNode(
-                    sbNode,
+        var initialSbPartition: SpringBoardPartition? = convertedSbNode.map {
+            WindowPartitioner.partitionSpringBoardNode(
+                $0,
+                screenWidthPt: metrics.widthPt,
+                screenHeightPt: metrics.heightPt
+            )
+        }
+
+        // P0 SpringBoard TCC alert preservation:
+        // Strictly gate promoting `fallbackRegularApp` on an actual blocking overlay
+        // (`Alert`/`Sheet`/`Dialog` or out-of-process system alert). When no blocking overlay
+        // is present (actual Home Screen after pressing Home), evict `TEALastForeground` and
+        // report `com.apple.springboard` honestly.
+        var effectiveActiveBundleId = initialActiveBundleId
+        var effectiveActivePid = resolution.activePid
+        var effectiveActiveAx: Any? = resolution.activeAxElement
+        if effectiveActiveBundleId == SnapshotPolicy.springboardBundleId {
+            let hasBlockingOverlay = !(initialSbPartition?.blockingOverlays.isEmpty ?? true) ||
+                !resolution.externalAlertEntries.isEmpty
+            if hasBlockingOverlay, let underlying = resolution.fallbackRegularApp {
+                var probeDetail: NSString? = nil
+                let underlyingReady = TEAWDABridge.probeAccessibilityReady(
+                    forAxElement: underlying.axElement,
+                    bundleId: underlying.bundleId,
+                    pid: underlying.pid,
+                    detail: &probeDetail
+                )
+                if underlyingReady {
+                    effectiveActiveBundleId = underlying.bundleId
+                    effectiveActivePid = underlying.pid
+                    effectiveActiveAx = underlying.axElement
+                    if underlying.pid > 0 {
+                        TEAWDABridge.recordForegroundBundleId(
+                            underlying.bundleId,
+                            pid: underlying.pid,
+                            axElement: underlying.axElement
+                        )
+                    }
+                }
+            } else if !hasBlockingOverlay {
+                TEAWDABridge.clearLastForeground()
+            }
+        }
+
+        if effectiveActivePid != resolution.activePid {
+            metrics = try readScreenMetrics(
+                knownSnapshotSize: sbSnapshot?.frame.size,
+                activePid: effectiveActivePid
+            )
+            screenRectPt = IosRectPt(x: 0, y: 0, width: metrics.widthPt, height: metrics.heightPt)
+            initialSbPartition = convertedSbNode.map {
+                WindowPartitioner.partitionSpringBoardNode(
+                    $0,
                     screenWidthPt: metrics.widthPt,
                     screenHeightPt: metrics.heightPt
                 )
-                sbKeyboards.append(contentsOf: sbPartition.keyboards)
+            }
+        }
+
+        if effectiveActiveBundleId != SnapshotPolicy.springboardBundleId {
+            if let sbPartition = initialSbPartition {
                 appendSpringBoardOverlays(
                     from: sbPartition,
+                    sbOwnerPid: sbOwnerPid,
                     includeSystemChrome: includeSystem,
                     screenRectPt: screenRectPt,
                     alertWindows: &alertWindows,
@@ -371,86 +342,105 @@ internal final class AppAndAlertObserver {
                 )
             }
 
-            // Capture out-of-process system permission prompts (e.g. iOS 18 ContactsUI.LimitedAccessPromptView)
-            // independently so they merge at layer=100 above the host app instead of being shadowed.
             let externalAlerts = try captureExternalSystemAlertWindows(
-                excludingBundleId: activeBundleId,
+                entries: resolution.externalAlertEntries,
+                excludingBundleId: effectiveActiveBundleId,
                 screenRectPt: screenRectPt
             )
             alertWindows.append(contentsOf: externalAlerts)
 
             let appSnap: any XCUIElementSnapshot
             do {
+                guard let activeAxElement = effectiveActiveAx else {
+                    throw NSError(
+                        domain: SnapshotPolicy.wdaErrorDomain,
+                        code: 1,
+                        userInfo: [
+                            NSLocalizedDescriptionKey: "Could not locate an active accessibility element for '\(effectiveActiveBundleId)'.",
+                            SnapshotPolicy.wdaErrorNameKey: "ElementNotActive",
+                            SnapshotPolicy.wdaErrorIsTimeoutKey: false,
+                        ]
+                    )
+                }
                 appSnap = try TEAWDABridge.captureSnapshot(
-                    forBundleId: activeBundleId,
+                    forAxElement: activeAxElement,
+                    bundleId: effectiveActiveBundleId,
+                    pid: effectiveActivePid,
                     timeout: Self.activeAppSnapshotTimeoutSec
                 )
             } catch {
                 throw Self.mapSnapshotError(
                     error,
-                    bundleId: activeBundleId,
+                    bundleId: effectiveActiveBundleId,
                     role: .app,
                     timeoutSec: Self.activeAppSnapshotTimeoutSec
                 )
             }
+
+            // Refine unknown-orientation display metrics from the active app snapshot when
+            // interfaceOrientation could not be queried directly.
+            if metrics.rotation == nil {
+                metrics = try readScreenMetrics(
+                    knownSnapshotSize: appSnap.frame.size,
+                    activePid: effectiveActivePid
+                )
+                screenRectPt = IosRectPt(x: 0, y: 0, width: metrics.widthPt, height: metrics.heightPt)
+            }
+
+            let appOwnerPid: Int32? = effectiveActivePid > 0 ? effectiveActivePid : nil
             let appDeadline = Date().addingTimeInterval(SnapshotPolicy.activeAppBudgetSec)
             if let converted = snapshotEngine.convertSnapshot(
                 appSnap,
                 depth: 0,
                 state: &appState,
                 deadline: appDeadline,
-                parentWindowContextID: nil
+                parentOwnerPid: appOwnerPid
             ) {
-                let (cleanedAppRoot, extractedAppKeyboards) = WindowPartitioner.extractKeyboards(
+                let splitWindows = WindowPartitioner.splitApplicationWindows(
                     from: converted,
-                    screenWidthPt: metrics.widthPt,
-                    screenHeightPt: metrics.heightPt
+                    appId: effectiveActiveBundleId,
+                    ownerPid: appOwnerPid,
+                    screenRectPt: screenRectPt,
+                    hasBlockingAlert: !alertWindows.isEmpty
                 )
-                appKeyboards.append(contentsOf: extractedAppKeyboards)
-                if let appRoot = cleanedAppRoot {
-                    allWindows.append(
-                        IosWindowSnapshot(
-                            appId: activeBundleId,
-                            type: .app,
-                            layer: 1,
-                            boundsPt: screenRectPt,
-                            focused: alertWindows.isEmpty,
-                            root: appRoot
-                        )
-                    )
-                }
+                allWindows.append(contentsOf: splitWindows)
             }
         } else {
-            let homeNode: IosUiNode?
-            if let convertedSbNode, sbState.truncation == nil {
-                homeNode = convertedSbNode
-            } else {
+            let sbPartition: SpringBoardPartition?
+            if let existing = initialSbPartition, sbState.truncation == nil {
+                sbPartition = existing
+            } else if let sbSnapshot {
                 sbState.truncation = nil
                 let homeDeadline = Date().addingTimeInterval(SnapshotPolicy.activeAppBudgetSec)
-                homeNode = snapshotEngine.convertSnapshot(
+                let homeNode = snapshotEngine.convertSnapshot(
                     sbSnapshot,
                     depth: 0,
                     state: &appState,
                     deadline: homeDeadline,
-                    parentWindowContextID: nil
+                    parentOwnerPid: sbOwnerPid
                 )
+                sbPartition = homeNode.map {
+                    WindowPartitioner.partitionSpringBoardNode(
+                        $0,
+                        screenWidthPt: metrics.widthPt,
+                        screenHeightPt: metrics.heightPt
+                    )
+                }
+            } else {
+                sbPartition = nil
             }
 
             let externalAlerts = try captureExternalSystemAlertWindows(
-                excludingBundleId: activeBundleId,
+                entries: resolution.externalAlertEntries,
+                excludingBundleId: effectiveActiveBundleId,
                 screenRectPt: screenRectPt
             )
             alertWindows.append(contentsOf: externalAlerts)
 
-            if let sbNode = homeNode {
-                let sbPartition = WindowPartitioner.partitionSpringBoardNode(
-                    sbNode,
-                    screenWidthPt: metrics.widthPt,
-                    screenHeightPt: metrics.heightPt
-                )
-                sbKeyboards.append(contentsOf: sbPartition.keyboards)
+            if let sbPartition {
                 appendSpringBoardOverlays(
                     from: sbPartition,
+                    sbOwnerPid: sbOwnerPid,
                     includeSystemChrome: false,
                     screenRectPt: screenRectPt,
                     alertWindows: &alertWindows,
@@ -458,47 +448,36 @@ internal final class AppAndAlertObserver {
                     systemChromeWindows: &systemChromeWindows,
                     bannerTexts: &bannerTexts
                 )
-                if let homeRoot = sbPartition.chromeRoot {
-                    allWindows.append(
-                        IosWindowSnapshot(
-                            appId: SnapshotPolicy.springboardBundleId,
-                            type: .app,
-                            layer: 1,
-                            boundsPt: screenRectPt,
-                            focused: alertWindows.isEmpty,
-                            root: homeRoot
-                        )
+                if let homeRoot = sbPartition.chromeRoot,
+                   alertWindows.isEmpty || WindowPartitioner.hasMeaningfulContent(in: homeRoot)
+                {
+                    let homeWindows = WindowPartitioner.splitApplicationWindows(
+                        from: homeRoot,
+                        appId: SnapshotPolicy.springboardBundleId,
+                        ownerPid: sbOwnerPid,
+                        screenRectPt: screenRectPt,
+                        hasBlockingAlert: !alertWindows.isEmpty
                     )
+                    allWindows.append(contentsOf: homeWindows)
                 }
             }
-        }
-
-        let visibleKeyboards = WindowPartitioner.deduplicateKeyboards(appKeyboards + sbKeyboards)
-        if !visibleKeyboards.isEmpty {
-            let unionRect = WindowPartitioner.unionRectPt(visibleKeyboards.map(\.screenFramePt))
-            allWindows.append(
-                IosWindowSnapshot(
-                    appId: activeBundleId,
-                    type: .ime,
-                    layer: 50,
-                    boundsPt: unionRect,
-                    focused: false,
-                    roots: visibleKeyboards.map(\.node)
-                )
-            )
         }
 
         allWindows.append(contentsOf: bannerWindows)
         allWindows.append(contentsOf: alertWindows)
         allWindows.append(contentsOf: systemChromeWindows)
 
-        let keyboardVisible = !visibleKeyboards.isEmpty
+        let keyboardVisible = WindowPartitioner.hasVisibleKeyboard(
+            in: allWindows,
+            screenWidthPt: metrics.widthPt,
+            screenHeightPt: metrics.heightPt
+        )
         lastObservedKeyboardVisible = keyboardVisible
 
         let truncation = appState.truncation ?? sbState.truncation
         return SnapshotContext(
             metrics: metrics,
-            activeBundleId: activeBundleId,
+            activeBundleId: effectiveActiveBundleId,
             windows: allWindows,
             keyboardVisible: keyboardVisible,
             bannerTexts: bannerTexts,
@@ -508,52 +487,8 @@ internal final class AppAndAlertObserver {
 
     // MARK: - Honest Foreground Resolution
 
-    /// Resolves the active foreground bundle ID solely from `TEAWDABridge.activeAppsInfo()`
-    /// (backed by WDA's `FBXCAXClientProxy.activeApplications` & `fb_appsInfoWithAxElements:`).
-    /// Never scrapes SpringBoard `sceneID:` placeholders to fabricate foreground identity.
     func resolveForegroundBundleId() -> String? {
-        let ownBundleIds = Set([
-            Bundle.main.bundleIdentifier,
-            "dev.tea.helper.host",
-            "dev.tea.helper.uitests",
-            "dev.tea.ioshelper.host",
-            "dev.tea.ioshelper.uitests",
-        ].compactMap { $0 })
-
-        let externalAlertIds = Set(
-            SnapshotPolicy.systemAlertBundleIds.filter { $0 != SnapshotPolicy.springboardBundleId }
-        )
-
-        var observedSpringboardForeground = false
-        var observedExternalAlertId: String?
-
-        for info in TEAWDABridge.activeAppsInfo() {
-            let bundleId = info.bundleId
-            if SnapshotPolicy.isIgnoredHelperBundleId(bundleId, ownBundleIds: ownBundleIds) {
-                continue
-            }
-            if info.isSystemApplication || bundleId == SnapshotPolicy.springboardBundleId {
-                if info.isForeground {
-                    observedSpringboardForeground = true
-                }
-                continue
-            }
-            if externalAlertIds.contains(bundleId) {
-                if info.isForeground {
-                    observedExternalAlertId = bundleId
-                }
-                continue
-            }
-            if info.isForeground {
-                return bundleId
-            }
-        }
-
-        if let observedExternalAlertId {
-            return observedExternalAlertId
-        }
-
-        return observedSpringboardForeground ? SnapshotPolicy.springboardBundleId : nil
+        TEAWDABridge.foregroundBundleId()
     }
 
     // MARK: - Error Classification
@@ -564,13 +499,7 @@ internal final class AppAndAlertObserver {
         role: SnapshotTargetRole,
         timeoutSec: TimeInterval? = nil
     ) -> HelperCommandError {
-        let nsErr = error as NSError
-        let descriptions = SnapshotPolicy.errorDescriptions(from: error)
-        let kind = SnapshotPolicy.classifySnapshotError(
-            descriptions: descriptions,
-            domain: nsErr.domain,
-            code: nsErr.code
-        )
+        let kind = SnapshotPolicy.classifySnapshotError(from: error)
         let errorName = SnapshotPolicy.extractShortErrorName(from: error)
         let message = SnapshotPolicy.formatSnapshotErrorMessage(
             role: role,
@@ -592,27 +521,26 @@ internal final class AppAndAlertObserver {
     // MARK: - Private Helpers
 
     private func captureExternalSystemAlertWindows(
+        entries: [TEAWDAAxAppEntry],
         excludingBundleId activeBundleId: String,
         screenRectPt: IosRectPt
     ) throws -> [IosWindowSnapshot] {
-        let foregroundActiveIds = Set(
-            TEAWDABridge.activeAppsInfo()
-                .filter { $0.isForeground }
-                .map(\.bundleId)
-        )
+        guard !entries.isEmpty else { return [] }
 
         var windows: [IosWindowSnapshot] = []
-        for bundleId in SnapshotPolicy.systemAlertBundleIds {
+        for entry in entries {
+            let bundleId = entry.bundleId
             guard bundleId != SnapshotPolicy.springboardBundleId,
-                  bundleId != activeBundleId,
-                  foregroundActiveIds.contains(bundleId)
+                  bundleId != activeBundleId
             else {
                 continue
             }
             let alertSnap: any XCUIElementSnapshot
             do {
                 alertSnap = try TEAWDABridge.captureSnapshot(
-                    forBundleId: bundleId,
+                    forAxElement: entry.axElement,
+                    bundleId: bundleId,
+                    pid: entry.pid,
                     timeout: Self.springboardSnapshotTimeoutSec
                 )
             } catch {
@@ -625,12 +553,13 @@ internal final class AppAndAlertObserver {
             }
             var alertState = SnapshotEngine.ConversionState()
             let deadline = Date().addingTimeInterval(SnapshotPolicy.springboardBudgetSec)
+            let ownerPid: Int32? = entry.pid > 0 ? entry.pid : nil
             guard let alertRoot = snapshotEngine.convertSnapshot(
                 alertSnap,
                 depth: 0,
                 state: &alertState,
                 deadline: deadline,
-                parentWindowContextID: nil
+                parentOwnerPid: ownerPid
             ) else {
                 continue
             }
@@ -645,6 +574,8 @@ internal final class AppAndAlertObserver {
                     layer: 100,
                     boundsPt: bounds,
                     focused: true,
+                    ownerPid: alertRoot.ownerPid ?? ownerPid,
+                    windowContextID: alertRoot.windowContextID,
                     root: alertRoot
                 )
             )
@@ -654,6 +585,7 @@ internal final class AppAndAlertObserver {
 
     private func appendSpringBoardOverlays(
         from partition: SpringBoardPartition,
+        sbOwnerPid: Int32?,
         includeSystemChrome: Bool,
         screenRectPt: IosRectPt,
         alertWindows: inout [IosWindowSnapshot],
@@ -669,6 +601,8 @@ internal final class AppAndAlertObserver {
                     layer: 100,
                     boundsPt: overlay.screenFramePt.isEmpty ? nil : overlay.screenFramePt,
                     focused: true,
+                    ownerPid: overlay.node.ownerPid ?? sbOwnerPid,
+                    windowContextID: overlay.node.windowContextID,
                     root: overlay.node
                 )
             )
@@ -685,6 +619,8 @@ internal final class AppAndAlertObserver {
                     layer: 90,
                     boundsPt: banner.screenFramePt.isEmpty ? nil : banner.screenFramePt,
                     focused: true,
+                    ownerPid: banner.node.ownerPid ?? sbOwnerPid,
+                    windowContextID: banner.node.windowContextID,
                     root: banner.node
                 )
             )
@@ -697,6 +633,8 @@ internal final class AppAndAlertObserver {
                     layer: 80,
                     boundsPt: screenRectPt,
                     focused: false,
+                    ownerPid: chromeRoot.ownerPid ?? sbOwnerPid,
+                    windowContextID: chromeRoot.windowContextID,
                     root: chromeRoot
                 )
             )

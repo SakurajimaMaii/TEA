@@ -5,23 +5,22 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const VALID_PLATFORMS = ["android", "ios-simulator", "ios-device"];
+const VALID_PLATFORMS = ["android", "ios-simulator"];
 
 function printHelp() {
-  console.log(`Usage: node setup-helper.mjs --platform <android|ios-simulator|ios-device> [options]
+  console.log(`Usage: node setup-helper.mjs --platform <android|ios-simulator> [options]
 
-Prepare (build / resign / install / upgrade) the TEA on-device helper with live progress.
+Prepare (download / build / install / upgrade) the TEA on-device helper with live progress.
 Run this script whenever TEA \`preflight\` reports \`helper_setup_required\`, or when you
 want to reinstall/upgrade the helper explicitly.
 
 Options:
-  -p, --platform <name>  Target platform: android | ios-simulator | ios-device (required)
-  -d, --device <id>      Target device serial (Android) or UDID (iOS Simulator / Device)
-  -f, --force            Force rebuild/re-sign/reinstall (Android: auto-uninstall on signature/downgrade conflict)
+  -p, --platform <name>  Target platform: android | ios-simulator (required)
+  -d, --device <id>      Target device serial (Android) or UDID (iOS Simulator)
+  -f, --force            Force redownload/rebuild/reinstall (Android: auto-uninstall on signature/downgrade conflict)
   --apk <path>           Android: explicit helper APK path (overrides TEA_HELPER_APK)
-  --ipa <path>           iOS Device: explicit unsigned arm64 .ipa path (overrides TEA_IOS_HELPER_IPA)
-  --profile <path>       iOS Device: explicit .mobileprovision path (overrides TEA_IOS_PROVISIONING_PROFILE)
-  --helper-dir <dir>     iOS: explicit apps/ios-helper directory (overrides TEA_IOS_HELPER_DIR)
+  --from-release         iOS Simulator: download prebuilt GitHub Release bundle instead of building from local source
+  --helper-dir <dir>     iOS Simulator: explicit apps/ios-helper directory (overrides TEA_IOS_HELPER_DIR)
   --mcp-dist <dir>       Explicit path to tea-mcp dist/ directory (overrides TEA_MCP_DIST)
   -h, --help             Show this help message
 `);
@@ -46,9 +45,8 @@ function parseArgs(rawArgv) {
     platform: null,
     device: null,
     force: false,
+    fromRelease: false,
     apkPath: null,
-    ipaPath: null,
-    profilePath: null,
     helperDir: null,
     mcpDist: null,
     help: false,
@@ -87,13 +85,8 @@ function parseArgs(rawArgv) {
         opts.apkPath = requireValue(arg, i);
         i += 1;
         break;
-      case "--ipa":
-        opts.ipaPath = requireValue(arg, i);
-        i += 1;
-        break;
-      case "--profile":
-        opts.profilePath = requireValue(arg, i);
-        i += 1;
+      case "--from-release":
+        opts.fromRelease = true;
         break;
       case "--helper-dir":
         opts.helperDir = requireValue(arg, i);
@@ -263,9 +256,8 @@ async function main() {
     platform: opts.platform,
     device: opts.device,
     force: opts.force,
+    fromRelease: opts.fromRelease,
     apkPath: opts.apkPath,
-    ipaPath: opts.ipaPath,
-    profilePath: opts.profilePath,
     helperDir: opts.helperDir,
   });
 }

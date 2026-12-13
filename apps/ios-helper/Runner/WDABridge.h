@@ -4,19 +4,75 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-/// Active application entry resolved directly from WDA's `FBXCAXClientProxy` and
-/// `XCUIApplication.fb_appsInfoWithAxElements:` without hand-rolled runtime probes.
-@interface TEAWDAActiveAppInfo : NSObject
+/// Logical and physical display metrics resolved directly from WDA's `FBScreen` / `XCUIScreen.mainScreen`
+/// and `FBAdjustDimensionsForApplication`.
+@interface TEAWDADisplayMetrics : NSObject
+
+@property (nonatomic, assign, readonly) double widthPt;
+@property (nonatomic, assign, readonly) double heightPt;
+@property (nonatomic, assign, readonly) double scale;
+@property (nonatomic, assign, readonly) NSInteger widthPx;
+@property (nonatomic, assign, readonly) NSInteger heightPx;
+@property (nonatomic, assign, readonly) NSInteger interfaceOrientation;
+
+- (instancetype)initWithWidthPt:(double)widthPt
+                       heightPt:(double)heightPt
+                          scale:(double)scale
+                        widthPx:(NSInteger)widthPx
+                       heightPx:(NSInteger)heightPx
+           interfaceOrientation:(NSInteger)interfaceOrientation NS_DESIGNATED_INITIALIZER;
+- (instancetype)init NS_UNAVAILABLE;
+
+@end
+
+/// Click-time single-point OS hit-test result from WDA's `FBActiveAppDetectionPoint.axElementWithPoint:`.
+@interface TEAWDAHitTestResult : NSObject
+
+@property (nonatomic, assign, readonly) pid_t pid;
+@property (nonatomic, assign, readonly) int64_t windowContextID;
+@property (nonatomic, copy, readonly, nullable) NSString *bundleId;
+
+- (instancetype)initWithPid:(pid_t)pid
+            windowContextID:(int64_t)windowContextID
+                   bundleId:(nullable NSString *)bundleId NS_DESIGNATED_INITIALIZER;
+- (instancetype)init NS_UNAVAILABLE;
+
+@end
+
+/// Active AX application entry carrying its resolved bundle ID, PID, and opaque AX element.
+@interface TEAWDAAxAppEntry : NSObject
 
 @property (nonatomic, copy, readonly) NSString *bundleId;
 @property (nonatomic, assign, readonly) pid_t pid;
-@property (nonatomic, assign, readonly) BOOL isSystemApplication;
-@property (nonatomic, assign, readonly) BOOL isForeground;
+@property (nonatomic, strong, readonly) id axElement;
 
 - (instancetype)initWithBundleId:(NSString *)bundleId
                              pid:(pid_t)pid
-             isSystemApplication:(BOOL)isSystemApplication
-                    isForeground:(BOOL)isForeground NS_DESIGNATED_INITIALIZER;
+                       axElement:(id)axElement NS_DESIGNATED_INITIALIZER;
+- (instancetype)init NS_UNAVAILABLE;
+
+@end
+
+/// Single-pass resolution of active foreground app, readiness state, fallback on-screen regular app
+/// (when a SpringBoard modal alert temporarily demotes or drops the underlying app from `FocusedApplications`),
+/// and any active external system alert entries (`ContactsUI.LimitedAccessPromptView`).
+@interface TEAWDASnapshotContextResolution : NSObject
+
+@property (nonatomic, assign, readonly, getter=isReady) BOOL ready;
+@property (nonatomic, copy, readonly, nullable) NSString *activeBundleId;
+@property (nonatomic, assign, readonly) pid_t activePid;
+@property (nonatomic, strong, readonly, nullable) id activeAxElement;
+@property (nonatomic, copy, readonly, nullable) NSString *detail;
+@property (nonatomic, copy, readonly) NSArray<TEAWDAAxAppEntry *> *externalAlertEntries;
+@property (nonatomic, strong, readonly, nullable) TEAWDAAxAppEntry *fallbackRegularApp;
+
+- (instancetype)initWithReady:(BOOL)ready
+               activeBundleId:(nullable NSString *)activeBundleId
+                    activePid:(pid_t)activePid
+              activeAxElement:(nullable id)activeAxElement
+                       detail:(nullable NSString *)detail
+         externalAlertEntries:(NSArray<TEAWDAAxAppEntry *> *)externalAlertEntries
+           fallbackRegularApp:(nullable TEAWDAAxAppEntry *)fallbackRegularApp NS_DESIGNATED_INITIALIZER;
 - (instancetype)init NS_UNAVAILABLE;
 
 @end
@@ -49,31 +105,78 @@ NS_ASSUME_NONNULL_BEGIN
 /// and `UIApplication.sharedApplication.isProtectedDataAvailable`.
 + (BOOL)isScreenLocked;
 
-/// Returns active applications via `FBXCAXClientProxy.sharedClient.activeApplications` and
-/// `XCUIApplication.fb_appsInfoWithAxElements:`, supplemented with SpringBoard (`systemApplication`).
-+ (NSArray<TEAWDAActiveAppInfo *> *)activeAppsInfo;
+/// Resolves logical/physical display metrics via WDA's `FBScreen` (`XCUIScreen.mainScreen`),
+/// foreground `XCUIApplication.interfaceOrientation`, and `FBAdjustDimensionsForApplication`.
++ (nullable TEAWDADisplayMetrics *)displayMetricsWithKnownSnapshotSize:(CGSize)knownSnapshotSize
+                                                             activePid:(pid_t)activePid
+                                                                 error:(NSError * _Nullable * _Nullable)error;
+
+/// Returns WDA's short element type name (`FBElementTypeTransformer.shortStringWithElementType:`).
++ (NSString *)shortElementTypeName:(XCUIElementType)elementType;
+
+/// Resolves the current foreground application bundle ID. Preserves the underlying app identity
+/// during SpringBoard modal alerts while reporting `com.apple.springboard` honestly on Home Screen.
++ (nullable NSString *)foregroundBundleId;
+
+/// Fast bounded minimal-attribute SpringBoard AX probe (`elementType`, `identifier`, `frame`)
+/// with zero `XCUIElementQuery` / `XCTIssue` risk, detecting active alerts/sheets/dialogs,
+/// notification banners, or CoverSheet/LockScreen markers before taking a full SpringBoard snapshot.
++ (BOOL)springBoardHasActiveOverlay;
 
 /// Non-blockingly checks whether `targetBundleId` (or the current foreground app when `nil`)
 /// has completed cold start and registered its accessibility server, without ever reading
 /// XCTest's blocking `automationSession` (60s `target session` hang).
 + (TEAWDAReadinessResult *)checkAccessibilityReadinessForTargetBundleId:(nullable NSString *)targetBundleId;
 
-/// Reads SpringBoard's logical frame directly via `FBXCAXClientProxy` with a bounded AX timeout.
-/// Returns an `NSValue`-boxed `CGRect`, or `nil` with `error` populated on failure or timeout.
-+ (nullable NSValue *)springBoardFrameWithTimeout:(NSTimeInterval)timeout
-                                            error:(NSError * _Nullable * _Nullable)error;
+/// Resolves active entries, current foreground app (`bundleId`, `pid`, `axElement`), readiness check,
+/// fallback on-screen regular app, and any foreground external system alert entries in a SINGLE pass.
++ (TEAWDASnapshotContextResolution *)resolveActiveSnapshotContext;
 
-/// Captures a deep AX hierarchy snapshot for `bundleId` directly via
-/// `FBXCAXClientProxy.sharedClient snapshotForElement:attributes:inDepth:YES` wrapped in
-/// `withAXTimeout:timeout`, completely bypassing `XCUIElementQuery._executeWithError:`.
-+ (nullable id<XCUIElementSnapshot>)captureSnapshotForBundleId:(NSString *)bundleId
-                                                       timeout:(NSTimeInterval)timeout
-                                                         error:(NSError * _Nullable * _Nullable)error;
+/// Non-blockingly probes whether an already-resolved active AX application element has registered
+/// with the accessibility server (reusing the session ready-PID cache).
++ (BOOL)probeAccessibilityReadyForAxElement:(id)axElement
+                                   bundleId:(NSString *)bundleId
+                                        pid:(pid_t)pid
+                                     detail:(NSString * _Nullable * _Nullable)outDetail
+    NS_SWIFT_NAME(probeAccessibilityReady(forAxElement:bundleId:pid:detail:));
+
+/// Records `(bundleId, pid, axElement)` as the last confirmed foreground regular application.
++ (void)recordForegroundBundleId:(NSString *)bundleId
+                             pid:(pid_t)pid
+                       axElement:(nullable id)axElement;
+
+/// Evicts the cached last-foreground regular application (e.g. when confirmed on Home Screen).
++ (void)clearLastForeground;
+
+/// Captures a deep AX hierarchy snapshot directly for an already-resolved `axElement`
+/// without re-enumerating `activeApplications`.
++ (nullable id<XCUIElementSnapshot>)captureSnapshotForAxElement:(id)axElement
+                                                       bundleId:(NSString *)bundleId
+                                                            pid:(pid_t)pid
+                                                        timeout:(NSTimeInterval)timeout
+                                                          error:(NSError * _Nullable * _Nullable)error
+    NS_SWIFT_NAME(captureSnapshot(forAxElement:bundleId:pid:timeout:));
+
+/// Extracts WDA's stable element UID (`FBElementUtils.uidWithAccessibilityElement:`) from an
+/// already-captured `XCUIElementSnapshot` without issuing any additional AX/XPC IPC.
++ (nullable NSString *)uidForSnapshot:(id<XCUIElementSnapshot>)snapshot
+    NS_SWIFT_NAME(uidForSnapshot(_:));
+
+/// Extracts the owning process PID from an already-captured `XCUIElementSnapshot` (`0` if unavailable).
++ (pid_t)processIdentifierForSnapshot:(id<XCUIElementSnapshot>)snapshot
+    NS_SWIFT_NAME(processIdentifierForSnapshot(_:));
 
 /// Captures SpringBoard's deep AX hierarchy snapshot directly via `FBXCAXClientProxy`
 /// with a bounded AX timeout.
 + (nullable id<XCUIElementSnapshot>)captureSpringBoardSnapshotWithTimeout:(NSTimeInterval)timeout
                                                                     error:(NSError * _Nullable * _Nullable)error;
+
+/// Performs a bounded single-point OS hit-test at a SpringBoard portrait logical point via WDA's
+/// `FBActiveAppDetectionPoint.axElementWithPoint:` (`_XCT_requestElementAtPoint:`), returning the
+/// hit element's `(pid, windowContextID, bundleId)` or `nil` when unavailable/timed out.
++ (nullable TEAWDAHitTestResult *)hitTestAtPortraitPoint:(CGPoint)point
+                                             expectedPid:(pid_t)expectedPid
+                                                 timeout:(NSTimeInterval)timeout;
 
 /// Synthesizes a portrait-space pointer gesture (tap, hold, or drag/swipe) via WDA's
 /// `XCUIApplication.fb_pressDragEventFromPoint:...` / typed `XCPointerEventPath` and
@@ -111,12 +214,12 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// Terminates the application identified by `bundleId` inside a bounded
 /// `FBXCAXClientProxy.withApplicationStateTimeout:` scope and clears cached PID readiness.
-/// Returns `NO` with `error` populated on exception or timeout.
 + (BOOL)terminateApplicationWithBundleId:(NSString *)bundleId
                                  timeout:(NSTimeInterval)timeout
                                    error:(NSError * _Nullable * _Nullable)error;
 
-/// Clears in-memory confirmed-ready PID cache (called on `/landing`).
+/// Clears in-memory session caches (confirmed-ready PIDs, `pid -> bundleId` cache, and
+/// last-foreground state; called on `/landing`).
 + (void)resetCachedReadinessState;
 
 @end

@@ -35,6 +35,9 @@ public enum PointerGesturePlanner {
     public static let minSwipeDurationMs = 50
     public static let maxSwipeDurationMs = 5_000
     public static let defaultSwipeDurationMs = 400
+    /// Short end-of-drag hold (180ms) before touch-up so `UIPanGestureRecognizer` terminal velocity
+    /// drops to zero and `UIScrollView` does not coast or swallow the subsequent tap.
+    public static let defaultSwipeEndHoldSec: Double = 0.18
     public static let portraitInterfaceOrientation = 1
 
     /// Plans a single tap or press-and-hold gesture at a logical point in current screen space,
@@ -85,7 +88,7 @@ public enum PointerGesturePlanner {
             if expW != screenWidthPx || expH != screenHeightPx {
                 throw HelperCommandError(
                     code: .screenGeometryChanged,
-                    message: "Screen dimensions changed from \(expW)x\(expH) to \(screenWidthPx)x\(screenHeightPx); re-observe before clicking coordinates."
+                    message: "Screen dimensions changed from \(expW)x\(expH) to \(screenWidthPx)x\(screenHeightPx)."
                 )
             }
         }
@@ -189,7 +192,8 @@ public enum PointerGesturePlanner {
     }
 
     /// Validates and plans a `POST /swipe` drag gesture in SpringBoard portrait coordinates
-    /// with zero artificial anti-fling hold (`liftOffsetSec == moveOffsetSec`).
+    /// using `pressDuration = 0.0` (never triggers 0.5s long-press) and a `defaultSwipeEndHoldSec`
+    /// anti-fling end hold before lifting the finger.
     public static func planSwipe(
         _ req: SwipeRequest,
         screenWidthPx: Int,
@@ -223,12 +227,12 @@ public enum PointerGesturePlanner {
             height: Double(screenHeightPx) / scale
         )
         let startScreenPt = IosPointPt(
-            x: SafeAreaGeometry.pxToPt(x1, scale: scale),
-            y: SafeAreaGeometry.pxToPt(y1, scale: scale)
+            x: OrientationGeometry.pxToPt(x1, scale: scale),
+            y: OrientationGeometry.pxToPt(y1, scale: scale)
         )
         let endScreenPt = IosPointPt(
-            x: SafeAreaGeometry.pxToPt(x2, scale: scale),
-            y: SafeAreaGeometry.pxToPt(y2, scale: scale)
+            x: OrientationGeometry.pxToPt(x2, scale: scale),
+            y: OrientationGeometry.pxToPt(y2, scale: scale)
         )
 
         let startPortrait = toPortraitPt(startScreenPt, screenSizePt: screenSizePt, rotation: rotation)
@@ -242,7 +246,7 @@ public enum PointerGesturePlanner {
             return PointerGesturePlan(
                 startPt: startPortrait,
                 endPt: endPortrait,
-                liftOffsetSec: durationSec,
+                liftOffsetSec: durationSec + defaultSwipeEndHoldSec,
                 moveOffsetSec: durationSec,
                 portraitInterfaceOrientation: portraitInterfaceOrientation
             )

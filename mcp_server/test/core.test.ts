@@ -24,10 +24,12 @@ import { IosDeviceProvider, IosSimulatorProvider } from "../src/device/ios/index
 import { Session, SessionManager, createDefaultProvider } from "../src/session.js";
 import {
   DeviceProvider,
+  EXPOSED_PLATFORMS,
   TARGET_PLATFORMS,
   TargetPlatform,
   emptyEnvBaseline,
   emptyUiSignals,
+  helperSetupRequiredError,
   isIosPlatform,
   normalizeOsFamily,
   platformOsFamily,
@@ -138,7 +140,21 @@ describe("core stateless utilities", () => {
 
     const occluded = errorDetail({ code: "target_occluded", message: "blocked" }, "click");
     expect(occluded).toContain("tea.uiTree()");
+    expect(occluded).toContain("inspect(await tea.screenshot())");
+    expect(occluded).toContain("dismiss");
     expect(occluded).not.toContain("includeSystemUi");
+
+    const locked = errorDetail({ code: "device_locked", message: "Device is locked." }, "uiTree");
+    expect(locked).toContain("[device_locked] op=uiTree");
+    expect(locked).toContain("detail: Device is locked.");
+    expect(locked).toContain("next: Unlock the device screen");
+
+    const httpLockedFallback = responseError(
+      409,
+      JSON.stringify({ ok: false, error: { code: "device_locked" } }),
+    );
+    expect(httpLockedFallback?.code).toBe("device_locked");
+    expect(httpLockedFallback?.message).toBe("The device screen is locked.");
 
     const timedOut = errorDetail({ code: "timeout", message: "too slow" }, "uiTree");
     expect(timedOut).toContain("timeline:");
@@ -197,7 +213,13 @@ describe("core stateless utilities", () => {
     const appNotReady = errorDetail({ code: "app_not_ready", message: "" }, "uiTree");
     expect(appNotReady).toContain("[app_not_ready] op=uiTree");
     expect(appNotReady).toContain("accessibility service is not ready yet");
-    expect(appNotReady).toContain("tea.isAccessibilityReady()");
+    expect(appNotReady).toContain("tea.isAccessibilityReady(appId?)");
+
+    const staleDefault = errorDetail({ code: "stale_element", message: "" }, "click", "@e9");
+    expect(staleDefault).toContain(
+      "The referenced element is no longer present, visible, or of the same type in the current UI.",
+    );
+    expect(staleDefault).not.toContain("unchanged");
 
     const httpNotReadyFallback = responseError(
       409,
@@ -275,6 +297,8 @@ describe("core stateless utilities", () => {
     expect(obs.geometry).toEqual({ width: 1268, height: 2756 });
     obs.recordGeometry(0, 100);
     expect(obs.geometry).toEqual({ width: 1268, height: 2756 });
+    obs.clearGeometry();
+    expect(obs.geometry).toBeNull();
   });
 
   it("validates portable regex subset, strict camelCase selectors, and unknown option rejection", () => {
@@ -470,10 +494,12 @@ describe("core stateless utilities", () => {
 
     const unified: RunTimelineEntry[] = sortRunTimelineEntries([
       { kind: "device", epochMs: events[0]!.epochMs, orderSeq: 100, event: events[0]! },
-      { kind: "call", epochMs: anchor, orderSeq: 1, op: "findElements", detail: '(text="Login") -> 1 match' },
-      { kind: "action", epochMs: anchor + 200, orderSeq: 2, label: 'click(text="Login")', ok: true, durationMs: 200 },
+      { kind: "call", epochMs: anchor, orderSeq: 1, op: "findElements", detail: '(text="Login") -> 1 match', durationMs: 240 },
+      { kind: "call", epochMs: anchor + 50, orderSeq: 2, op: "uiTree", detail: "runs/r1/trees/0001-uitree.txt (42 lines)", durationMs: 1240 },
+      { kind: "call", epochMs: anchor + 80, orderSeq: 3, op: "screenshot", detail: "runs/r1/shots/0001-screenshot.jpg (1080x2400)" },
+      { kind: "action", epochMs: anchor + 200, orderSeq: 4, label: 'click(text="Login")', ok: true, durationMs: 200 },
       { kind: "device", epochMs: events[1]!.epochMs, orderSeq: 101, event: events[1]! },
-      { kind: "action", epochMs: anchor + 400, orderSeq: 3, label: 'click(text="Missing")', ok: false, errorCode: "element_not_found", durationMs: 1500 },
+      { kind: "action", epochMs: anchor + 400, orderSeq: 5, label: 'click(text="Missing")', ok: false, errorCode: "element_not_found", durationMs: 1500 },
     ]);
     // Anchor stays strictly at runStartEpochMs (anchor) so script calls before the first action
     // are monotonically >= +0.0s, while pre-run passive device events still show negative offsets.
@@ -484,7 +510,9 @@ describe("core stateless utilities", () => {
       .join("\n");
     expect(rendered).toContain("-0.2s  notification");
     expect(rendered).toContain("(heads_up)");
-    expect(rendered).toContain('+0.0s  findElements');
+    expect(rendered).toContain('+0.0s  findElements          (text="Login") -> 1 match  0.2s');
+    expect(rendered).toContain("+0.1s  uiTree                runs/r1/trees/0001-uitree.txt (42 lines)  1.2s");
+    expect(rendered).toContain("+0.1s  screenshot            runs/r1/shots/0001-screenshot.jpg (1080x2400)\n");
     expect(rendered).toContain('+0.2s  >>> click(text="Login")  ok 0.2s');
     expect(rendered).toContain("+0.1s  page_changed");
     expect(rendered).toContain('+0.4s  >>> click(text="Missing")  error element_not_found 1.5s');
@@ -534,12 +562,12 @@ describe("core stateless utilities", () => {
       .map((e) => formatRunTimelineEntry(formatTimelineDelta(pollAnchor, e.epochMs), e))
       .join("\n");
     expect(collapsedPolls).toHaveLength(7);
-    expect(renderedPolls).toContain("+0.1s  isAccessibilityReady  ready=false (booting)");
+    expect(renderedPolls).toContain("+0.1s  isAccessibilityReady  ready=false (booting)  0.0s");
     expect(renderedPolls).toContain("+0.2s  app_changed           com.demo.App");
-    expect(renderedPolls).toContain("+0.3s  isAccessibilityReady x14 ready=false (7.2s)");
-    expect(renderedPolls).toContain("+8.0s  isAccessibilityReady  error timeout 3.0s");
-    expect(renderedPolls).toContain("+11.1s  isAccessibilityReady x2 ready=false (0.6s)");
-    expect(renderedPolls).toContain("+12.1s  isAccessibilityReady  ready=true (com.demo.App)");
+    expect(renderedPolls).toContain("+0.3s  isAccessibilityReady x14 ready=false (7.2s)\n");
+    expect(renderedPolls).toContain("+8.0s  isAccessibilityReady  error timeout 3.0s\n");
+    expect(renderedPolls).toContain("+11.1s  isAccessibilityReady x2 ready=false (0.6s)\n");
+    expect(renderedPolls).toContain("+12.1s  isAccessibilityReady  ready=true (com.demo.App)  0.0s");
 
     const watchdogLine = formatRunTimelineEntry("+0.2s", {
       kind: "device",
@@ -642,6 +670,7 @@ describe("core stateless utilities", () => {
           supportedKeys: ["home", "enter", "backspace", "back", "recents", "notifications"],
           supportsAppEntry: true,
           supportsInputAppend: true,
+          supportsElementRef: false,
         }),
         prepare: async () => ({
           connection: { serial: "emu-1", token: "tok" },
@@ -1048,6 +1077,7 @@ describe("core stateless utilities", () => {
 
   it("maps runtime TargetPlatform values to archive OsFamily cleanly via platformOsFamily/isIosPlatform/normalizeOsFamily", () => {
     expect(TARGET_PLATFORMS).toEqual(["android", "ios-simulator", "ios-device"]);
+    expect(EXPOSED_PLATFORMS).toEqual(["android", "ios-simulator"]);
     expect(platformOsFamily("android")).toBe("android");
     expect(platformOsFamily("ios")).toBe("ios");
     expect(platformOsFamily("ios-simulator")).toBe("ios");
@@ -1083,6 +1113,7 @@ describe("core stateless utilities", () => {
           supportedKeys: ["home", "enter", "backspace"],
           supportsAppEntry: false,
           supportsInputAppend: false,
+          supportsElementRef: true,
         }),
         prepare: async () => {
           callIdx += 1;
@@ -1164,5 +1195,235 @@ describe("core stateless utilities", () => {
     expect(interrupted).toContain("[interrupted] op=swipe");
     expect(interrupted).toContain("interrupted by the system");
     expect(interrupted).toContain("tea.uiTree()");
+
+    const staleErr = responseError(
+      409,
+      JSON.stringify({
+        ok: false,
+        error: { code: "stale_element", message: "Element '@e9' is stale." },
+      }),
+    );
+    expect(staleErr?.code).toBe("stale_element");
+    const staleDetail = errorDetail(staleErr!, "click", "@e9");
+    expect(staleDetail).toContain("[stale_element] op=click | target=@e9");
+    expect(staleDetail).toContain("Re-run `tea.uiTree()` to inspect the current UI and obtain fresh `@eN` refs before retrying.");
+
+    const setupErr = helperSetupRequiredError("ios-simulator", "Helper is not installed.", "SIM-1");
+    expect(setupErr.code).toBe("helper_setup_required");
+    expect(setupErr.message).toContain("Helper is not installed.");
+    expect(setupErr.message).toContain("setup-helper.mjs --platform ios-simulator --device SIM-1");
+    expect(setupErr.message).not.toContain("in a terminal");
+    expect(setupErr.message).not.toContain("retry `preflight`");
+    const setupRendered = errorDetail(setupErr, "preflight");
+    expect(setupRendered.match(/in a terminal/g) ?? []).toHaveLength(1);
+    expect(setupRendered.match(/retry `preflight`/g) ?? []).toHaveLength(1);
+  });
+
+  it("preserves true event_epoch_ms on trace.jsonl event records and consumes/dedups iOS helper app_changed events without duplicates", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-event-epoch-"));
+    try {
+      const runDir = RunDir.create(tmp);
+      const trueEventEpoch1 = 1_700_000_001_234;
+      const trueEventEpoch2 = 1_700_000_003_456;
+      const passiveEventEpoch = 1_700_000_000_777;
+      let passiveQueue = [
+        {
+          epochMs: passiveEventEpoch,
+          kind: "user_interaction" as const,
+          pkg: null,
+          component: null,
+          pid: null,
+          detail: "tap [10,20]",
+        },
+      ];
+      let activeApp = "com.example.AppB";
+      let signalEvents = [
+        {
+          epochMs: trueEventEpoch1,
+          kind: "app_changed" as const,
+          pkg: "com.example.AppB",
+          component: "com.example.AppB",
+          pid: null,
+          detail: "com.example.AppA -> com.example.AppB",
+        },
+        // Duplicate echo within 1500ms should dedup in mergeAndDedupe
+        {
+          epochMs: trueEventEpoch1 + 200,
+          kind: "app_changed" as const,
+          pkg: "com.example.AppB",
+          component: "com.example.AppB",
+          pid: null,
+          detail: "com.example.AppA -> com.example.AppB",
+        },
+      ];
+
+      const session = new Session({
+        id: "ios-ev-1",
+        platform: "ios-simulator",
+        provider: {
+          platform: "ios-simulator",
+          capabilities: () => ({
+            platform: "ios-simulator",
+            supportedKeys: ["home", "enter", "backspace"],
+            supportsAppEntry: false,
+            supportsInputAppend: false,
+            supportsElementRef: true,
+          }),
+          drainBufferedEvents: () => passiveQueue.splice(0),
+          pollCrashes: async () => ({ reports: [], maxEpochMs: null }),
+          pollSystemEvents: (async (_c, _s, _t, _l, env) => ({
+            events: [],
+            anrs: [],
+            watchdogs: [],
+            maxEpochMs: null,
+            updatedEnv: env,
+            discoveredPackages: [],
+          })) as DeviceProvider["pollSystemEvents"],
+          uiSignals: async () => ({
+            nowEpochMs: Date.now(),
+            keyboardVisible: false,
+            activeApp,
+            events: signalEvents.splice(0),
+          }),
+        } as unknown as DeviceProvider,
+        connection: { serial: "SIM-EV" },
+        runDir,
+        goal: "Verify event_epoch_ms and iOS app_changed dedup",
+        trackedPackages: new Set(),
+        epochMs: Date.now(),
+        warnings: [],
+      });
+
+      session.eventBaselinePage = "com.example.AppA";
+      session.currentPage = "com.example.AppA";
+
+      // 1. Passive drain records true event_epoch_ms
+      session.drainPassiveEvents(1);
+
+      // 2. Poll with helper-emitted app_changed A -> B (does NOT synthesize a duplicate A -> B)
+      const polled1 = await session.pollDeviceEvents(null, 2);
+      expect(polled1.newEvents.filter((e) => e.kind === "app_changed")).toHaveLength(2);
+      const deduped1 = mergeAndDedupe(polled1.newEvents, session.currentPage, session.observedPages).events;
+      expect(deduped1.filter((e) => e.kind === "app_changed")).toHaveLength(1);
+      expect(deduped1[0]!.epochMs).toBe(trueEventEpoch1);
+
+      // 3. Round-trip B -> A -> B preserves both real transitions
+      activeApp = "com.example.AppB";
+      signalEvents = [
+        {
+          epochMs: trueEventEpoch2,
+          kind: "app_changed",
+          pkg: "com.example.AppA",
+          component: "com.example.AppA",
+          pid: null,
+          detail: "com.example.AppB -> com.example.AppA",
+        },
+        {
+          epochMs: trueEventEpoch2 + 500,
+          kind: "app_changed",
+          pkg: "com.example.AppB",
+          component: "com.example.AppB",
+          pid: null,
+          detail: "com.example.AppA -> com.example.AppB",
+        },
+      ];
+      const polled2 = await session.pollDeviceEvents(null, 3);
+      const deduped2 = mergeAndDedupe(polled2.newEvents, session.currentPage, session.observedPages).events;
+      expect(deduped2.map((e) => e.detail)).toEqual([
+        "com.example.AppB -> com.example.AppA",
+        "com.example.AppA -> com.example.AppB",
+      ]);
+
+      const rows = fs
+        .readFileSync(runDir.tracePath(), "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+      const eventRows = rows.filter((r) => r.type === "event");
+      expect(eventRows.map((r) => r.event_epoch_ms)).toEqual([
+        passiveEventEpoch,
+        trueEventEpoch1,
+        trueEventEpoch1 + 200,
+        trueEventEpoch2,
+        trueEventEpoch2 + 500,
+      ]);
+      // Append elapsed_ms stays monotonic even though event_epoch_ms is in the past
+      for (let i = 1; i < rows.length; i += 1) {
+        expect(Number(rows[i]!.elapsed_ms)).toBeGreaterThanOrEqual(Number(rows[i - 1]!.elapsed_ms));
+      }
+      // True event_epoch_ms differs from drain wall-clock timestamp
+      expect(Date.parse(String(eventRows[0]!.ts))).not.toBe(passiveEventEpoch);
+      // P0-3: iOS observePage and pollDeviceEvents never populate trackedPackages
+      session.observePage("com.example.AppC");
+      expect(session.trackedPackages.size).toBe(0);
+      expect(session.observedPages.has("com.example.AppB")).toBe(true);
+      expect(session.observedPages.has("com.example.AppC")).toBe(true);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("clears Session.observation.geometry on orientation changes in pollDeviceEvents (P1-4)", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-orient-clear-"));
+    try {
+      let nextOrientation: string | null = "portrait";
+      let emitOrientationEvent = false;
+      const runDir = RunDir.create(tmp);
+      const session = new Session({
+        id: "s-orient",
+        platform: "android",
+        provider: {
+          pollCrashes: async () => ({ reports: [], maxEpochMs: null }),
+          pollSystemEvents: (async (_c, _s, _t, _l, env) => ({
+            events: emitOrientationEvent
+              ? [
+                  {
+                    epochMs: Date.now(),
+                    kind: "orientation_changed" as const,
+                    pkg: null,
+                    component: null,
+                    pid: null,
+                    detail: "portrait -> landscape",
+                  },
+                ]
+              : [],
+            anrs: [],
+            watchdogs: [],
+            maxEpochMs: null,
+            updatedEnv: { ...env, orientation: nextOrientation },
+            discoveredPackages: [],
+          })) as DeviceProvider["pollSystemEvents"],
+          uiSignals: async () => emptyUiSignals(),
+        } as unknown as DeviceProvider,
+        connection: { serial: "D-ORIENT", token: "tok" },
+        runDir,
+        goal: "Verify geometry invalidation on orientation change",
+        trackedPackages: new Set(),
+        epochMs: Date.now(),
+        warnings: [],
+      });
+
+      // Establish baseline orientation ("portrait") and record geometry
+      await session.pollDeviceEvents();
+      session.observation.recordGeometry(1080, 2400);
+      expect(session.observation.geometry).toEqual({ width: 1080, height: 2400 });
+
+      // Same orientation keeps cached geometry
+      await session.pollDeviceEvents();
+      expect(session.observation.geometry).toEqual({ width: 1080, height: 2400 });
+
+      // 1. updatedEnv.orientation transition clears cached geometry even without an explicit event
+      nextOrientation = "landscape";
+      await session.pollDeviceEvents();
+      expect(session.observation.geometry).toBeNull();
+
+      // 2. Explicit orientation_changed event also clears cached geometry
+      session.observation.recordGeometry(2400, 1080);
+      emitOrientationEvent = true;
+      await session.pollDeviceEvents();
+      expect(session.observation.geometry).toBeNull();
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

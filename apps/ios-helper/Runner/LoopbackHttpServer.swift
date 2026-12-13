@@ -95,7 +95,7 @@ internal struct HttpResponse: Sendable {
             return 400
         case .timeout:
             return 408
-        case .appNotReady:
+        case .appNotReady, .staleElement:
             return 409
         case .internalError, .screenshotFailed:
             return 500

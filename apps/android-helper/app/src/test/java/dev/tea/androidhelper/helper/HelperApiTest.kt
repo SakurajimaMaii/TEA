@@ -2,6 +2,7 @@ package dev.tea.androidhelper.helper
 
 import android.os.Build
 import dev.tea.androidhelper.helper.protocol.CommandResult
+import dev.tea.androidhelper.helper.protocol.ElementSelector
 import dev.tea.androidhelper.helper.protocol.ErrorCode
 import dev.tea.androidhelper.helper.protocol.HelperCommand
 import dev.tea.androidhelper.helper.protocol.HelperCommandException
@@ -24,6 +25,7 @@ import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
 
@@ -81,6 +83,119 @@ class HelperApiTest {
         assertEquals(
             """{"ok":true,"service":"tea-helper","tokenSet":false,"sdk_int":${Build.VERSION.SDK_INT}}""",
             response.bodyAsText(),
+        )
+    }
+
+    @Test
+    fun `ping includes live display geometry when available and degrades cleanly on failure`() = testApplication {
+        var geometryProvider: () -> DisplayGeometry? = {
+            DisplayGeometry(width = 2400, height = 1080, rotation = 90)
+        }
+        application { helperApi(okExecutor, readDisplayGeometry = { geometryProvider() }) }
+
+        val populated = client.get("/ping")
+        assertEquals(HttpStatusCode.OK, populated.status)
+        assertEquals(
+            """{"ok":true,"service":"tea-helper","tokenSet":false,"sdk_int":${Build.VERSION.SDK_INT},"width":2400,"height":1080,"rotation":90}""",
+            populated.bodyAsText(),
+        )
+
+        geometryProvider = { throw IllegalStateException("window manager unavailable") }
+        val failed = client.get("/ping")
+        assertEquals(HttpStatusCode.OK, failed.status)
+        assertEquals(
+            """{"ok":true,"service":"tea-helper","tokenSet":false,"sdk_int":${Build.VERSION.SDK_INT}}""",
+            failed.bodyAsText(),
+        )
+
+        geometryProvider = { DisplayGeometry(width = 0, height = 1080, rotation = 0) }
+        val nonPositive = client.get("/ping")
+        assertEquals(HttpStatusCode.OK, nonPositive.status)
+        assertEquals(
+            """{"ok":true,"service":"tea-helper","tokenSet":false,"sdk_int":${Build.VERSION.SDK_INT}}""",
+            nonPositive.bodyAsText(),
+        )
+    }
+
+    @Test
+    fun `action_boundary requires auth and dispatches MarkActionBoundary`() = testApplication {
+        application { helperApi(okExecutor) }
+
+        val noToken = client.post("/action_boundary")
+        assertEquals(HttpStatusCode.Unauthorized, noToken.status)
+
+        TokenStore.set("t0")
+        val wrongToken = client.post("/action_boundary") {
+            header("X-Tea-Token", "bad")
+        }
+        assertEquals(HttpStatusCode.Unauthorized, wrongToken.status)
+
+        val emptyBody = client.post("/action_boundary") {
+            header("X-Tea-Token", "t0")
+        }
+        assertEquals(HttpStatusCode.OK, emptyBody.status)
+        assertEquals("""{"ok":true,"detail":"ok"}""", emptyBody.bodyAsText())
+
+        val jsonBody = client.post("/action_boundary") {
+            header("X-Tea-Token", "t0")
+            contentType(ContentType.Application.Json)
+            setBody("""{}""")
+        }
+        assertEquals(HttpStatusCode.OK, jsonBody.status)
+        assertEquals("""{"ok":true,"detail":"ok"}""", jsonBody.bodyAsText())
+
+        assertEquals(
+            listOf(HelperCommand.MarkActionBoundary, HelperCommand.MarkActionBoundary),
+            okExecutor.seen,
+        )
+    }
+
+    @Test
+    fun `find_elements forwards visible_only and emits geometry headers on both empty and matched responses`() = testApplication {
+        TokenStore.set("t0")
+        val executor = FakeExecutor { command ->
+            val find = command as HelperCommand.FindElements
+            if (find.selector.text == "Missing") {
+                TreeText("", width = 1080, height = 2400)
+            } else {
+                TreeText(
+                    text = "[2400x1080 rotation=90]\n- TextView text=\"Feed\" [0,100][2400,900]",
+                    width = 2400,
+                    height = 1080,
+                )
+            }
+        }
+        application { helperApi(executor) }
+
+        val emptyRes = client.post("/find_elements") {
+            header("X-Tea-Token", "t0")
+            contentType(ContentType.Application.Json)
+            setBody("""{"selector":{"text":"Missing"}}""")
+        }
+        assertEquals(HttpStatusCode.OK, emptyRes.status)
+        assertEquals("", emptyRes.bodyAsText())
+        assertEquals("1080", emptyRes.headers["X-Tea-Width"])
+        assertEquals("2400", emptyRes.headers["X-Tea-Height"])
+
+        val visibleRes = client.post("/find_elements") {
+            header("X-Tea-Token", "t0")
+            contentType(ContentType.Application.Json)
+            setBody("""{"selector":{"text":"Feed"},"visible_only":true,"limit":1}""")
+        }
+        assertEquals(HttpStatusCode.OK, visibleRes.status)
+        assertEquals(
+            "[2400x1080 rotation=90]\n- TextView text=\"Feed\" [0,100][2400,900]",
+            visibleRes.bodyAsText(),
+        )
+        assertEquals("2400", visibleRes.headers["X-Tea-Width"])
+        assertEquals("1080", visibleRes.headers["X-Tea-Height"])
+
+        assertEquals(
+            listOf(
+                HelperCommand.FindElements(selector = ElementSelector(text = "Missing"), visibleOnly = false),
+                HelperCommand.FindElements(selector = ElementSelector(text = "Feed"), limit = 1, visibleOnly = true),
+            ),
+            executor.seen,
         )
     }
 
@@ -363,6 +478,8 @@ class HelperApiTest {
         val defaultRes = client.get("/tree") { header("X-Tea-Token", "t0") }
         assertEquals(HttpStatusCode.OK, defaultRes.status)
         assertEquals("[1080x2400 rotation=0]\n- View [0,0][1080,2400]", defaultRes.bodyAsText())
+        assertNull(defaultRes.headers["X-Tea-Width"])
+        assertNull(defaultRes.headers["X-Tea-Height"])
 
         val oneRes = client.get("/tree?system=1") { header("X-Tea-Token", "t0") }
         assertEquals(HttpStatusCode.OK, oneRes.status)

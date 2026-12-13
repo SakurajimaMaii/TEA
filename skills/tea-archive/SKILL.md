@@ -32,8 +32,9 @@ description: 维护、建档与整理 TEA 的 App 档案（projects/<项目名>-
 3. **原子维护与截图卫生**
    - 新建项目骨架用 `check_notes.py --init`（目录名必须以 `-android` 或 `-ios` 结尾）；页面、子树或功能的改名与跨层级迁移**一律用 `check_notes.py --move`** 原子搬移并全库重写链接，严禁手工 `mv`。
    - `screenshots/` 仅为参考副本（原图永久留在 `runs/<run_id>/shots/`），单页建议 ≤ 3 张，及时清理未被引用的孤儿图，绝不伪造尚不存在的截图链接。
-4. **敏感信息与截图脱敏红线**
-   - 档案与笔记绝不写入 `credentials.yaml` 明文账号、密码、手机号、验证码或 Token（一律写 `` `credentials.yaml#/...` `` 引用）；**截图含敏感信息须先遮盖脱敏再拷入 `screenshots/`**。
+4. **凭据与密钥脱敏红线**
+   - 档案与笔记绝不写入 `credentials.yaml` 明文账号、密码、密钥、验证码或 Token（一律写 `` `credentials.yaml#/...` `` 引用）。
+   - **常规页面截图直接原图拷入 `screenshots/`，不要对昵称、UID、头像等普通界面内容打码**；仅当截图画面中确实暴露了明文密码、密钥或 Token 时，才遮盖对应凭据区域。
 
 ---
 
@@ -41,7 +42,7 @@ description: 维护、建档与整理 TEA 的 App 档案（projects/<项目名>-
 
 1. **盘点依据**：读取本轮 `runs/<run_id>/{trace.jsonl,trees/,shots/}` 和/或现有 `projects/<项目名>-<platform>/` 文件与 `check_notes.py` 输出；尚无项目目录时先 `--init` 建骨架。
 2. **校准入口与路由**：核查 `index.md` 真实启动/主框架入口、`pages/` 顶层全局页与子目录从属关系及 `features/` 单向挂载；历史错挂或改名统一走 `check_notes.py --move`。
-3. **建档、补厚线框与核销**：新建缺失页面/功能或修订已有文档——对照真实 `trees/`/`shots/` 补厚过于粗略或失真的 `## UI 示意`，核销已点开实测的 `unexplored`，补全锚点/`## 页面跳转`/`back_action`，刷新 `updated_at` 与 `source_run`，按需拷入脱敏后的参考图。
+3. **建档、补厚线框与核销**：新建缺失页面/功能或修订已有文档——对照真实 `trees/`/`shots/` 补厚过于粗略或失真的 `## UI 示意`，核销已点开实测的 `unexplored`，补全锚点/`## 页面跳转`/`back_action`，刷新 `updated_at` 与 `source_run`，按需直接拷入参考截图（仅画面露出明文密码/密钥/Token 时才遮盖）。
 4. **笔记按作用域归位与清冗余**：单页/单功能坑写入对应文档 `## 测试注意`（已有则合并去重）；跨页全应用规律合入 `notes/general.md` 并删改失效旧条目（如有旧中文笔记文件名则更名为 `notes/general.md` 并更新引用）；清理未引用的 `screenshots/` 孤儿副本。
 5. **校验反馈闭环（直至 0 Error）**：运行 `python3 <tea-archive_dir>/scripts/check_notes.py projects/<项目名>-<platform>`（同交报告时加 `--run runs/<run_id>`），按输出逐项修复直至 **0 Error** 并尽量清零可修复 Warning。
 

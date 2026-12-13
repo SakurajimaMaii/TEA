@@ -96,30 +96,23 @@ export function listProjectCandidates(projectsDir: string): string[] {
   return candidates.sort();
 }
 
-function readIndexMeta(projectDir: string): { appId: string | null; platform: string | null } {
+function readIndexAppId(projectDir: string): string | null {
   try {
     const raw = readFileSync(path.join(projectDir, "index.md"), "utf8");
     const text = raw.startsWith("\ufeff") ? raw.slice(1) : raw;
     const { frontmatter } = parseFrontmatter(text.split("\n"), "index.md");
-    return {
-      appId: frontmatter.appId,
-      platform: frontmatter.platform?.trim().toLowerCase() || null,
-    };
+    return frontmatter.appId;
   } catch {
-    return { appId: null, platform: null };
+    return null;
   }
 }
 
-function readIndexAppId(projectDir: string): string | null {
-  return readIndexMeta(projectDir).appId;
-}
-
 function inferProjectPlatform(projectDir: string): OsFamily | null {
-  const fromMeta = normalizeOsFamily(readIndexMeta(projectDir).platform);
-  if (fromMeta) return fromMeta;
   const base = path.basename(projectDir).normalize("NFC").toLowerCase();
-  if (base.endsWith("-ios")) return "ios";
-  if (base.endsWith("-android")) return "android";
+  if (base.endsWith("-ios") && base.slice(0, -"-ios".length).trim().length > 0) return "ios";
+  if (base.endsWith("-android") && base.slice(0, -"-android".length).trim().length > 0) {
+    return "android";
+  }
   return null;
 }
 

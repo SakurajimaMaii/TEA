@@ -20,31 +20,6 @@ import { WORKER_SOURCE } from "./worker-source.js";
 const DEFAULT_TIMEOUT_MS = 120_000;
 const MAX_TIMEOUT_MS = 600_000;
 const MAX_STDERR_CHARS = 2000;
-const MAX_TRACE_CODE_CHARS = 4000;
-const MAX_TRACE_TEXT_ITEM_CHARS = 500;
-const MAX_TRACE_TEXT_TOTAL_CHARS = 2000;
-
-function truncateForTrace(text: string, maxChars: number): string {
-  if (text.length <= maxChars) return text;
-  return `${text.slice(0, maxChars)}...(truncated, total ${text.length} chars)`;
-}
-
-function boundTraceTextLines(lines: readonly string[]): string[] | undefined {
-  if (lines.length === 0) return undefined;
-  const bounded: string[] = [];
-  let remaining = MAX_TRACE_TEXT_TOTAL_CHARS;
-  for (const line of lines) {
-    if (remaining <= 0) {
-      bounded.push(`...(+${lines.length - bounded.length} more line(s))`);
-      break;
-    }
-    const perItemLimit = Math.min(MAX_TRACE_TEXT_ITEM_CHARS, remaining);
-    const chunk = truncateForTrace(line, perItemLimit);
-    bounded.push(chunk);
-    remaining -= Math.min(line.length, perItemLimit);
-  }
-  return bounded;
-}
 
 interface WorkerRpcRequest {
   type: "rpc";
@@ -488,7 +463,7 @@ export class ReplManager {
         run_code_id: traceRunCodeId,
         description: req.description,
         timeout_ms: timeoutMs,
-        code: truncateForTrace(req.code, MAX_TRACE_CODE_CHARS),
+        code: req.code,
       });
     }
 
@@ -509,7 +484,7 @@ export class ReplManager {
           duration_ms: durationMs,
           repl_state: priorStateCleared ? "cleared" : "preserved",
           ...(reminders.length > 0 ? { reminders } : {}),
-          error: truncateForTrace(msg, MAX_TRACE_TEXT_ITEM_CHARS),
+          error: msg,
         });
       }
       const header = `status: error (${formatDurationSec(durationMs)})\nerror: ${msg}`;
@@ -861,17 +836,16 @@ export class ReplManager {
     flushLines();
 
     if (traceSession && !traceSession.closed && scope.runCodeId !== null) {
-      const boundedText = boundTraceTextLines(inspectedTextLines);
       traceSession.runDir.appendTrace({
         type: "run_code_end",
         run_code_id: scope.runCodeId,
         ok,
         duration_ms: durationMs,
         repl_state: replState,
-        ...(boundedText ? { inspected_text: boundedText } : {}),
+        ...(inspectedTextLines.length > 0 ? { inspected_text: inspectedTextLines } : {}),
         ...(inspectedImagesRel.length > 0 ? { inspected_images: inspectedImagesRel } : {}),
         ...(reminders.length > 0 ? { reminders } : {}),
-        ...(formattedError ? { error: truncateForTrace(formattedError, MAX_TRACE_TEXT_ITEM_CHARS) } : {}),
+        ...(formattedError ? { error: formattedError } : {}),
       });
     }
 

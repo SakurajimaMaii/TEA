@@ -9,6 +9,7 @@ import {
   isAndroidApkVersionMismatch,
   parseAdbDevicesList,
   parseDumpsysPackageVersion,
+  selectAndroidDevice,
 } from "./android.js";
 import { DevicectlClient, type PhysicalIosDevice } from "./ios/device/devicectl.js";
 import {
@@ -27,11 +28,15 @@ import {
   execFailureDetail,
 } from "./ios/process.js";
 import {
+  downloadAndExtractSimulatorRelease,
+  resolvePrebuiltSimulatorReleaseDir,
+} from "./ios/release-assets.js";
+import {
+  type ReadySimulatorBuild,
   SIMULATOR_HOST_BUNDLE_ID,
   SIMULATOR_RUNNER_BUNDLE_ID,
   type SimulatorBuildDeps,
   findCachedXctestrun,
-  findReadySimulatorXctestrun,
   resolveHelperRootDir,
   resolveSimulatorCacheDir,
 } from "./ios/simulator-build.js";
@@ -42,6 +47,7 @@ export interface HelperSetupOptions {
   platform: TargetPlatform;
   device?: string | null;
   force?: boolean;
+  fromRelease?: boolean;
   apkPath?: string | null;
   ipaPath?: string | null;
   profilePath?: string | null;
@@ -80,6 +86,8 @@ export interface HelperSetupDeps {
   ) => Promise<StreamingCommandResult>;
   devicectl: DevicectlClient;
   resignRunner: typeof ensureResignedDeviceRunner;
+  downloadSimulatorRelease: typeof downloadAndExtractSimulatorRelease;
+  fetch?: typeof globalThis.fetch;
   readDir: (dirPath: string) => Promise<string[]>;
   readFile: (filePath: string, encoding?: BufferEncoding) => Promise<string | Buffer>;
   stat: (filePath: string) => Promise<{
@@ -132,6 +140,7 @@ function createDefaultSetupDeps(): HelperSetupDeps {
     runStreaming: defaultRunStreaming,
     devicectl: new DevicectlClient(),
     resignRunner: ensureResignedDeviceRunner,
+    downloadSimulatorRelease: downloadAndExtractSimulatorRelease,
     readDir: (dirPath) => fsp.readdir(dirPath),
     readFile: (filePath, encoding) =>
       encoding ? fsp.readFile(filePath, encoding) : fsp.readFile(filePath),
@@ -259,22 +268,7 @@ export async function setupAndroidHelper(
     );
   }
   const devices = parseAdbDevicesList(asTextOutput(devicesRes.stdout));
-  const requested = opts.device?.trim() || null;
-  let serial: string;
-  if (requested) {
-    if (!devices.includes(requested)) {
-      throw DeviceError.command(
-        `Android device ${requested} is not online. Online devices: ${devices.join(", ") || "none"}.`,
-      );
-    }
-    serial = requested;
-  } else if (devices.length === 1) {
-    serial = devices[0]!;
-  } else {
-    throw DeviceError.command(
-      `Expected 1 online Android device; found ${devices.length}${devices.length > 0 ? ` (${devices.join(", ")})` : ""}. Pass --device <serial>.`,
-    );
-  }
+  const serial = selectAndroidDevice(devices, opts.device, "Pass --device <serial>");
   log(`      Selected device: ${serial}`);
 
   log(`[2/4] Locating Android helper APK...`);
@@ -396,8 +390,8 @@ async function findSimulatorAppBundles(
   }
 
   const candidateSubdirs = [
-    "Debug-iphonesimulator",
     "Release-iphonesimulator",
+    "Debug-iphonesimulator",
     ...entries.filter((name) => name.endsWith("-iphonesimulator")),
   ];
   const seen = new Set<string>();
@@ -459,40 +453,99 @@ export async function setupIosSimulatorHelper(
       : {}),
   };
 
-  log("[2/4] Checking cached iOS Simulator helper build (.xctestrun)...");
-  let ready = opts.force ? null : await findReadySimulatorXctestrun(buildDeps);
+  log("[2/4] Checking cached iOS Simulator helper (.xctestrun)...");
+  const explicitCacheDir = env.TEA_IOS_HELPER_CACHE_DIR?.trim() || null;
+  let ready: ReadySimulatorBuild | null = null;
+  if (explicitCacheDir && !opts.force) {
+    const productsDir = path.join(explicitCacheDir, "Build", "Products");
+    const cached = await findCachedXctestrun(buildDeps, productsDir);
+    if (cached) {
+      ready = { xctestrunPath: cached, cacheDir: explicitCacheDir, productsDir };
+      log(`      Using cached build: ${ready.xctestrunPath}`);
+    }
+  }
+
   if (!ready) {
-    const helperRoot = await resolveHelperRootDir(buildDeps);
-    const cacheDir = await resolveSimulatorCacheDir(buildDeps, helperRoot);
-    const productsDir = path.join(cacheDir, "Build", "Products");
-    const buildScript = path.join(helperRoot, "scripts", "build-simulator.sh");
-    try {
-      const st = await deps.stat(buildScript);
-      if (!st.isFile()) throw new Error("not a file");
-    } catch {
-      throw DeviceError.command(`Missing iOS Simulator helper build script at ${buildScript}.`);
+    const explicitReleaseRequested = Boolean(
+      opts.fromRelease || env.TEA_RELEASE_BASE_URL?.trim(),
+    );
+    const explicitLocalSourceRequested = Boolean(
+      opts.helperDir?.trim() || env.TEA_IOS_HELPER_DIR?.trim(),
+    );
+
+    let localHelperRoot: string | null = null;
+    if (!explicitReleaseRequested) {
+      try {
+        localHelperRoot = await resolveHelperRootDir(buildDeps);
+      } catch {
+        localHelperRoot = null;
+      }
     }
 
-    log(`      Building TeaHelperUITests -> ${cacheDir} (streaming xcodebuild output)...`);
-    const scriptArgs = opts.force ? [buildScript, "--force"] : [buildScript];
-    const buildRes = await deps.runStreaming("bash", scriptArgs, {
-      cwd: helperRoot,
-      env: { ...env, TEA_IOS_HELPER_CACHE_DIR: cacheDir },
-    });
-    if (!buildRes.success) {
-      throw DeviceError.command(
-        `Failed to build iOS Simulator helper (exit=${String(buildRes.code)}). Inspect the xcodebuild output above.`,
-      );
+    const useReleaseFlow =
+      explicitReleaseRequested || (!explicitLocalSourceRequested && localHelperRoot === null);
+
+    if (useReleaseFlow) {
+      const releaseDir = explicitCacheDir ?? resolvePrebuiltSimulatorReleaseDir(deps.homeDir());
+      const releaseProductsDir = path.join(releaseDir, "Build", "Products");
+      const cachedRelease = opts.force
+        ? null
+        : await findCachedXctestrun(buildDeps, releaseProductsDir);
+      if (cachedRelease) {
+        ready = {
+          xctestrunPath: cachedRelease,
+          cacheDir: releaseDir,
+          productsDir: releaseProductsDir,
+        };
+        log(`      Using cached prebuilt release: ${ready.xctestrunPath}`);
+      } else {
+        ready = await deps.downloadSimulatorRelease({
+          homeDir: deps.homeDir(),
+          targetDir: releaseDir,
+          env,
+          ...(deps.fetch ? { fetch: deps.fetch } : {}),
+          log: (line) => log(`      ${line}`),
+        });
+      }
+    } else {
+      const helperRoot = localHelperRoot ?? (await resolveHelperRootDir(buildDeps));
+      const cacheDir = await resolveSimulatorCacheDir(buildDeps, helperRoot);
+      const productsDir = path.join(cacheDir, "Build", "Products");
+      const cachedLocal = opts.force
+        ? null
+        : await findCachedXctestrun(buildDeps, productsDir);
+      if (cachedLocal) {
+        ready = { xctestrunPath: cachedLocal, cacheDir, productsDir };
+        log(`      Using cached build: ${ready.xctestrunPath}`);
+      } else {
+        const buildScript = path.join(helperRoot, "scripts", "build-simulator.sh");
+        try {
+          const st = await deps.stat(buildScript);
+          if (!st.isFile()) throw new Error("not a file");
+        } catch {
+          throw DeviceError.command(`Missing iOS Simulator helper build script at ${buildScript}.`);
+        }
+
+        log(`      Building TeaHelperUITests -> ${cacheDir} (streaming xcodebuild output)...`);
+        const scriptArgs = opts.force ? [buildScript, "--force"] : [buildScript];
+        const buildRes = await deps.runStreaming("bash", scriptArgs, {
+          cwd: helperRoot,
+          env: { ...env, TEA_IOS_HELPER_CACHE_DIR: cacheDir },
+        });
+        if (!buildRes.success) {
+          throw DeviceError.command(
+            `Failed to build iOS Simulator helper (exit=${String(buildRes.code)}). Inspect the xcodebuild output above.`,
+          );
+        }
+        const builtXctestrun = await findCachedXctestrun(buildDeps, productsDir);
+        if (!builtXctestrun) {
+          throw DeviceError.command(
+            `iOS Simulator helper build succeeded but no .xctestrun file was found under ${productsDir}.`,
+          );
+        }
+        ready = { xctestrunPath: builtXctestrun, cacheDir, productsDir };
+      }
     }
-    const builtXctestrun = await findCachedXctestrun(buildDeps, productsDir);
-    if (!builtXctestrun) {
-      throw DeviceError.command(
-        `iOS Simulator helper build succeeded but no .xctestrun file was found under ${productsDir}.`,
-      );
-    }
-    ready = { xctestrunPath: builtXctestrun, cacheDir, productsDir };
-  } else {
-    log(`      Using cached build: ${ready.xctestrunPath}`);
   }
 
   log(`[3/4] Installing helper bundles onto simulator "${selected.name}" (${selected.udid})...`);
@@ -542,7 +595,7 @@ export async function setupIosSimulatorHelper(
   }
 
   log(
-    `Done! iOS Simulator helper is built and installed on "${selected.name}" (${selected.udid}). You can now run preflight.`,
+    `Done! iOS Simulator helper is ready and installed on "${selected.name}" (${selected.udid}). You can now run preflight.`,
   );
   return {
     platform: "ios-simulator",
@@ -686,7 +739,7 @@ export async function setupIosDeviceHelper(
     }
     throw DeviceError.failure(
       "unsigned_ipa_missing",
-      `Prebuilt unsigned arm64 helper .ipa (${UNSIGNED_IPA_FILENAME}) not found (searched: ${found.searched.join(", ")}). Pass --ipa <path>, set TEA_IOS_HELPER_IPA, or run from a TEA checkout with apps/ios-helper/scripts/build-device-unsigned.sh.`,
+      `Prebuilt unsigned arm64 helper .ipa (${UNSIGNED_IPA_FILENAME}) not found (searched: ${found.searched.join(", ")}). Pass ipaPath to runHelperSetup, set TEA_IOS_HELPER_IPA, or run from a TEA checkout with apps/ios-helper/scripts/build-device-unsigned.sh.`,
     );
   }
   log(`      IPA: ${found.ipaPath} (${found.source})`);

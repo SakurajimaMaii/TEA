@@ -53,7 +53,6 @@ internal class TransientBuffer(
         val isKeyboardEdge = kind == KIND_KEYBOARD_SHOWN || kind == KIND_KEYBOARD_HIDDEN
         if (!isKeyboardEdge && cleaned.isEmpty()) return
 
-        val capped = if (cleaned.length > 200) cleaned.take(199) + "…" else cleaned
         val cleanPkg = pkg?.trim()?.takeIf { it.isNotEmpty() }
 
         var toWake: List<CompletableDeferred<HelperEventDto?>> = emptyList()
@@ -64,7 +63,7 @@ internal class TransientBuffer(
                     it.seq > actionBoundarySeq &&
                         it.event.kind == kind &&
                         it.event.pkg == cleanPkg &&
-                        it.event.text == capped &&
+                        it.event.text == cleaned &&
                         nowUptimeMs - it.atUptimeMs <= dedupeWindowMs
                 }
             ) {
@@ -77,7 +76,7 @@ internal class TransientBuffer(
                 kind = kind,
                 epochMs = epochMs,
                 pkg = cleanPkg,
-                text = capped,
+                text = cleaned,
             )
             entries.addLast(
                 Entry(
@@ -242,8 +241,7 @@ internal class TransientBuffer(
                 return null
             }
             return if (cleanTitle != null) {
-                val cappedTitle = if (cleanTitle.length > 60) cleanTitle.take(59) + "…" else cleanTitle
-                "$cls (\"$cappedTitle\")"
+                "$cls (\"$cleanTitle\")"
             } else {
                 cls
             }

@@ -14,6 +14,7 @@ import {
   hasAppListPermission,
   hasXiaomiAppListPermission,
   installedApps,
+  parseAndroidPingMetrics,
   parseCrashLogcat,
   parseEpochMs,
   parseEventLogcat,
@@ -26,10 +27,13 @@ import {
   parseUiSignals,
   resolveExplicitEntryComponent,
   responseError,
+  selectAndroidDevice,
   validAppId,
   xiaomiAppListAllowed,
   collectPreCrashLogLines,
 } from "../src/device/android.js";
+import type { DevicectlClient, PhysicalIosDevice } from "../src/device/ios/device/devicectl.js";
+import { setupAndroidHelper, setupIosDeviceHelper } from "../src/device/setup.js";
 import {
   DeviceError,
   emptyEnvBaseline,
@@ -388,6 +392,47 @@ describe("Android adapter parsers and guards", () => {
     );
   });
 
+  it("preserves full >500-char Android crash, native signal, and pre-crash/ANR log lines without truncation", () => {
+    const longJavaMsg = `java.lang.IllegalStateException: ${"J".repeat(620)}-END-JAVA`;
+    const longStackFrame = `\tat com.demo.app.DeepService.process(${"F".repeat(600)}.kt:123)`;
+    const javaRaw = [
+      "         1795503100.000  2222  2222 E AndroidRuntime: FATAL EXCEPTION: main",
+      "         1795503100.000  2222  2222 E AndroidRuntime: Process: com.demo.app, PID: 2222",
+      `         1795503100.000  2222  2222 E AndroidRuntime: ${longJavaMsg}`,
+      `         1795503100.000  2222  2222 E AndroidRuntime: ${longStackFrame}`,
+    ].join("\n");
+    const javaParsed = parseCrashLogcat(javaRaw, 1795503000000);
+    expect(javaParsed.reports).toHaveLength(1);
+    expect(javaParsed.reports[0]!.summary).toBe(longJavaMsg);
+    expect(javaParsed.reports[0]!.stack).toContain(longStackFrame);
+
+    const longAbort = `JNI_ERROR_${"A".repeat(640)}-END-ABORT`;
+    const longBt = `#00 pc 0000000000047d90 /data/app/com.demo.native/lib/arm64/${"L".repeat(600)}.so (crash+16)`;
+    const nativeRaw = [
+      "         1795503200.000  3333  3333 F DEBUG   : *** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***",
+      "         1795503200.000  3333  3333 F DEBUG   : pid: 4444, tid: 4445, name: Worker  >>> com.demo.native <<<",
+      "         1795503200.000  3333  3333 F DEBUG   : signal 6 (SIGABRT), code -1 (SI_QUEUE)",
+      `         1795503200.000  3333  3333 F DEBUG   : Abort message: '${longAbort}'`,
+      `         1795503200.000  3333  3333 F DEBUG   :       ${longBt}`,
+    ].join("\n");
+    const nativeParsed = parseCrashLogcat(nativeRaw, 1795503100000);
+    expect(nativeParsed.reports).toHaveLength(1);
+    expect(nativeParsed.reports[0]!.summary).toBe(`${longAbort} (signal 6 (SIGABRT))`);
+    expect(nativeParsed.reports[0]!.stack).toContain(longBt);
+
+    const longSignal = `Fatal signal 11 (SIGSEGV), code 1, detail=${"S".repeat(620)}, pid 5555 (com.demo.sig)`;
+    const sigRaw = `         1795503300.000  5555  5556 F libc    : ${longSignal}\n`;
+    const sigParsed = parseCrashLogcat(sigRaw, 1795503200000);
+    expect(sigParsed.reports).toHaveLength(1);
+    expect(sigParsed.reports[0]!.summary).toBe(longSignal);
+
+    const longPreLine = `11-24 14:42:26.900 8888 8899 E AnrOrCrashTag: ${"P".repeat(750)}-TAIL`;
+    const preLines = collectPreCrashLogLines(
+      `--------- beginning of main\n${longPreLine}\n`,
+    );
+    expect(preLines).toEqual([longPreLine]);
+  });
+
   it("parse_epoch_ms_validates_digits_and_rejects_unexpanded_format", () => {
     expect(parseEpochMs("1795507734.992\n")).toBe(1795507734992);
     expect(parseEpochMs("1795507734.2")).toBe(1795507734200);
@@ -493,6 +538,7 @@ describe("Android adapter parsers and guards", () => {
     const provider = new AndroidProvider("adb");
     const conn: AndroidConnection = { serial: "SER1", token: "TOK", sdkInt: 33 };
     const calls: string[] = [];
+    const boundarySpy = vi.spyOn(provider, "markActionBoundary").mockResolvedValue();
     vi.spyOn(provider as unknown as { adbShell: (s: string, c: string) => Promise<string> }, "adbShell")
       .mockImplementation(async (_serial, cmd) => {
         calls.push(cmd);
@@ -504,14 +550,17 @@ describe("Android adapter parsers and guards", () => {
     expect(calls[0]).toBe(
       "am start -W -a android.intent.action.VIEW -d 'https://example.com/a?b=it'\\''s&c=1'",
     );
+    expect(boundarySpy).toHaveBeenCalledTimes(1);
 
     for (const bad of ["", "   ", "example.com", "https://a b", "https://a\nb", "https://a\rb", "https://a\0b"]) {
       await expect(provider.openUrl(conn, bad)).rejects.toThrow(DeviceError);
     }
+    expect(boundarySpy).toHaveBeenCalledTimes(1);
 
     vi.spyOn(provider as unknown as { adbShell: (s: string, c: string) => Promise<string> }, "adbShell")
       .mockResolvedValueOnce("Error: Activity not started, unable to resolve Intent");
     await expect(provider.openUrl(conn, "myapp://missing")).rejects.toThrow(/refused to open/);
+    expect(boundarySpy).toHaveBeenCalledTimes(2);
   });
 
   it("perform_propagates_set_text_rejected_without_adb_fallback", async () => {
@@ -537,6 +586,7 @@ describe("Android adapter parsers and guards", () => {
   it("setClipboard_stages_clipboard_only_and_pressKey_paste_sends_adb_keyevent_279", async () => {
     const provider = new AndroidProvider("adb");
     const conn33: AndroidConnection = { serial: "S33", token: "T", sdkInt: 33 };
+    const boundarySpy = vi.spyOn(provider, "markActionBoundary").mockResolvedValue();
     const reqSpy = vi
       .spyOn(
         provider as unknown as {
@@ -557,17 +607,21 @@ describe("Android adapter parsers and guards", () => {
 
     reqSpy.mockRejectedValueOnce(DeviceError.failure("clipboard_failed", "denied"));
     await expect(provider.setClipboard(conn33, "abc")).rejects.toMatchObject({ code: "clipboard_failed" });
+    expect(boundarySpy).not.toHaveBeenCalled();
 
     expect(await provider.pressKey(conn33, "paste")).toBe("key paste");
     expect(shellSpy).toHaveBeenCalledWith("S33", "input keyevent 279");
+    expect(boundarySpy).toHaveBeenCalledTimes(1);
 
     shellSpy.mockRejectedValueOnce(new Error("adb offline"));
     await expect(provider.pressKey(conn33, "paste")).rejects.toMatchObject({ code: "key_failed" });
+    expect(boundarySpy).toHaveBeenCalledTimes(2);
   });
 
   it("pressKey_routes_explicitly_by_key_without_cross_channel_fallback", async () => {
     const provider = new AndroidProvider("adb");
     const conn33: AndroidConnection = { serial: "S33", token: "T", sdkInt: 33 };
+    const boundarySpy = vi.spyOn(provider, "markActionBoundary").mockResolvedValue();
     const performSpy = vi.spyOn(provider, "perform").mockResolvedValue('{"ok":true}');
     const shellCalls: string[] = [];
     const shellSpy = vi
@@ -584,6 +638,7 @@ describe("Android adapter parsers and guards", () => {
     performSpy.mockRejectedValueOnce(DeviceError.failure("key_failed", "helper rejected key"));
     await expect(provider.pressKey(conn33, "back")).rejects.toMatchObject({ code: "key_failed" });
     expect(shellSpy).not.toHaveBeenCalled();
+    expect(boundarySpy).not.toHaveBeenCalled();
 
     expect(await provider.pressKey(conn33, "enter")).toBe("key enter");
     expect(await provider.pressKey(conn33, "backspace", 30)).toBe("key backspace x30");
@@ -593,9 +648,11 @@ describe("Android adapter parsers and guards", () => {
       `input keyevent ${Array(5).fill("67").join(" ")}`,
     ]);
     expect(performSpy).toHaveBeenCalledTimes(2);
+    expect(boundarySpy).toHaveBeenCalledTimes(2);
 
     shellSpy.mockRejectedValueOnce(new Error("adb offline"));
     await expect(provider.pressKey(conn33, "enter")).rejects.toMatchObject({ code: "key_failed" });
+    expect(boundarySpy).toHaveBeenCalledTimes(3);
   });
 
   it("shot_and_page_respect_sdkInt_without_runtime_fallback", async () => {
@@ -798,6 +855,7 @@ describe("Android adapter parsers and guards", () => {
       supportedKeys: ["home", "enter", "backspace", "paste", "back", "recents", "notifications"],
       supportsAppEntry: true,
       supportsInputAppend: true,
+      supportsElementRef: false,
     });
   });
 
@@ -1153,6 +1211,7 @@ describe("Android adapter parsers and guards", () => {
 
     const provider = new AndroidProvider("adb");
     const conn: AndroidConnection = { serial: "SER1", token: "TOK", sdkInt: 34 };
+    const boundarySpy = vi.spyOn(provider, "markActionBoundary").mockResolvedValue();
     const shellCalls: string[] = [];
     const shellSpy = vi
       .spyOn(provider as unknown as { adbShell: (s: string, c: string) => Promise<string> }, "adbShell")
@@ -1175,17 +1234,20 @@ describe("Android adapter parsers and guards", () => {
       });
     }
     expect(shellSpy).not.toHaveBeenCalled();
+    expect(boundarySpy).not.toHaveBeenCalled();
 
     // Explicit inner-class entry is single-quoted so /system/bin/sh does not expand $Inner
     const explicit = await provider.launch(conn, "com.demo", ".Main$Inner");
     expect(explicit).toBe("com.demo/.Main$Inner");
     expect(shellCalls).toContain("am start -W -n 'com.demo/.Main$Inner'");
+    expect(boundarySpy).toHaveBeenCalledTimes(1);
 
     // Resolved inner-class launcher activity is also single-quoted
     shellCalls.length = 0;
     const resolved = await provider.launch(conn, "com.demo");
     expect(resolved).toBe("com.demo/com.demo.Main$Inner");
     expect(shellCalls).toContain("am start -W -n 'com.demo/com.demo.Main$Inner'");
+    expect(boundarySpy).toHaveBeenCalledTimes(2);
   });
 
   it("AndroidProvider.response refreshes token once on 401, coalesces concurrent refreshes, and bounds exhaustion", async () => {
@@ -1331,12 +1393,15 @@ describe("Android adapter parsers and guards", () => {
         return { provider, adbCmdSpy, spawnedProcs };
       };
 
-      // 2a. Missing package -> helper_setup_required pointing to setup-helper.mjs, zero adb install
+      // 2a. Missing package -> helper_setup_required pointing to setup-helper.mjs without duplicate terminal prose, zero adb install
       const { provider: pMissing, adbCmdSpy: missingSpy } = makePrepareProvider(null, false);
-      await expect(pMissing.prepare("SER1")).rejects.toMatchObject({
+      const missingErr = await pMissing.prepare("SER1").catch((e: unknown) => e);
+      expect(missingErr).toMatchObject({
         code: "helper_setup_required",
         message: expect.stringMatching(/not installed[\s\S]*setup-helper\.mjs --platform android --device SER1/),
       });
+      expect((missingErr as Error).message).not.toContain("in a terminal");
+      expect((missingErr as Error).message).not.toContain("prepare/install");
       expect(missingSpy).not.toHaveBeenCalledWith(expect.arrayContaining(["install"]));
 
       // 2b. Mismatched versionCode -> helper_setup_required even when versionName matches
@@ -1634,5 +1699,564 @@ describe("Android adapter parsers and guards", () => {
       kind: "authentication",
       code: "authentication_failed",
     });
+  });
+
+  it("parseAndroidPingMetrics validates ok flag and positive finite integer dimensions", () => {
+    expect(
+      parseAndroidPingMetrics(
+        JSON.stringify({
+          ok: true,
+          service: "tea-helper",
+          tokenSet: true,
+          sdk_int: 34,
+          width: 1080,
+          height: 2400,
+          rotation: 0,
+        }),
+      ),
+    ).toEqual({ width: 1080, height: 2400 });
+
+    expect(
+      parseAndroidPingMetrics(
+        JSON.stringify({ ok: true, tokenSet: true, width: 2400, height: 1080, rotation: 90 }),
+      ),
+    ).toEqual({ width: 2400, height: 1080 });
+
+    // Older APK without width/height -> null
+    expect(
+      parseAndroidPingMetrics(JSON.stringify({ ok: true, tokenSet: true, sdk_int: 34 })),
+    ).toBeNull();
+
+    for (const invalid of [
+      "",
+      "not-json",
+      "null",
+      "[]",
+      JSON.stringify({ ok: false, width: 1080, height: 2400 }),
+      JSON.stringify({ width: 1080, height: 2400 }),
+      JSON.stringify({ ok: true, width: 0, height: 2400 }),
+      JSON.stringify({ ok: true, width: 1080, height: -1 }),
+      JSON.stringify({ ok: true, width: 1080.5, height: 2400 }),
+      JSON.stringify({ ok: true, width: "1080", height: 2400 }),
+      JSON.stringify({ ok: true, width: 1080 }),
+      JSON.stringify({ ok: true, width: Number.MAX_SAFE_INTEGER + 10, height: 2400 }),
+    ]) {
+      expect(parseAndroidPingMetrics(invalid)).toBeNull();
+    }
+  });
+
+  it("AndroidProvider.displayMetrics queries GET /ping, returns null when dims omitted, and propagates errors/abort", async () => {
+    const provider = new AndroidProvider("adb");
+    const conn: AndroidConnection = { serial: "SER1", token: "TOK", sdkInt: 34 };
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+
+    try {
+      // Portrait & landscape
+      fetchSpy.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ ok: true, tokenSet: true, sdk_int: 34, width: 1080, height: 2400, rotation: 0 }),
+          { status: 200 },
+        ),
+      );
+      expect(await provider.displayMetrics(conn)).toEqual({ width: 1080, height: 2400 });
+      expect(fetchSpy).toHaveBeenLastCalledWith(
+        "http://127.0.0.1:18888/ping",
+        expect.objectContaining({
+          method: "GET",
+          headers: expect.objectContaining({ "X-Tea-Token": "TOK" }),
+        }),
+      );
+
+      fetchSpy.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ ok: true, tokenSet: true, sdk_int: 34, width: 2400, height: 1080, rotation: 90 }),
+          { status: 200 },
+        ),
+      );
+      expect(await provider.displayMetrics(conn)).toEqual({ width: 2400, height: 1080 });
+
+      // Older APK missing dimensions -> returns null
+      fetchSpy.mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: true, tokenSet: true, sdk_int: 34 }), { status: 200 }),
+      );
+      expect(await provider.displayMetrics(conn)).toBeNull();
+
+      // Network failure propagates as DeviceError.unreachable
+      fetchSpy.mockRejectedValueOnce(new TypeError("fetch failed"));
+      await expect(provider.displayMetrics(conn)).rejects.toMatchObject({
+        kind: "unreachable",
+        code: "device_unreachable",
+      });
+
+      // Internal timeout propagates as DeviceError.timeout
+      const timeoutErr = new DOMException("The operation was aborted due to timeout", "TimeoutError");
+      fetchSpy.mockRejectedValueOnce(timeoutErr);
+      await expect(provider.displayMetrics(conn)).rejects.toMatchObject({
+        kind: "timeout",
+        code: "timeout",
+      });
+
+      // External abort propagates immediately without calling fetch
+      const callsBeforeAbort = fetchSpy.mock.calls.length;
+      const ac = new AbortController();
+      ac.abort();
+      await expect(
+        runWithAbortSignal(ac.signal, () => provider.displayMetrics(conn)),
+      ).rejects.toMatchObject({
+        kind: "timeout",
+        code: "timeout",
+      });
+      expect(fetchSpy.mock.calls.length).toBe(callsBeforeAbort);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("AndroidProvider.markActionBoundary posts {} to /action_boundary best-effort and rethrows only on abort", async () => {
+    const provider = new AndroidProvider("adb");
+    const conn: AndroidConnection = { serial: "SER1", token: "TOK", sdkInt: 34 };
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+
+    try {
+      // 1. Happy path: POST /action_boundary with {} JSON body
+      fetchSpy.mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: true, detail: "action boundary marked" }), { status: 200 }),
+      );
+      await expect(provider.markActionBoundary(conn)).resolves.toBeUndefined();
+      expect(fetchSpy).toHaveBeenLastCalledWith(
+        "http://127.0.0.1:18888/action_boundary",
+        expect.objectContaining({
+          method: "POST",
+          headers: expect.objectContaining({
+            "X-Tea-Token": "TOK",
+            "Content-Type": "application/json",
+          }),
+          body: "{}",
+        }),
+      );
+
+      // 2. Best-effort swallows 404 (older APK), network failure, and non-abort timeout
+      fetchSpy.mockResolvedValueOnce(new Response("Not Found", { status: 404 }));
+      await expect(provider.markActionBoundary(conn)).resolves.toBeUndefined();
+
+      fetchSpy.mockRejectedValueOnce(new TypeError("connect ECONNREFUSED"));
+      await expect(provider.markActionBoundary(conn)).resolves.toBeUndefined();
+
+      fetchSpy.mockRejectedValueOnce(new DOMException("timed out", "TimeoutError"));
+      await expect(provider.markActionBoundary(conn)).resolves.toBeUndefined();
+
+      // 3. Rethrows when pre-aborted
+      const preAborted = new AbortController();
+      preAborted.abort();
+      await expect(
+        runWithAbortSignal(preAborted.signal, () => provider.markActionBoundary(conn)),
+      ).rejects.toMatchObject({ kind: "timeout", code: "timeout" });
+
+      // 4. Rethrows when aborted mid-flight
+      const midAborted = new AbortController();
+      fetchSpy.mockImplementationOnce(async () => {
+        midAborted.abort();
+        throw new DOMException("aborted", "AbortError");
+      });
+      await expect(
+        runWithAbortSignal(midAborted.signal, () => provider.markActionBoundary(conn)),
+      ).rejects.toMatchObject({ kind: "timeout", code: "timeout" });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("AndroidProvider calls markActionBoundary after validation and before adb shell only on host-dispatched actions", async () => {
+    const provider = new AndroidProvider("adb");
+    const conn: AndroidConnection = { serial: "SER1", token: "TOK", sdkInt: 34 };
+    const events: string[] = [];
+
+    const boundarySpy = vi.spyOn(provider, "markActionBoundary").mockImplementation(async () => {
+      events.push("boundary");
+    });
+    vi.spyOn(provider, "perform").mockImplementation(async (_c, op, body) => {
+      events.push(`perform:${op}:${String(body.key ?? "")}`);
+      return '{"ok":true}';
+    });
+    vi.spyOn(
+      provider as unknown as {
+        requestText: (c: AndroidConnection, p: string, b: unknown, budget: number) => Promise<string>;
+      },
+      "requestText",
+    ).mockImplementation(async (_c, p) => {
+      events.push(`request:${p}`);
+      return '{"ok":true}';
+    });
+    vi.spyOn(
+      provider as unknown as { adbShell: (s: string, c: string) => Promise<string> },
+      "adbShell",
+    ).mockImplementation(async (_s, cmd) => {
+      events.push(`adb:${cmd}`);
+      if (cmd.includes("query-activities") && cmd.includes("LAUNCHER")) {
+        return "com.demo/com.demo.MainActivity\n";
+      }
+      return "Status: ok\n";
+    });
+
+    // 1. launch with explicit entry: boundary immediately before am start
+    events.length = 0;
+    await provider.launch(conn, "com.demo", ".MainActivity");
+    expect(events).toEqual(["boundary", "adb:am start -W -n 'com.demo/.MainActivity'"]);
+
+    // 2. launch with invalid entry: validation fails before boundary
+    events.length = 0;
+    await expect(provider.launch(conn, "com.demo", "com.other/.Main")).rejects.toThrow(DeviceError);
+    expect(events).toEqual([]);
+
+    // 3. launch without entry (resolved launcher): boundary after query-activities, before am start
+    events.length = 0;
+    await provider.launch(conn, "com.demo");
+    expect(events.slice(-2)).toEqual([
+      "boundary",
+      "adb:am start -W -n 'com.demo/com.demo.MainActivity'",
+    ]);
+    expect(events.filter((e) => e === "boundary")).toHaveLength(1);
+
+    // 4. launch without entry (monkey fallback): boundary right before monkey
+    events.length = 0;
+    await provider.launch(conn, "com.noentry.app");
+    expect(events.slice(-2)).toEqual([
+      "boundary",
+      "adb:monkey -p com.noentry.app -c android.intent.category.LAUNCHER 1",
+    ]);
+
+    // 5. stop: boundary after validAppId, before am force-stop
+    events.length = 0;
+    await provider.stop(conn, "com.demo");
+    expect(events).toEqual(["boundary", "adb:am force-stop com.demo"]);
+
+    events.length = 0;
+    await expect(provider.stop(conn, "bad pkg")).rejects.toMatchObject({ code: "invalid_argument" });
+    expect(events).toEqual([]);
+
+    // 6. openUrl: boundary after validateOpenUrl, before am start -W -a VIEW
+    events.length = 0;
+    await provider.openUrl(conn, "https://example.com");
+    expect(events).toEqual([
+      "boundary",
+      "adb:am start -W -a android.intent.action.VIEW -d 'https://example.com'",
+    ]);
+
+    events.length = 0;
+    await expect(provider.openUrl(conn, "not-a-url")).rejects.toMatchObject({
+      code: "invalid_argument",
+    });
+    expect(events).toEqual([]);
+
+    // 7. pressKey adb-routed keys (enter, backspace, paste): 1 boundary call before keyevent chunks
+    for (const [key, code] of [
+      ["enter", "66"],
+      ["backspace", "67"],
+      ["paste", "279"],
+    ] as const) {
+      events.length = 0;
+      await provider.pressKey(conn, key, 2);
+      expect(events).toEqual(["boundary", `adb:input keyevent ${code} ${code}`]);
+    }
+
+    // 8. pressKey helper-routed keys & setClipboard: NO markActionBoundary call
+    for (const navKey of ["home", "back", "recents", "notifications"] as const) {
+      events.length = 0;
+      await provider.pressKey(conn, navKey);
+      expect(events).toEqual([`perform:press_key:${navKey}`]);
+    }
+    events.length = 0;
+    await provider.setClipboard(conn, "hello");
+    expect(events).toEqual(["request:/clipboard"]);
+
+    // 9. Abort raised by markActionBoundary prevents adb shell dispatch
+    boundarySpy.mockRejectedValueOnce(DeviceError.timeout("Request /action_boundary cancelled."));
+    events.length = 0;
+    await expect(provider.stop(conn, "com.demo")).rejects.toMatchObject({
+      kind: "timeout",
+      code: "timeout",
+    });
+    expect(events).toEqual([]);
+
+    boundarySpy.mockRejectedValueOnce(DeviceError.timeout("Request /action_boundary cancelled."));
+    events.length = 0;
+    await expect(provider.pressKey(conn, "enter")).rejects.toMatchObject({
+      kind: "timeout",
+      code: "timeout",
+    });
+    expect(events).toEqual([]);
+  });
+
+  it("AndroidProvider.findElements parses X-Tea-Width/Height headers, falls back to [WxH], and leaves page undefined", async () => {
+    const provider = new AndroidProvider("adb");
+    const conn: AndroidConnection = { serial: "SER1", token: "TOK", sdkInt: 34 };
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+
+    try {
+      // 1. N-match response with X-Tea-Width / X-Tea-Height headers
+      fetchSpy.mockResolvedValueOnce(
+        new Response('[1080x2400 rotation=0]\n- TextView text="Login" [10,20][300,80]', {
+          status: 200,
+          headers: {
+            "X-Tea-Width": "1080",
+            "X-Tea-Height": "2400",
+          },
+        }),
+      );
+      const nMatch = await provider.findElements(conn, { text: "Login", visible_only: true });
+      expect(nMatch).toEqual({
+        matches: '[1080x2400 rotation=0]\n- TextView text="Login" [10,20][300,80]',
+        geometry: { width: 1080, height: 2400 },
+      });
+      expect(nMatch.page).toBeUndefined();
+      expect("page" in nMatch).toBe(false);
+      expect(fetchSpy).toHaveBeenLastCalledWith(
+        "http://127.0.0.1:18888/find_elements",
+        expect.objectContaining({
+          method: "POST",
+          body: JSON.stringify({ text: "Login", visible_only: true }),
+        }),
+      );
+
+      // 2. 0-match empty body "" with X-Tea-Width / X-Tea-Height headers (landscape)
+      fetchSpy.mockResolvedValueOnce(
+        new Response("", {
+          status: 200,
+          headers: {
+            "X-Tea-Width": "2400",
+            "X-Tea-Height": "1080",
+          },
+        }),
+      );
+      const zeroWithHeaders = await provider.findElements(conn, { text: "Missing" });
+      expect(zeroWithHeaders).toEqual({
+        matches: "",
+        geometry: { width: 2400, height: 1080 },
+      });
+      expect(zeroWithHeaders.page).toBeUndefined();
+
+      // 3. Older APK without headers falls back to parseCompactTreeDimensions(text)
+      fetchSpy.mockResolvedValueOnce(
+        new Response('[1440x3200 rotation=0]\n- Button text="Go" [0,0][100,100]', {
+          status: 200,
+        }),
+      );
+      const fallbackDims = await provider.findElements(conn, { text: "Go" });
+      expect(fallbackDims).toEqual({
+        matches: '[1440x3200 rotation=0]\n- Button text="Go" [0,0][100,100]',
+        geometry: { width: 1440, height: 3200 },
+      });
+      expect(fallbackDims.page).toBeUndefined();
+
+      // 4. Malformed / partial headers also fall back cleanly to [WxH]
+      fetchSpy.mockResolvedValueOnce(
+        new Response('[720x1280]\n- Button text="Ok" [0,0][50,50]', {
+          status: 200,
+          headers: {
+            "X-Tea-Width": "720px",
+            "X-Tea-Height": "1280",
+          },
+        }),
+      );
+      const malformedHeaderFallback = await provider.findElements(conn, { text: "Ok" });
+      expect(malformedHeaderFallback).toEqual({
+        matches: '[720x1280]\n- Button text="Ok" [0,0][50,50]',
+        geometry: { width: 720, height: 1280 },
+      });
+
+      // 5. Older APK 0-match "" without headers -> geometry: null
+      fetchSpy.mockResolvedValueOnce(new Response("", { status: 200 }));
+      const zeroNoHeaders = await provider.findElements(conn, { text: "Absent" });
+      expect(zeroNoHeaders).toEqual({
+        matches: "",
+        geometry: null,
+      });
+      expect(zeroNoHeaders.page).toBeUndefined();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("selectAndroidDevice, listDevices, prepare, and setupAndroidHelper enforce unified device-discovery error codes", async () => {
+    // 1. Direct selectAndroidDevice matrix
+    expect(() => selectAndroidDevice([])).toThrowError(DeviceError);
+    try {
+      selectAndroidDevice([]);
+    } catch (err) {
+      expect(err).toMatchObject({ kind: "unreachable", code: "device_unreachable" });
+    }
+    try {
+      selectAndroidDevice([], "SER1");
+    } catch (err) {
+      expect(err).toMatchObject({ kind: "unreachable", code: "device_unreachable" });
+    }
+
+    expect(selectAndroidDevice(["SER1"])).toBe("SER1");
+    expect(selectAndroidDevice(["SER1"], "   ")).toBe("SER1");
+    expect(selectAndroidDevice(["SER1", "SER2"], "  SER2  ")).toBe("SER2");
+
+    try {
+      selectAndroidDevice(["SER1", "SER2"], "SER9");
+      expect.unreachable("should have thrown for unknown serial");
+    } catch (err) {
+      expect(err).toMatchObject({
+        kind: "failure",
+        code: "invalid_argument",
+        message: expect.stringContaining('"SER9"'),
+      });
+      expect((err as Error).message).toContain("SER1, SER2");
+    }
+
+    try {
+      selectAndroidDevice(["SER1", "SER2"], null, "Pass --device <serial>");
+      expect.unreachable("should have thrown for multiple unspecified devices");
+    } catch (err) {
+      expect(err).toMatchObject({
+        kind: "failure",
+        code: "invalid_argument",
+        message: expect.stringContaining("Pass --device <serial>: SER1, SER2."),
+      });
+    }
+
+    // 2. AndroidProvider.listDevices throws on non-zero adb exit -> prepare() surfaces unreachable with stderr
+    const provider = new AndroidProvider("adb");
+    const adbCmdSpy = vi.spyOn(
+      provider as unknown as {
+        adbCmd: (args: string[]) => Promise<{ success: boolean; stdout: string; stderr: string }>;
+      },
+      "adbCmd",
+    );
+
+    adbCmdSpy.mockResolvedValueOnce({
+      success: false,
+      stdout: "",
+      stderr: "adb server version mismatch\n",
+    });
+    await expect(provider.prepare()).rejects.toMatchObject({
+      kind: "unreachable",
+      code: "device_unreachable",
+      message: "adb server version mismatch",
+    });
+
+    adbCmdSpy.mockResolvedValueOnce({ success: false, stdout: "", stderr: "   " });
+    await expect(provider.prepare()).rejects.toMatchObject({
+      kind: "unreachable",
+      code: "device_unreachable",
+      message: "adb devices failed",
+    });
+
+    // 3. prepare() discovery errors when adb devices succeeds
+    adbCmdSpy.mockResolvedValueOnce({
+      success: true,
+      stdout: "List of devices attached\n\n",
+      stderr: "",
+    });
+    await expect(provider.prepare("SER1")).rejects.toMatchObject({
+      kind: "unreachable",
+      code: "device_unreachable",
+    });
+
+    adbCmdSpy.mockResolvedValueOnce({
+      success: true,
+      stdout: "List of devices attached\nSER1\tdevice\nSER2\tdevice\n",
+      stderr: "",
+    });
+    await expect(provider.prepare()).rejects.toMatchObject({
+      kind: "failure",
+      code: "invalid_argument",
+      message: expect.stringContaining("Specify `device` (serial): SER1, SER2."),
+    });
+
+    adbCmdSpy.mockResolvedValueOnce({
+      success: true,
+      stdout: "List of devices attached\nSER1\tdevice\n",
+      stderr: "",
+    });
+    await expect(provider.prepare("SER-UNKNOWN")).rejects.toMatchObject({
+      kind: "failure",
+      code: "invalid_argument",
+      message: expect.stringContaining('"SER-UNKNOWN"'),
+    });
+
+    // 4. setupAndroidHelper shares selectAndroidDevice SSOT
+    await expect(
+      setupAndroidHelper(
+        { log: () => {} },
+        {
+          resolveAdb: () => "adb",
+          execFile: async () => ({
+            success: true,
+            stdout: "List of devices attached\n",
+            stderr: "",
+          }),
+        },
+      ),
+    ).rejects.toMatchObject({
+      kind: "unreachable",
+      code: "device_unreachable",
+    });
+
+    await expect(
+      setupAndroidHelper(
+        { log: () => {} },
+        {
+          resolveAdb: () => "adb",
+          execFile: async () => ({
+            success: true,
+            stdout: "List of devices attached\nSER1\tdevice\nSER2\tdevice\n",
+            stderr: "",
+          }),
+        },
+      ),
+    ).rejects.toMatchObject({
+      kind: "failure",
+      code: "invalid_argument",
+      message: expect.stringContaining("Pass --device <serial>: SER1, SER2."),
+    });
+  });
+
+  it("setupIosDeviceHelper missing unsigned IPA error points to runHelperSetup ipaPath without stale --ipa CLI flag", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-setup-noipa-"));
+    try {
+      const device: PhysicalIosDevice = {
+        identifier: "CORE-1",
+        udid: "00008130-0011223344556677",
+        name: "Test iPhone",
+        osVersion: "26.0",
+        osMajorVersion: 26,
+        tunnelState: "connected",
+        pairingState: "paired",
+        developerModeStatus: "enabled",
+        ddiServicesAvailable: true,
+        transportType: "wired",
+      };
+      const devicectl = {
+        listDevices: vi.fn(async () => [device]),
+        getLockState: vi.fn(async () => ({ passcodeRequired: false, unlockedSinceBoot: true })),
+      } as unknown as DevicectlClient;
+
+      const err = await setupIosDeviceHelper(
+        { log: () => {} },
+        {
+          cwd: () => tmp,
+          homeDir: () => path.join(tmp, "home"),
+          env: () => ({}),
+          devicectl,
+          stat: async () => {
+            throw new Error("ENOENT");
+          },
+          readDir: async () => [],
+        },
+      ).catch((e: unknown) => e);
+
+      expect(err).toMatchObject({
+        kind: "failure",
+        code: "unsigned_ipa_missing",
+        message: expect.stringContaining("Pass ipaPath to runHelperSetup, set TEA_IOS_HELPER_IPA"),
+      });
+      expect((err as Error).message).not.toContain("--ipa");
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

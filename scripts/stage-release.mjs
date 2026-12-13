@@ -57,6 +57,12 @@ if (!args.apk || !args.metadata) {
   throw new Error("Staging mode requires both --apk <path> and --metadata <path>.");
 }
 
+if (args["ios-simulator-zip"] && !args["out-dir"]) {
+  throw new Error(
+    "--ios-simulator-zip requires --out-dir <path> (iOS Simulator Helper is only included in GitHub Release assets, never in the npm package).",
+  );
+}
+
 const apkPath = path.resolve(args.apk);
 const metadataPath = path.resolve(args.metadata);
 
@@ -71,8 +77,23 @@ process.stdout.write(`Staged npm package assets: ${staged.stagedApk}\n`);
 
 if (args["out-dir"]) {
   const outDir = path.resolve(args["out-dir"]);
-  const bundle = buildReleaseBundle({ repoRoot, version, apkPath, outDir });
+  const iosSimulatorZipPath = args["ios-simulator-zip"]
+    ? path.resolve(args["ios-simulator-zip"])
+    : undefined;
+  const bundle = buildReleaseBundle({
+    repoRoot,
+    version,
+    apkPath,
+    ...(iosSimulatorZipPath ? { iosSimulatorZipPath } : {}),
+    outDir,
+  });
+  const builtPaths = [
+    bundle.apkOut,
+    ...(bundle.iosSimulatorZipOut ? [bundle.iosSimulatorZipOut] : []),
+    bundle.skillsZipOut,
+    bundle.checksumsOut,
+  ];
   process.stdout.write(
-    `Built release assets:\n  ${bundle.apkOut}\n  ${bundle.skillsZipOut}\n  ${bundle.checksumsOut}\n`,
+    `Built release assets:\n${builtPaths.map((p) => `  ${p}`).join("\n")}\n`,
   );
 }

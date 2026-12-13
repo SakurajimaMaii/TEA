@@ -6,13 +6,15 @@ on:
       - "v*"
 
 permissions:
-  contents: write
-  id-token: write
+  contents: read
 
 jobs:
-  release:
-    name: release
+  build-android:
+    name: build-android
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      version_code: ${{ steps.meta.outputs.version_code }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -21,11 +23,7 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: "22"
-
-      - name: Ensure npm >= 11.5.1 for OIDC Trusted Publishing
-        run: |
-          npm install -g "npm@^11"
-          npm --version
+          cache: "npm"
 
       - name: Setup Python
         uses: actions/setup-python@v7
@@ -94,12 +92,181 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/tea-release.p12"
 
+      - name: Upload Android Release artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-release
+          path: |
+            apps/android-helper/app/build/outputs/apk/release/app-release.apk
+            apps/android-helper/app/build/outputs/apk/release/output-metadata.json
+          if-no-files-found: error
+          retention-days: 7
+
+  build-ios:
+    name: build-ios
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Validate release tag against package.json
+        id: meta
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          node scripts/stage-release.mjs --tag "$GITHUB_REF_NAME" --print-version-code >/dev/null
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Validated release tag ${GITHUB_REF_NAME} (version=${VERSION})"
+
+      - name: Install dependencies and build MCP server
+        run: |
+          npm ci
+          npm run build
+
+      - name: Cache WebDriverAgent
+        uses: actions/cache@v5
+        with:
+          path: ~/.TEA/cache/WebDriverAgent
+          key: ios-wda-${{ hashFiles('apps/ios-helper/scripts/ensure-wda.sh') }}
+
+      - name: Run TeaIosCore Swift unit tests
+        working-directory: apps/ios-helper/Packages/TeaIosCore
+        run: swift test
+
+      - name: Build and package iOS Simulator Helper
+        id: build_ios
+        run: |
+          VERSION="${{ steps.meta.outputs.version }}"
+          PKG_DIR="$RUNNER_TEMP/ios-sim-pkg"
+          mkdir -p "$PKG_DIR"
+          bash apps/ios-helper/scripts/build-simulator.sh --package "$PKG_DIR" --version "$VERSION"
+          ZIP_NAME="tea-ios-helper-simulator-v${VERSION}.zip"
+          (cd "$PKG_DIR" && shasum -a 256 -c "${ZIP_NAME}.sha256")
+          ls -lh "$PKG_DIR/$ZIP_NAME" "$PKG_DIR/${ZIP_NAME}.sha256"
+          echo "zip_name=${ZIP_NAME}" >> "$GITHUB_OUTPUT"
+          echo "pkg_dir=${PKG_DIR}" >> "$GITHUB_OUTPUT"
+
+      - name: Unpack helper outside repo and run iOS Simulator smoke release gate
+        run: |
+          PKG_DIR="${{ steps.build_ios.outputs.pkg_dir }}"
+          ZIP_NAME="${{ steps.build_ios.outputs.zip_name }}"
+          UNPACK_DIR="$RUNNER_TEMP/ios-sim-unpacked"
+          rm -rf "$UNPACK_DIR"
+          mkdir -p "$UNPACK_DIR"
+          ditto -x -k "$PKG_DIR/$ZIP_NAME" "$UNPACK_DIR"
+
+          ls -la "$UNPACK_DIR"/Build/Products/*.xctestrun
+          HOST_APP="$UNPACK_DIR/Build/Products/Release-iphonesimulator/TeaHelperHost.app"
+          RUNNER_APP="$UNPACK_DIR/Build/Products/Release-iphonesimulator/TeaHelperUITests-Runner.app"
+          test -d "$HOST_APP"
+          test -d "$RUNNER_APP"
+
+          SIM_INFO="$(xcrun simctl list devices available -j | node -e '
+            const fs = require("node:fs");
+            const data = JSON.parse(fs.readFileSync(0, "utf8"));
+            const devices = data.devices || {};
+            const parseVer = (rt) => {
+              const m = /SimRuntime\.iOS-(\d+)-(\d+)(?:-(\d+))?$/.exec(rt);
+              return m ? [Number(m[1]), Number(m[2]), Number(m[3] || 0)] : null;
+            };
+            const runtimes = Object.keys(devices)
+              .map((rt) => ({ rt, ver: parseVer(rt) }))
+              .filter((x) => x.ver !== null)
+              .sort((a, b) => (b.ver[0] - a.ver[0]) || (b.ver[1] - a.ver[1]) || (b.ver[2] - a.ver[2]));
+            for (const { rt } of runtimes) {
+              const list = (devices[rt] || []).filter((d) => d.isAvailable !== false && /^iPhone\b/i.test(d.name || ""));
+              if (list.length > 0) {
+                const picked = list.find((d) => d.state === "Booted") || list[0];
+                process.stdout.write(`${picked.udid}\t${picked.state}\t${picked.name}\t${rt}\n`);
+                process.exit(0);
+              }
+            }
+            console.error("No available iPhone Simulator found in xcrun simctl list devices available -j");
+            process.exit(1);
+          ')"
+          IFS=$'\t' read -r UDID STATE NAME RUNTIME <<< "$SIM_INFO"
+          echo "Selected simulator: $NAME ($UDID) [$RUNTIME] state=$STATE"
+
+          if [ "$STATE" != "Booted" ]; then
+            xcrun simctl boot "$UDID" || true
+          fi
+          xcrun simctl bootstatus "$UDID" -b
+
+          xcrun simctl install "$UDID" "$HOST_APP"
+          xcrun simctl install "$UDID" "$RUNNER_APP"
+
+          TEA_IOS_HELPER_CACHE_DIR="$UNPACK_DIR" node apps/ios-helper/scripts/smoke-simulator.mjs --device "$UDID"
+
+      - name: Upload iOS Simulator Release artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios-simulator-release
+          path: |
+            ${{ steps.build_ios.outputs.pkg_dir }}/${{ steps.build_ios.outputs.zip_name }}
+            ${{ steps.build_ios.outputs.pkg_dir }}/${{ steps.build_ios.outputs.zip_name }}.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: publish
+    runs-on: ubuntu-latest
+    needs: [build-android, build-ios]
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Ensure npm >= 11.5.1 for OIDC Trusted Publishing
+        run: |
+          npm install -g "npm@^11"
+          npm --version
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies and build MCP server
+        run: |
+          npm ci
+          npm run build
+
+      - name: Download Android Release artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: android-release
+          path: ${{ runner.temp }}/release-artifacts/android
+
+      - name: Download iOS Simulator Release artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: ios-simulator-release
+          path: ${{ runner.temp }}/release-artifacts/ios-simulator
+
       - name: Stage npm package assets and GitHub Release bundle
         run: |
+          VERSION="${{ needs.build-android.outputs.version }}"
+          IOS_DIR="$RUNNER_TEMP/release-artifacts/ios-simulator"
+          IOS_ZIP_NAME="tea-ios-helper-simulator-v${VERSION}.zip"
+          (cd "$IOS_DIR" && sha256sum -c "${IOS_ZIP_NAME}.sha256")
           node scripts/stage-release.mjs \
             --tag "$GITHUB_REF_NAME" \
-            --apk apps/android-helper/app/build/outputs/apk/release/app-release.apk \
-            --metadata apps/android-helper/app/build/outputs/apk/release/output-metadata.json \
+            --apk "$RUNNER_TEMP/release-artifacts/android/app-release.apk" \
+            --metadata "$RUNNER_TEMP/release-artifacts/android/output-metadata.json" \
+            --ios-simulator-zip "$IOS_DIR/$IOS_ZIP_NAME" \
             --out-dir release-assets
 
       - name: Verify npm tarball contents
@@ -116,7 +283,7 @@ jobs:
             "package/LICENSE"; do
             echo "$ENTRIES" | grep -Fx "$required" >/dev/null || { echo "Missing required tarball entry: $required" >&2; exit 1; }
           done
-          if echo "$ENTRIES" | grep -Eq '^package/(src|test)/|\.(jks|keystore|p12)$'; then
+          if echo "$ENTRIES" | grep -Eq '^package/(src|test)/|\.(jks|keystore|p12|ipa|zip)$'; then
             echo "Forbidden file detected in npm tarball!" >&2
             exit 1
           fi
@@ -130,17 +297,32 @@ jobs:
           '
           rm -f "$TGZ"
 
+      - name: Verify GitHub Release bundle and SHA256SUMS
+        run: |
+          VERSION="${{ needs.build-android.outputs.version }}"
+          (cd release-assets && sha256sum -c SHA256SUMS.txt)
+          for asset in \
+            "tea-android-helper-v${VERSION}.apk" \
+            "tea-ios-helper-simulator-v${VERSION}.zip" \
+            "tea-skills-v${VERSION}.zip"; do
+            awk -v target="$asset" 'NF == 2 && length($1) == 64 && $1 ~ /^[0-9a-f]+$/ && $2 == target { found = 1 } END { exit !found }' release-assets/SHA256SUMS.txt || {
+              echo "Missing expected SHA256SUMS.txt entry: ${asset}" >&2
+              exit 1
+            }
+          done
+          ls -lh release-assets/
+
       - name: Publish tea-mcp to npm via OIDC Trusted Publishing
         working-directory: mcp_server
         run: |
-          VERSION="${{ steps.meta.outputs.version }}"
+          VERSION="${{ needs.build-android.outputs.version }}"
           if npm view "tea-mcp@${VERSION}" version >/dev/null 2>&1; then
             echo "tea-mcp@${VERSION} is already published on npm; skipping duplicate publish."
           else
             npm publish --provenance --access public
           fi
 
-      - name: Create GitHub Release with APK, Skills zip, and SHA256SUMS
+      - name: Create GitHub Release with Android APK, iOS Simulator Helper, Skills zip, and SHA256SUMS
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

@@ -14,7 +14,7 @@
   <img src="https://img.shields.io/badge/Node.js-%3E%3D22-339933?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js >= 22" />
   <img src="https://img.shields.io/badge/MCP_SDK-v2-0EA5E9?style=flat-square" alt="MCP SDK v2" />
   <img src="https://img.shields.io/badge/Android-已可用-10B981?style=flat-square&logo=android&logoColor=white" alt="Android 已可用" />
-  <img src="https://img.shields.io/badge/iOS-已可用_(macOS)-10B981?style=flat-square&logo=apple&logoColor=white" alt="iOS 已可用 (macOS)" />
+  <img src="https://img.shields.io/badge/iOS_模拟器-已可用_(macOS)-10B981?style=flat-square&logo=apple&logoColor=white" alt="iOS 模拟器已可用 (macOS)" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue?style=flat-square" alt="License: Apache-2.0" /></a>
 </p>
 
@@ -64,7 +64,7 @@
 
 ```ts
 await tea.openApp("com.example.shop");
-await tea.click({ matchText: "保存", timeoutMs: 2500 });
+await tea.click({ matchText: "保存" });
 const toast = await tea.waitTransient({ matchText: "已保存" });
 
 const snap = await tea.uiTree();
@@ -118,10 +118,14 @@ App 档案以纯 Markdown 与 Wikilink 保存，可直接用 Obsidian 打开成�
 
 ## 安装与上手
 
-**环境要求**：Node.js `>= 22` · Android 需 `adb`（无需安装 JDK 或 Android SDK）；iOS（模拟器与真机）需 macOS + Xcode（首次源码构建 iOS Helper 会自动拉取并缓存固定版本 `appium/WebDriverAgent`，离线可通过 `TEA_WDA_DIR` 指定本地副本；真机另需本机签名证书与 `.mobileprovision`；可选：Python 3，用于运行档案校验脚本）
+**开始前准备**：
+
+- **通用**：Node.js `>= 22`（可选：Python 3，用于运行 App 档案格式校验）
+- **Android**：已安装 `adb`（Android Platform Tools）；准备一台开启 USB 调试的 Android 真机，或启动一台 Android 模拟器（无需安装 JDK 或完整 Android SDK）
+- **iOS 模拟器**：macOS + Xcode 及 iOS Simulator 运行时，并保持目标模拟器处于运行状态*（iOS 真机支持目前正在开发中）*
 
 > [!NOTE]
-> `tea-mcp` 已内置签名后的 Android Helper APK；首次为设备准备或升级三端 Helper（Android / iOS 模拟器 / iOS 真机）时，运行 `node <tea_skill_dir>/scripts/setup-helper.mjs --platform <platform>`（源码仓库内路径为 `skills/tea/scripts/setup-helper.mjs`）即可查看实时进度并完成构建/重签/安装，`preflight` 保持轻量化校验与连接。
+> 设备端 Helper 的下载与安装会在首次测试时由 Agent 自动完成，无需手动安装 App、拉取源码或提前启动后台服务。
 
 **1. 注册 MCP 服务**（Cursor / Antigravity / 标准 MCP 客户端）：
 
@@ -130,51 +134,51 @@ App 档案以纯 Markdown 与 Wikilink 保存，可直接用 Obsidian 打开成�
   "mcpServers": {
     "tea": {
       "command": "npx",
-      "args": ["-y", "tea-mcp@0.1.1"],
-      "env": {
-        "TEA_ADB": "/path/to/adb",
-        "JEV_PROVIDER": "typesafe",
-        "JEV_API_KEY": "your-api-key",
-        "JEV_BASE_URL": "https://api.typesafe.ai",
-        "JEV_MODEL": "jev-latest"
-      }
+      "args": ["-y", "tea-mcp@0.1.2"]
     }
   }
 }
 ```
 
-| 环境变量 | 必填 | 说明 |
-|---|---|---|
-| `TEA_ADB` | Android 必填 | 本机 `adb` 可执行文件路径（如 macOS `/Users/<用户名>/Library/Android/sdk/platform-tools/adb`）；仅测试 iOS 时可省略 |
-| `JEV_PROVIDER` | 否 | 视觉定位服务商（按 System One 格式填 `typesafe`，亦支持 `openrouter`）；不用 `tea.fastFindByImage` 时可删除 4 个 `JEV_*` 字段 |
-| `JEV_API_KEY` | 否 | 视觉定位服务 API 密钥（启用 `tea.fastFindByImage` 时与其余 3 项一起填写） |
-| `JEV_BASE_URL` | 否 | 服务地址（System One 格式填 `https://api.typesafe.ai`；OpenRouter 填 `https://openrouter.ai`） |
-| `JEV_MODEL` | 否 | 模型名称（System One 格式填 `jev-latest`；OpenRouter 填 `typesafe/jev-latest`） |
+测试 **Android** 时，若客户端未自动探测到本机 `adb`（或希望显式指定路径），在 `"tea"` 下补充 `"env"` 即可；如需启用亚秒级视觉定位（`tea.fastFindByImage`），再按需追加 4 个 `JEV_*` 字段：
 
-*iOS 模拟器与真机可选环境变量（`TEA_IOS_HELPER_CACHE_DIR`、`TEA_IOS_HELPER_DIR`、`TEA_WDA_CACHE_DIR`、`TEA_WDA_DIR`、`TEA_IOS_HELPER_IPA`、`TEA_IOS_PROVISIONING_PROFILE`、`TEA_IOS_DEVICE_LAUNCH_MODE`）及自动探测规则见 [工作目录与运行配置](docs/development/storage.md)。*
+```json
+"env": {
+  "TEA_ADB": "/path/to/adb"
+}
+```
+
+| 环境变量 | 适用范围 | 说明 |
+|---|---|---|
+| `TEA_ADB` | 仅 Android（可选） | 本机 `adb` 可执行文件路径（如 macOS `/Users/<用户名>/Library/Android/sdk/platform-tools/adb`）；未设置时自动探测默认 SDK 目录与 `PATH`，仅测试 iOS 模拟器时无需配置 |
+| `JEV_PROVIDER` | 可选 | 视觉定位服务商（按 System One 格式填 `typesafe`，亦支持 `openrouter`）；不用 `tea.fastFindByImage` 时可省略全部 4 个 `JEV_*` 字段 |
+| `JEV_API_KEY` | 可选 | 视觉定位服务 API 密钥（启用 `tea.fastFindByImage` 时与其余 3 项一起填写） |
+| `JEV_BASE_URL` | 可选 | 服务地址（System One 格式填 `https://api.typesafe.ai`；OpenRouter 填 `https://openrouter.ai`） |
+| `JEV_MODEL` | 可选 | 模型名称（System One 格式填 `jev-latest`；OpenRouter 填 `typesafe/jev-latest`） |
 
 <details>
 <summary>其他客户端配置（Claude Code、VS Code、Codex CLI、OpenCode）</summary>
 
 - **Claude Code**：
   ```bash
-  claude mcp add tea -e TEA_ADB=/path/to/adb -- npx -y tea-mcp@0.1.1
+  claude mcp add tea -- npx -y tea-mcp@0.1.2
   ```
-  *（可选：如需启用视觉定位，追加 `-e JEV_PROVIDER=typesafe -e JEV_API_KEY=your-api-key -e JEV_BASE_URL=https://api.typesafe.ai -e JEV_MODEL=jev-latest`）*
+  *（Android 如需显式指定 `adb`，追加 `-e TEA_ADB=/path/to/adb`；如需启用视觉定位，追加 `-e JEV_PROVIDER=typesafe -e JEV_API_KEY=your-api-key -e JEV_BASE_URL=https://api.typesafe.ai -e JEV_MODEL=jev-latest`）*
 - **VS Code**：
   ```bash
-  code --add-mcp '{"name":"tea","command":"npx","args":["-y","tea-mcp@0.1.1"],"env":{"TEA_ADB":"/path/to/adb"}}'
+  code --add-mcp '{"name":"tea","command":"npx","args":["-y","tea-mcp@0.1.2"]}'
   ```
+  *（Android 如需显式指定 `adb`，在对象内添加 `"env":{"TEA_ADB":"/path/to/adb"}`）*
 - **Codex CLI**（`~/.codex/config.toml`）：
   ```toml
   [mcp_servers.tea]
   command = "npx"
-  args = ["-y", "tea-mcp@0.1.1"]
+  args = ["-y", "tea-mcp@0.1.2"]
 
-  [mcp_servers.tea.env]
-  TEA_ADB = "/path/to/adb"
-  # 以下为可选视觉定位配置（System One 格式）：
-  # JEV_PROVIDER = "typesafe"
+  # 按需启用环境变量：
+  # [mcp_servers.tea.env]
+  # TEA_ADB = "/path/to/adb"          # 仅 Android：显式指定 adb 路径
+  # JEV_PROVIDER = "typesafe"         # 可选视觉定位（System One 格式）
   # JEV_API_KEY = "your-api-key"
   # JEV_BASE_URL = "https://api.typesafe.ai"
   # JEV_MODEL = "jev-latest"
@@ -185,68 +189,45 @@ App 档案以纯 Markdown 与 Wikilink 保存，可直接用 Obsidian 打开成�
     "mcp": {
       "tea": {
         "type": "local",
-        "command": ["npx", "-y", "tea-mcp@0.1.1"],
-        "environment": {
-          "TEA_ADB": "/path/to/adb"
-        }
+        "command": ["npx", "-y", "tea-mcp@0.1.2"]
       }
     }
   }
   ```
+  *（Android 如需显式指定 `adb`，在 `"tea"` 内添加 `"environment": { "TEA_ADB": "/path/to/adb" }`）*
 
 </details>
 
 **2. 安装同版本配套 Skills**（开启方案确认门、遇阻暂停协商、测试报告模板与 App 档案维护）：
 
-前往 [GitHub Releases](https://github.com/cipherTing/TEA/releases) 下载对应版本的 `tea-skills-v0.1.1.zip`，解压其中的 `tea/` 与 `tea-archive/` 到你的 Agent Skills 目录（例如 `~/.claude/skills/`）：
+前往 [GitHub Releases](https://github.com/cipherTing/TEA/releases) 下载对应版本的 `tea-skills-v0.1.2.zip`，解压到你的 Agent Skills 目录（例如 `~/.claude/skills/`）：
 
 ```bash
-unzip tea-skills-v0.1.1.zip -d ~/.claude/skills/
+unzip tea-skills-v0.1.2.zip -d ~/.claude/skills/
 ```
 
-<details>
-<summary>从源码构建（面向开发者）</summary>
+**3. 发出第一条指令**（已通过 `adb` 连接 Android 设备/模拟器，或已启动一台 iOS 模拟器）：
 
-需要 Node.js `>= 22`、JDK 17 与 Android SDK（iOS 需 macOS + Xcode；构建脚本会自动运行 `ensure-wda.sh` 拉取并缓存固定版本 `appium/WebDriverAgent` `v16.15.3` 至 `~/.TEA/cache/WebDriverAgent/v16.15.3`，离线可设 `TEA_WDA_DIR=/path/to/WebDriverAgent`）：
+- **Android**：
+  ```text
+  帮我测一下 Android 手机系统设置里的「关于手机」页面，确认能正常打开并显示设备信息。
+  ```
+- **iOS 模拟器**：
+  ```text
+  帮我测一下 iOS 模拟器「设置」里的「通用 → 关于本机」页面，确认能正常打开并显示设备信息。
+  ```
 
-```bash
-git clone https://github.com/cipherTing/TEA.git && cd TEA
-npm install && npm run build
-cd apps/android-helper && ./gradlew assembleRelease && cd ../..
-# 可选（macOS，如需 iOS 模拟器）：构建模拟器 Helper（自动执行 ensure-wda.sh）
-# bash apps/ios-helper/scripts/build-simulator.sh
-# 可选（macOS，如需 iOS 真机）：构建未签名 arm64 Helper .ipa（自动执行 ensure-wda.sh）
-# bash apps/ios-helper/scripts/build-device-unsigned.sh
-npm link --workspace=tea-mcp
-cp -R skills/tea skills/tea-archive ~/.claude/skills/
-```
-
-链接完成后，在 MCP 配置中将 `"command"` 改为 `"tea-mcp"`（移除 `"args"`）即可使用本地构建版本。
-
-</details>
-
-**3. 发出第一条指令**（Android 真机或模拟器已通过 `adb` 连接）：
-
-```text
-帮我测一下手机系统设置里的「关于手机」页面，确认能正常打开并显示设备信息。
-```
-
-如果是已有项目档案想集中整理路由、补厚线框或归类笔记，直接用自然语言让 Agent 调用 `tea-archive` 整理即可：
+如果是已有项目档案想集中整理路由、补厚线框或归类笔记，也可以直接用自然语言让 Agent 整理：
 
 ```text
 帮我巡检并整理当前工作区的 App 档案，修正错挂路由、归类笔记并跑完格式校验。
 ```
 
+*如需从源码构建或参与开发，请参阅 [开发文档](docs/development/README.md)。*
+
 ---
 
 ## 日常使用与工作区
-
-### 配套 Skills 分工
-
-| Skill | 职责 |
-|---|---|
-| [`skills/tea`](skills/tea/SKILL.md) | 驱动设备执行测试、复现问题与界面探索：先查图谱并输出固定 5 字段方案等你确认、执行中遇阻先停下询问、关键节点零成本留证，收尾交付实测报告并触发档案复盘 |
-| [`skills/tea-archive`](skills/tea-archive/SKILL.md) | 维护与整理 App 档案：两层路由拓扑、HTML 空间线框示范、单页 `## 测试注意` 与 `notes/general.md` 作用域分流，以及 `check_notes.py` 原子迁移（`--move`）与格式校验 |
 
 ### 工作区产出与凭据边界
 
@@ -263,26 +244,26 @@ cp -R skills/tea skills/tea-archive ~/.claude/skills/
 </td>
 <td width="50%" valign="top">
 
-**`projects/<app>-<platform>/`** — *长期复用的 App 档案（按 OS 家族使用 `-android` / `-ios`，iOS 模拟器与真机共享 `-ios`）*
+**`projects/<app>-<platform>/`** — *长期复用的 App 档案（按 OS 家族使用 `-android` / `-ios`）*
 - `index.md` — 应用身份与真实启动入口
 - `pages/**` — 页面路由树、HTML 空间线框与单页 `## 测试注意`
 - `features/*.md` — 依附宿主页的局部面板、分区与浮层
-- `notes/general.md` 与 `screenshots/` — 全应用规律与脱敏参考图
+- `notes/general.md` 与 `screenshots/` — 全应用规律与参考截图
 
 </td>
 </tr>
 </table>
 
 > [!NOTE]
-> 测试账号与密码统一存放在工作区根目录的 `credentials.yaml` 中；档案、笔记与报告里只写 `credentials.yaml#/...` 字段引用，截图含敏感信息须先遮盖，并由 `check_notes.py` 自动反查明文凭据防线。
+> 测试账号与密码统一存放在工作区根目录的 `credentials.yaml` 中；档案、笔记与报告里只写 `credentials.yaml#/...` 字段引用，常规截图原图复用（仅当画面暴露明文密码、密钥或 Token 时才遮盖对应区域），并由 `check_notes.py` 自动反查明文凭据防线。
 
 ### 平台支持
 
 | 平台 | 运行时 `platform` | 状态 | 说明 |
 |---|---|---|---|
-| **Android** | `android` | ![已可用](https://img.shields.io/badge/已可用-10B981?style=flat-square) | API 26+，内置签名 Helper APK，通过 `setup-helper.mjs` 安装/升级、`preflight` 轻量校验连接 |
-| **iOS 模拟器** | `ios-simulator` | ![已可用](https://img.shields.io/badge/已可用-10B981?style=flat-square) | macOS + Xcode，经 `setup-helper.mjs` 自动拉取缓存 `WebDriverAgentLib` 并按源码哈希构建预装至目标模拟器、`preflight` 轻量拉起 XCTest Runner（与真机共享 `-ios` 档案） |
-| **iOS 真机** | `ios-device` | ![已可用](https://img.shields.io/badge/已可用-10B981?style=flat-square) | macOS + Xcode，经 `setup-helper.mjs` 基于内嵌 `WebDriverAgentLib` 的未签名 `arm64` `.ipa` 与 `.mobileprovision` 由内向外原地重签并装机，`preflight` 只读校验后经纯 Node.js `usbmuxd` 转发与 `xcrun devicectl` 拉起（与模拟器共享 `-ios` 档案） |
+| **Android** | `android` | ![已可用](https://img.shields.io/badge/已可用-10B981?style=flat-square) | API 26+ 真机与模拟器；需本机 `adb`；首次测试由 Agent 自动安装设备端 Helper；使用 `-android` 档案 |
+| **iOS 模拟器** | `ios-simulator` | ![已可用](https://img.shields.io/badge/已可用-10B981?style=flat-square) | macOS + Xcode Simulator；首次测试由 Agent 自动拉取预编译 Helper 并安装到目标模拟器；使用 `-ios` 档案 |
+| **iOS 真机** | `—` | ![开发中](https://img.shields.io/badge/开发中-F59E0B?style=flat-square) | 规划于后续版本推出（届时将与模拟器共享 `-ios` 档案） |
 
 <details>
 <summary>速查手册：5 个 MCP 工具与 <code>tea.*</code> 脚本 API</summary>
@@ -316,6 +297,6 @@ cp -R skills/tea skills/tea-archive ~/.claude/skills/
 
 ---
 
-**致谢**：特别感谢 **DSH 的 CUA（Computer Use Agent）** 项目，TEA 的 `run_code` 脚本编排与按需 `inspect(...)` 工作流深受其启发；同时感谢 **Appium [WebDriverAgent](https://github.com/appium/WebDriverAgent)** 项目，iOS Helper 构建期通过 `ensure-wda.sh` 按固定版本拉取并内嵌其 `WebDriverAgentLib`（不向本仓库提交源码，也不启动 `FBWebServer`）。
+**致谢**：特别感谢 **DSH 的 CUA（Computer Use Agent）** 项目，TEA 的 `run_code` 脚本编排与按需 `inspect(...)` 工作流深受其启发。
 
-**开源协议**：[Apache License 2.0](LICENSE)（iOS Helper 构建期按需拉取链接的第三方组件 `WebDriverAgentLib` 采用 [BSD-3-Clause](https://github.com/appium/WebDriverAgent/blob/master/LICENSE) 协议，Copyright © 2015-present Facebook, Inc.）
+**开源协议**：[Apache License 2.0](LICENSE)（iOS Helper 内嵌的第三方组件 `WebDriverAgentLib` 采用 [BSD-3-Clause](https://github.com/appium/WebDriverAgent/blob/master/LICENSE) 协议，Copyright © 2015-present Facebook, Inc.）

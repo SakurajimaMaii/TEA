@@ -1,6 +1,6 @@
 import Foundation
 
-/// Pure-Swift bounded ring buffer for transient keyboard and notification banner events
+/// Pure-Swift bounded ring buffer for transient app-transition, keyboard, and notification banner events
 /// with injectable monotonic uptime for deterministic testing.
 public final class TransientEventBuffer {
     private struct BufferedEvent {
@@ -18,6 +18,7 @@ public final class TransientEventBuffer {
     private var nextEventSeq: Int64 = 1
     private var lastDrainedSeq: Int64 = 0
     private var actionBoundarySeq: Int64 = 0
+    private var lastActiveBundleId: String?
     private var lastKeyboardVisible: Bool?
     private var activeBannerTexts: Set<String> = []
 
@@ -38,12 +39,14 @@ public final class TransientEventBuffer {
         nextEventSeq - 1
     }
 
-    /// Advances the action boundary so subsequent transient matching and deduplication scope from now.
+    /// Advances the action boundary so subsequent transient matching and deduplication scope from now,
+    /// and clears stale active banner edge-detection state so a repeated banner can re-emit after an action.
     public func markActionBoundary(nowUptime: TimeInterval? = nil) {
         if let nowUptime {
             evictExpiredEvents(nowUptime: nowUptime)
         }
         actionBoundarySeq = nextEventSeq - 1
+        activeBannerTexts.removeAll()
     }
 
     /// Clears all buffered events and resets transient edge-detection state.
@@ -51,11 +54,12 @@ public final class TransientEventBuffer {
         eventBuffer.removeAll()
         lastDrainedSeq = nextEventSeq - 1
         actionBoundarySeq = nextEventSeq - 1
+        lastActiveBundleId = nil
         lastKeyboardVisible = nil
         activeBannerTexts.removeAll()
     }
 
-    /// Records observed keyboard visibility transitions and newly appearing notification banners.
+    /// Records observed foreground app transitions, keyboard visibility transitions, and newly appearing notification banners.
     /// Pass `keyboardVisible: nil` when keyboard visibility was not freshly sampled (e.g. lightweight
     /// `GET /state` without a hierarchy snapshot) to preserve edge-detection state without fabricating transitions.
     /// Pass `banners: nil` when banners were not sampled (preserves active banner edge-detection state);
@@ -68,6 +72,22 @@ public final class TransientEventBuffer {
         nowEpochMs: Int64
     ) {
         evictExpiredEvents(nowUptime: nowUptime)
+
+        let trimmedActiveBundleId = activeBundleId?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let currentBundleId = trimmedActiveBundleId, !currentBundleId.isEmpty {
+            if let prev = lastActiveBundleId, prev != currentBundleId {
+                appendEvent(
+                    kind: "app_changed",
+                    pkg: currentBundleId,
+                    text: "\(prev) -> \(currentBundleId)",
+                    epochMs: nowEpochMs,
+                    nowUptime: nowUptime,
+                    allowEmptyText: false
+                )
+            }
+            lastActiveBundleId = currentBundleId
+        }
 
         if let keyboardVisible {
             if let prev = lastKeyboardVisible, prev != keyboardVisible {
@@ -89,7 +109,7 @@ public final class TransientEventBuffer {
         var currentBanners: Set<String> = []
         var seenBanners: Set<String> = []
         for bannerText in banners {
-            let normalized = Self.normalizeAndCapEventText(bannerText)
+            let normalized = Self.normalizeEventText(bannerText)
             guard !normalized.isEmpty else { continue }
             currentBanners.insert(normalized)
             guard seenBanners.insert(normalized).inserted else { continue }
@@ -177,8 +197,8 @@ public final class TransientEventBuffer {
         nowUptime: TimeInterval,
         allowEmptyText: Bool
     ) {
-        let capped = Self.normalizeAndCapEventText(text)
-        if !allowEmptyText && capped.isEmpty {
+        let normalized = Self.normalizeEventText(text)
+        if !allowEmptyText && normalized.isEmpty {
             return
         }
 
@@ -186,7 +206,7 @@ public final class TransientEventBuffer {
             $0.seq > actionBoundarySeq &&
                 $0.dto.kind == kind &&
                 $0.dto.pkg == pkg &&
-                $0.dto.text == capped &&
+                $0.dto.text == normalized &&
                 (nowUptime - $0.monotonicTime) <= dedupeSec
         }) {
             return
@@ -196,18 +216,17 @@ public final class TransientEventBuffer {
             eventBuffer.removeFirst()
         }
 
-        let dto = HelperEventDto(kind: kind, epoch_ms: epochMs, pkg: pkg, text: capped)
+        let dto = HelperEventDto(kind: kind, epoch_ms: epochMs, pkg: pkg, text: normalized)
         eventBuffer.append(BufferedEvent(seq: nextEventSeq, monotonicTime: nowUptime, dto: dto))
         nextEventSeq += 1
     }
 
-    private static func normalizeAndCapEventText(_ text: String) -> String {
-        let normalized = text
+    private static func normalizeEventText(_ text: String) -> String {
+        text
             .replacingOccurrences(of: "\r", with: " ")
             .replacingOccurrences(of: "\n", with: " ")
             .split(whereSeparator: \.isWhitespace)
             .joined(separator: " ")
-        return normalized.count > 200 ? String(normalized.prefix(199)) + "…" : normalized
     }
 
     private static func matchesTransient(

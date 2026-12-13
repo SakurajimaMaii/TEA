@@ -23,7 +23,6 @@ export interface MapFrontmatter {
   present: boolean;
   name: string | null;
   appId: string | null;
-  platform: string | null;
   deprecatedParentLine: number | null;
   route: FrontmatterRoute;
   routeLine: number | null;
@@ -83,7 +82,6 @@ function emptyFrontmatter(): MapFrontmatter {
     present: false,
     name: null,
     appId: null,
-    platform: null,
     deprecatedParentLine: null,
     route: { kind: "omitted_or_empty" },
     routeLine: null,
@@ -426,7 +424,6 @@ export function parseFrontmatter(
 
   fm.name = scalarOpt(raw, "name");
   fm.appId = scalarOpt(raw, "app_id");
-  fm.platform = scalarOpt(raw, "platform");
   fm.deprecatedParentLine = keyLines.get("parent") ?? null;
   fm.routeLine = keyLines.get("route") ?? null;
 

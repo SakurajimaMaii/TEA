@@ -40,7 +40,11 @@ class HelperAccessibilityService : AccessibilityService() {
         synchronized(keyboardLock) {
             lastKeyboardVisible = isKeyboardVisible()
         }
-        server = CommandServer(PORT, HelperCommandExecutor(this)).also { it.start() }
+        server = CommandServer(
+            port = PORT,
+            executor = HelperCommandExecutor(this),
+            readDisplayGeometry = { TreeDumper.displayGeometry(this) },
+        ).also { it.start() }
         Log.i(TAG, "helper ready; tokenSet=${TokenStore.isSet}; port=$PORT")
     }
 

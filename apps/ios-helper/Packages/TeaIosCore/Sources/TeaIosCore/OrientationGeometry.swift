@@ -1,19 +1,27 @@
 import Foundation
 
-/// Pure-Swift orientation mapping and SpringBoard portrait coordinate inversion.
+/// Pure-Swift orientation mapping, pixel-to-point conversion, and SpringBoard portrait coordinate inversion.
 /// Keeps all `px <-> pt` and landscape rotation math strictly inside `apps/ios-helper`.
 public enum OrientationGeometry {
-    /// Maps `UIDeviceOrientation.rawValue` to clockwise rotation degrees (`0`, `90`, `180`, `270`).
-    /// Returns `nil` for `.unknown` (`0`), `.faceUp` (`5`), `.faceDown` (`6`), or unmapped values
-    /// instead of fabricating an orientation.
+    /// Converts physical pixels (`px`) to logical points (`pt`) using the display scale factor.
+    public static func pxToPt(_ px: Int, scale: Double) -> Double {
+        guard scale.isFinite, scale > 0 else { return Double(px) }
+        return Double(px) / scale
+    }
+
+    /// Maps `UIInterfaceOrientation.rawValue` to clockwise rotation degrees (`0`, `90`, `180`, `270`).
+    /// Returns `nil` for `.unknown` (`0`) or unmapped values instead of fabricating an orientation.
     ///
-    /// Note: `UIDeviceOrientation.landscapeLeft (3)` corresponds to `UIInterfaceOrientation.landscapeRight` (`90° CW`),
-    /// and `UIDeviceOrientation.landscapeRight (4)` corresponds to `UIInterfaceOrientation.landscapeLeft` (`270° CW`).
-    public static func clockwiseRotationDegrees(deviceOrientationRaw: Int) -> Int? {
-        switch deviceOrientationRaw {
+    /// Mapping (matches UIKit `UIInterfaceOrientation` and WDA `FBRectFromPortraitCoordinates` inverse):
+    /// - `1` (`UIInterfaceOrientationPortrait`) → `0°`
+    /// - `2` (`UIInterfaceOrientationPortraitUpsideDown`) → `180°`
+    /// - `3` (`UIInterfaceOrientationLandscapeRight`) → `90° CW`
+    /// - `4` (`UIInterfaceOrientationLandscapeLeft`) → `270° CW`
+    public static func clockwiseRotationDegrees(interfaceOrientationRaw: Int) -> Int? {
+        switch interfaceOrientationRaw {
         case 1: return 0
-        case 3: return 90
         case 2: return 180
+        case 3: return 90
         case 4: return 270
         default: return nil
         }

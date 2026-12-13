@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import util from "node:util";
 import vm from "node:vm";
 import { describe, expect, it } from "vitest";
 import { KernelRunScope, TeaKernel } from "../src/kernel.js";
@@ -94,7 +95,14 @@ describe("parseCompactTree", () => {
     const parentDesc = Object.getOwnPropertyDescriptor(title, "parent");
     expect(parentDesc?.enumerable).toBe(false);
     expect(parentDesc?.configurable).toBe(true);
+    const windowDesc = Object.getOwnPropertyDescriptor(title, "window");
+    expect(windowDesc?.enumerable).toBe(false);
+    expect(windowDesc?.configurable).toBe(true);
+    expect(parsed.windows).toEqual([]);
+    expect(root0.window).toBeNull();
+    expect(title.window).toBeNull();
     expect(Object.keys(title)).not.toContain("parent");
+    expect(Object.keys(title)).not.toContain("window");
     expect(Object.keys(title)).not.toContain("find");
     expect(Object.keys(title)).not.toContain("filter");
 
@@ -156,7 +164,8 @@ describe("parseCompactTree", () => {
 
     const parsed = parseCompactTree(tree);
     expect(parsed.windows).toHaveLength(1);
-    expect(parsed.windows[0]).toEqual({
+    const win0 = parsed.windows[0]!;
+    expect(win0).toMatchObject({
       type: "app",
       layer: 5,
       bounds: {
@@ -170,9 +179,16 @@ describe("parseCompactTree", () => {
       },
       focused: true,
     });
-    expect("overlay" in parsed.windows[0]!).toBe(false);
+    expect("overlay" in win0).toBe(false);
+    expect(Object.keys(win0)).not.toContain("find");
+    expect(Object.keys(win0)).not.toContain("filter");
 
     expect(parsed.roots).toHaveLength(3);
+    expect(win0.roots).toHaveLength(3);
+    for (let i = 0; i < parsed.roots.length; i += 1) {
+      expect(win0.roots[i]).toBe(parsed.roots[i]);
+      expect(parsed.roots[i]!.window).toBe(win0);
+    }
 
     const n0 = parsed.roots[0]!;
     expect(n0.appId).toBe("com.demo");
@@ -360,7 +376,9 @@ describe("parseCompactTree", () => {
         if (msg.type === "ready") {
           const compiledJs = transpileUserCode(`
             const parsed = parseTree('[1080x2400 rotation=0]\\n[window type=app layer=1 bounds=[0,0][1080,2400] focused]\\n- FrameLayout [0,0][1080,2400]\\n  - TextView text="Hi" [10,20][110,80]');
+            const win = parsed.windows[0];
             const root = parsed.roots[0];
+            const child = root.children[0];
             let badInputTypeErr = false;
             let badInputErr = false;
             try {
@@ -368,6 +386,14 @@ describe("parseCompactTree", () => {
             } catch (err) {
               badInputTypeErr = err instanceof TypeError;
               badInputErr = err instanceof Error;
+            }
+            let winPredTypeErr = false;
+            let winPredErr = false;
+            try {
+              win.find(null as unknown as (n: unknown) => boolean);
+            } catch (err) {
+              winPredTypeErr = err instanceof TypeError;
+              winPredErr = err instanceof Error;
             }
             let evalErr = false;
             let evalIsError = false;
@@ -377,16 +403,28 @@ describe("parseCompactTree", () => {
               evalErr = err instanceof EvalError;
               evalIsError = err instanceof Error;
             }
+            const winHits = win.filter((n) => n.tag === "TextView");
+            const serialized = JSON.stringify(parsed);
             inspect(JSON.stringify({
               treeObj: parsed instanceof Object,
               rootsArr: parsed.roots instanceof Array,
               windowsArr: parsed.windows instanceof Array,
+              winObj: win instanceof Object,
+              winRootsArr: win.roots instanceof Array,
+              winHitsArr: winHits instanceof Array,
+              winOwnsRoot: win.roots[0] === root,
+              rootWinMatch: root.window === win,
+              childWinMatch: child.window === win,
+              winFindMatch: win.find((n) => n.text === "Hi") === child,
+              jsonCycleFree: !serialized.includes("[Circular]"),
               rootObj: root instanceof Object,
               childrenArr: root.children instanceof Array,
               clippedArr: root.clippedEdges instanceof Array,
               centerArr: root.bounds.center instanceof Array,
               badInputTypeErr,
               badInputErr,
+              winPredTypeErr,
+              winPredErr,
               evalErr,
               evalIsError,
             }));
@@ -411,12 +449,22 @@ describe("parseCompactTree", () => {
         treeObj: true,
         rootsArr: true,
         windowsArr: true,
+        winObj: true,
+        winRootsArr: true,
+        winHitsArr: true,
+        winOwnsRoot: true,
+        rootWinMatch: true,
+        childWinMatch: true,
+        winFindMatch: true,
+        jsonCycleFree: true,
         rootObj: true,
         childrenArr: true,
         clippedArr: true,
         centerArr: true,
         badInputTypeErr: true,
         badInputErr: true,
+        winPredTypeErr: true,
+        winPredErr: true,
         evalErr: true,
         evalIsError: true,
       });
@@ -754,5 +802,192 @@ describe("parseCompactTree", () => {
     expect(tv.focusable).toBe(false);
     expect(tv.checkable).toBe(false);
     expect(tv.longClickable).toBe(false);
+    expect("ref" in tv).toBe(false);
+  });
+
+  it("parses optional leading @eN short refs without altering tag or other fields and omits ref when absent", () => {
+    const iosRefTree = [
+      "[1206x2622 rotation=0]",
+      '- @e1 Application app-id="com.example.App" [0,0][1206,2622]',
+      '  - @e9 Link text="Diamonds" id="wallet_diamonds" [798,315][1011,375]',
+      '  - StaticText text="NoUidNode" [40,400][300,450]',
+      '  - @e102 Button label="Buy" disabled [100,500][500,600]',
+      '  - @e0 InvalidZeroRef text="KeepTag" [0,0][10,10]',
+    ].join("\n");
+
+    const parsed = parseCompactTree(iosRefTree, { platform: "ios" });
+    expect(parsed.roots).toHaveLength(1);
+    const app = parsed.roots[0]!;
+    expect(app.ref).toBe("@e1");
+    expect(app.tag).toBe("Application");
+    expect(app.appId).toBe("com.example.App");
+    expect(app.children).toHaveLength(4);
+
+    const [link, noUid, btn, badZero] = app.children;
+    expect(link!.ref).toBe("@e9");
+    expect(link!.tag).toBe("Link");
+    expect(link!.text).toBe("Diamonds");
+    expect(link!.id).toBe("wallet_diamonds");
+    expect(link!.bounds).toEqual({
+      left: 798,
+      top: 315,
+      right: 1011,
+      bottom: 375,
+      width: 213,
+      height: 60,
+      center: [905, 345],
+    });
+
+    expect("ref" in noUid!).toBe(false);
+    expect(noUid!.ref).toBeUndefined();
+    expect(noUid!.tag).toBe("StaticText");
+    expect(noUid!.text).toBe("NoUidNode");
+
+    expect(btn!.ref).toBe("@e102");
+    expect(btn!.tag).toBe("Button");
+    expect(btn!.label).toBe("Buy");
+    expect(btn!.disabled).toBe(true);
+
+    // @e0 is not a positive-integer ref, so it stays as tag and ref is omitted
+    expect("ref" in badZero!).toBe(false);
+    expect(badZero!.tag).toBe("@e0");
+  });
+
+  it("parses multiple Z-ordered iOS [window type=app layer=N] and [window type=system] blocks cleanly", () => {
+    const multiWindowIosTree = [
+      "[1179x2556 rotation=0]",
+      "[window type=system layer=100 bounds=[0,0][1179,2556] focused]",
+      '- @e1 Application app-id="com.apple.springboard" [0,0][1179,2556]',
+      '  - @e2 Alert text="Allow Notifications" [120,900][1059,1500]',
+      '    - @e3 Button text="Allow" [600,1360][1020,1480]',
+      "[window type=app layer=2 bounds=[0,1650][1179,2556]]",
+      '- @e4 Application app-id="com.example.App" [0,0][1179,2556]',
+      '  - @e5 Keyboard [0,1650][1179,2556]',
+      '    - @e6 Key label="A" [10,1700][120,1850]',
+      "[window type=app layer=1 bounds=[0,0][1179,2556]]",
+      '- @e7 Application app-id="com.example.App" [0,0][1179,2556]',
+      '  - @e8 StaticText text="Voice Room Overlay" [40,200][500,280]',
+      '  - @e9 Button text="Close Room" [900,200][1140,280]',
+      "[window type=app layer=0 bounds=[0,0][1179,2556] focused]",
+      '- @e10 Application app-id="com.example.App" [0,0][1179,2556]',
+      '  - @e11 StaticText text="Home Feed" [40,120][400,200]',
+      '  - @e12 Button text="Allow" [100,2100][400,2220]',
+    ].join("\n");
+
+    const parsed = parseCompactTree(multiWindowIosTree, { platform: "ios" });
+    expect(parsed.width).toBe(1179);
+    expect(parsed.height).toBe(2556);
+    expect(parsed.rotation).toBe(0);
+    expect(parsed.windows).toHaveLength(4);
+    expect(parsed.windows.map((w) => ({ type: w.type, layer: w.layer, focused: w.focused }))).toEqual([
+      { type: "system", layer: 100, focused: true },
+      { type: "app", layer: 2, focused: false },
+      { type: "app", layer: 1, focused: false },
+      { type: "app", layer: 0, focused: true },
+    ]);
+    expect(parsed.windows[1]!.bounds).toEqual({
+      left: 0,
+      top: 1650,
+      right: 1179,
+      bottom: 2556,
+      width: 1179,
+      height: 906,
+      center: [590, 2103],
+    });
+
+    // Each window starts a fresh root hierarchy with parent === null
+    expect(parsed.roots).toHaveLength(4);
+    for (const root of parsed.roots) {
+      expect(root.parent).toBeNull();
+      expect(root.depth).toBe(0);
+    }
+    expect(parsed.roots[0]!.ref).toBe("@e1");
+    expect(parsed.roots[1]!.ref).toBe("@e4");
+    expect(parsed.roots[2]!.ref).toBe("@e7");
+    expect(parsed.roots[3]!.ref).toBe("@e10");
+
+    // Pre-order DFS across roots respects descending Z-order (system alert button before underlying app button)
+    const allowButtons = parsed.filter((n) => n.tag === "Button" && n.text === "Allow");
+    expect(allowButtons.map((n) => n.ref)).toEqual(["@e3", "@e12"]);
+    expect(parsed.find((n) => n.tag === "Button" && n.text === "Allow")?.ref).toBe("@e3");
+    expect(parsed.find((n) => n.tag === "Key" && n.label === "A")?.ref).toBe("@e6");
+    expect(parsed.find((n) => n.text === "Voice Room Overlay")?.parent?.ref).toBe("@e7");
+    expect(parsed.find((n) => n.text === "Home Feed")?.parent?.ref).toBe("@e10");
+
+    // Window ownership: each window owns its roots, every descendant points back via non-enumerable .window,
+    // and win.find() / win.filter() scope DFS strictly to that window.
+    const [sysWin, kbWin, overlayWin, appWin] = parsed.windows;
+    expect(sysWin!.roots).toEqual([parsed.roots[0]]);
+    expect(kbWin!.roots).toEqual([parsed.roots[1]]);
+    expect(overlayWin!.roots).toEqual([parsed.roots[2]]);
+    expect(appWin!.roots).toEqual([parsed.roots[3]]);
+
+    expect(sysWin!.find((n) => n.tag === "Button" && n.text === "Allow")?.ref).toBe("@e3");
+    expect(appWin!.find((n) => n.tag === "Button" && n.text === "Allow")?.ref).toBe("@e12");
+    expect(overlayWin!.find((n) => n.tag === "Button" && n.text === "Allow")).toBeNull();
+    expect(overlayWin!.filter((n) => n.tag === "Button").map((n) => n.ref)).toEqual(["@e9"]);
+    expect(kbWin!.find((n) => n.tag === "Key")?.ref).toBe("@e6");
+    expect(kbWin!.filter((n) => Boolean(n.ref)).map((n) => n.ref)).toEqual(["@e4", "@e5", "@e6"]);
+
+    expect(allowButtons[0]!.window).toBe(sysWin);
+    expect(allowButtons[1]!.window).toBe(appWin);
+    expect(parsed.find((n) => n.ref === "@e6")?.window).toBe(kbWin);
+    expect(parsed.find((n) => n.ref === "@e9")?.window).toBe(overlayWin);
+    expect(Object.keys(allowButtons[0]!)).not.toContain("window");
+    expect(Object.getOwnPropertyDescriptor(allowButtons[0]!, "window")?.enumerable).toBe(false);
+
+    // JSON.stringify and util.inspect remain cycle-free (DAG diamond only)
+    const serialized = JSON.stringify(parsed);
+    expect(serialized).not.toContain("[Circular]");
+    const inspected = util.inspect(parsed, { depth: 6 });
+    expect(inspected).not.toContain("[Circular");
+  });
+
+  it("handles multiple roots within one window, empty window blocks, and single-window null ownership", () => {
+    const tree = [
+      "[1080x2400 rotation=0]",
+      "[window type=system layer=200 bounds=[0,0][1080,100]]",
+      "[window type=app layer=10 bounds=[0,0][1080,2400] focused]",
+      '- FrameLayout id="winRoot1" [0,0][1080,1200]',
+      '  - TextView id="child1" text="First" [10,10][200,80]',
+      '- FrameLayout id="winRoot2" [0,1200][1080,2400]',
+      '  - TextView id="child2" text="Second" [10,1210][200,1280]',
+      "[window type=ime layer=50 bounds=[0,1600][1080,2400]]",
+    ].join("\n");
+
+    const parsed = parseCompactTree(tree);
+    expect(parsed.windows).toHaveLength(3);
+    const [emptyTopWin, multiRootWin, emptyBottomWin] = parsed.windows;
+
+    expect(emptyTopWin!.roots).toEqual([]);
+    expect(emptyTopWin!.find(() => true)).toBeNull();
+    expect(emptyTopWin!.filter(() => true)).toEqual([]);
+    expect(() => emptyTopWin!.find(null as unknown as () => boolean)).toThrow(TypeError);
+    expect(() => emptyTopWin!.filter(null as unknown as () => boolean)).toThrow(TypeError);
+
+    expect(multiRootWin!.roots).toHaveLength(2);
+    expect(multiRootWin!.roots.map((r) => r.id)).toEqual(["winRoot1", "winRoot2"]);
+    expect(multiRootWin!.filter((n) => n.tag === "TextView").map((n) => n.id)).toEqual([
+      "child1",
+      "child2",
+    ]);
+    expect(multiRootWin!.find((n) => n.text === "Second")?.window).toBe(multiRootWin);
+    for (const root of multiRootWin!.roots) {
+      expect(root.window).toBe(multiRootWin);
+      for (const child of root.children) {
+        expect(child.window).toBe(multiRootWin);
+      }
+    }
+
+    expect(emptyBottomWin!.roots).toEqual([]);
+    expect(emptyBottomWin!.find(() => true)).toBeNull();
+
+    // Single-window tree without [window ...] headers preserves empty windows and null node.window
+    const single = parseCompactTree(
+      '[1080x2400 rotation=0]\n- FrameLayout [0,0][1080,2400]\n  - Button text="Only" [10,20][100,80]',
+    );
+    expect(single.windows).toEqual([]);
+    expect(single.roots[0]!.window).toBeNull();
+    expect(single.roots[0]!.children[0]!.window).toBeNull();
   });
 });

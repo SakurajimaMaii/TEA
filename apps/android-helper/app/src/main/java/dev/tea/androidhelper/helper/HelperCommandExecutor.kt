@@ -49,6 +49,10 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
         is HelperCommand.ListApps -> listApps()
         is HelperCommand.PollState -> service.pollState()
         is HelperCommand.WaitTransient -> waitTransient(command)
+        HelperCommand.MarkActionBoundary -> {
+            service.markActionBoundary()
+            SimpleResponse(detail = "action boundary marked")
+        }
     }
 
     // ----- commands -----
@@ -114,7 +118,11 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
 
     private fun findElements(command: HelperCommand.FindElements): CommandResult {
         val selector = resolveFindSelector(command)
-        val outcome = AccessibilityActions.findOutcome(service, selector)
+        val outcome = AccessibilityActions.findOutcome(
+            service = service,
+            selector = selector,
+            visibleOnly = command.visibleOnly,
+        )
         val matches = outcome.matches
         val limit = (command.limit ?: 20).coerceIn(1, 100)
         return try {
@@ -122,9 +130,13 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
                 AccessibilityActions.candidateSuffix(service, selector)
             }
             if (selected.isEmpty()) {
-                TreeText("")
+                TreeText("", width = outcome.width, height = outcome.height)
             } else {
-                TreeText(TreeDumper.dumpMatches(service, selected))
+                TreeText(
+                    text = TreeDumper.dumpMatches(service, selected, outcome.width, outcome.height),
+                    width = outcome.width,
+                    height = outcome.height,
+                )
             }
         } finally {
             matches.forEach { it.dispose() }

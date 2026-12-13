@@ -1,6 +1,6 @@
 {
   "name": "tea-mcp",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "type": "module",
   "description": "TEA MCP server for mobile UI automation, semantic/visual controls, timeline, and hierarchical App Map",
   "license": "Apache-2.0",
@@ -17,6 +17,7 @@
     "mcp",
     "mobile-testing",
     "android",
+    "ios",
     "ai-agent",
     "automation",
     "tea"

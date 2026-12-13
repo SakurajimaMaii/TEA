@@ -13,6 +13,7 @@ public enum HelperErrorCode: String, Codable, Equatable, Sendable, CaseIterable 
     case invalidSelector = "invalid_selector"
     case elementNotFound = "element_not_found"
     case elementIndexOutOfRange = "element_index_out_of_range"
+    case staleElement = "stale_element"
     case targetOccluded = "target_occluded"
     case screenshotFailed = "screenshot_failed"
     case clipboardFailed = "clipboard_failed"
@@ -118,34 +119,184 @@ public struct ElementSelector: Codable, Equatable, Sendable {
 
 // MARK: - Route Request DTOs
 
-public struct ClickElementRequest: Codable, Equatable, Sendable {
-    public var selector: ElementSelector
-    public var timeout_ms: Int?
-    public var target_app: String?
+private struct RawCodingKey: CodingKey {
+    var stringValue: String
+    var intValue: Int?
 
-    public init(selector: ElementSelector, timeout_ms: Int? = nil, target_app: String? = nil) {
+    init?(stringValue: String) {
+        self.stringValue = stringValue
+        self.intValue = nil
+    }
+
+    init?(intValue: Int) {
+        self.stringValue = "\(intValue)"
+        self.intValue = intValue
+    }
+}
+
+private let flatSelectorFieldNames: Set<String> = [
+    "text", "label", "type", "element_type", "id", "anchor_text", "match_mode", "index",
+]
+
+private func validateElementTargetRequest(
+    routeName: String,
+    rawKeys: Set<String>,
+    allowedKeys: Set<String>,
+    decodedRef: String?,
+    decodedSelector: ElementSelector?,
+    decodedIncludeSystem: Bool?
+) throws {
+    let presentFlatSelectors = rawKeys.intersection(flatSelectorFieldNames).sorted()
+    let unknownKeys = rawKeys.subtracting(allowedKeys).subtracting(flatSelectorFieldNames).sorted()
+
+    if decodedRef != nil {
+        if decodedSelector != nil || !presentFlatSelectors.isEmpty {
+            let conflicting = (decodedSelector != nil ? ["selector"] : []) + presentFlatSelectors
+            throw HelperCommandError(
+                code: .invalidArgument,
+                message: "ref is mutually exclusive with selector fields (\(conflicting.joined(separator: ", ")))."
+            )
+        }
+        if decodedIncludeSystem != nil {
+            throw HelperCommandError(
+                code: .invalidArgument,
+                message: "include_system_ui is not supported with ref clicks; ref uses the window scope of the latest uiTree snapshot."
+            )
+        }
+    } else if !presentFlatSelectors.isEmpty {
+        throw HelperCommandError(
+            code: .invalidArgument,
+            message: "Top-level selector field(s) (\(presentFlatSelectors.joined(separator: ", "))) must be nested inside 'selector'."
+        )
+    }
+    if !unknownKeys.isEmpty {
+        throw HelperCommandError(
+            code: .invalidArgument,
+            message: "Unsupported field(s) in \(routeName): \(unknownKeys.joined(separator: ", "))."
+        )
+    }
+    if decodedRef == nil && decodedSelector == nil {
+        throw HelperCommandError(
+            code: .invalidArgument,
+            message: "Provide either 'selector' or 'ref'."
+        )
+    }
+}
+
+public struct ClickElementRequest: Codable, Equatable, Sendable {
+    public var selector: ElementSelector?
+    public var ref: String?
+    public var include_system_ui: Bool?
+    public var timeout_ms: Int?
+
+    public init(
+        selector: ElementSelector? = nil,
+        ref: String? = nil,
+        include_system_ui: Bool? = nil,
+        timeout_ms: Int? = nil
+    ) {
         self.selector = selector
+        self.ref = ref
+        self.include_system_ui = include_system_ui
         self.timeout_ms = timeout_ms
-        self.target_app = target_app
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case selector
+        case ref
+        case include_system_ui
+        case timeout_ms
+    }
+
+    public init(from decoder: Decoder) throws {
+        let rawContainer = try decoder.container(keyedBy: RawCodingKey.self)
+        let allowedKeys: Set<String> = [
+            CodingKeys.selector.rawValue,
+            CodingKeys.ref.rawValue,
+            CodingKeys.include_system_ui.rawValue,
+            CodingKeys.timeout_ms.rawValue,
+        ]
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedRef = try container.decodeIfPresent(String.self, forKey: .ref)
+        let decodedSelector = try container.decodeIfPresent(ElementSelector.self, forKey: .selector)
+        let decodedIncludeSystem = try container.decodeIfPresent(Bool.self, forKey: .include_system_ui)
+        let decodedTimeout = try container.decodeIfPresent(Int.self, forKey: .timeout_ms)
+
+        try validateElementTargetRequest(
+            routeName: "POST /click_element",
+            rawKeys: Set(rawContainer.allKeys.map(\.stringValue)),
+            allowedKeys: allowedKeys,
+            decodedRef: decodedRef,
+            decodedSelector: decodedSelector,
+            decodedIncludeSystem: decodedIncludeSystem
+        )
+
+        self.selector = decodedSelector
+        self.ref = decodedRef
+        self.include_system_ui = decodedIncludeSystem
+        self.timeout_ms = decodedTimeout
     }
 }
 
 public struct LongPressElementRequest: Codable, Equatable, Sendable {
-    public var selector: ElementSelector
+    public var selector: ElementSelector?
+    public var ref: String?
+    public var include_system_ui: Bool?
     public var duration_ms: Int?
     public var timeout_ms: Int?
-    public var target_app: String?
 
     public init(
-        selector: ElementSelector,
+        selector: ElementSelector? = nil,
+        ref: String? = nil,
+        include_system_ui: Bool? = nil,
         duration_ms: Int? = nil,
-        timeout_ms: Int? = nil,
-        target_app: String? = nil
+        timeout_ms: Int? = nil
     ) {
         self.selector = selector
+        self.ref = ref
+        self.include_system_ui = include_system_ui
         self.duration_ms = duration_ms
         self.timeout_ms = timeout_ms
-        self.target_app = target_app
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case selector
+        case ref
+        case include_system_ui
+        case duration_ms
+        case timeout_ms
+    }
+
+    public init(from decoder: Decoder) throws {
+        let rawContainer = try decoder.container(keyedBy: RawCodingKey.self)
+        let allowedKeys: Set<String> = [
+            CodingKeys.selector.rawValue,
+            CodingKeys.ref.rawValue,
+            CodingKeys.include_system_ui.rawValue,
+            CodingKeys.duration_ms.rawValue,
+            CodingKeys.timeout_ms.rawValue,
+        ]
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedRef = try container.decodeIfPresent(String.self, forKey: .ref)
+        let decodedSelector = try container.decodeIfPresent(ElementSelector.self, forKey: .selector)
+        let decodedIncludeSystem = try container.decodeIfPresent(Bool.self, forKey: .include_system_ui)
+        let decodedDuration = try container.decodeIfPresent(Int.self, forKey: .duration_ms)
+        let decodedTimeout = try container.decodeIfPresent(Int.self, forKey: .timeout_ms)
+
+        try validateElementTargetRequest(
+            routeName: "POST /long_press_element",
+            rawKeys: Set(rawContainer.allKeys.map(\.stringValue)),
+            allowedKeys: allowedKeys,
+            decodedRef: decodedRef,
+            decodedSelector: decodedSelector,
+            decodedIncludeSystem: decodedIncludeSystem
+        )
+
+        self.selector = decodedSelector
+        self.ref = decodedRef
+        self.include_system_ui = decodedIncludeSystem
+        self.duration_ms = decodedDuration
+        self.timeout_ms = decodedTimeout
     }
 }
 
@@ -153,25 +304,25 @@ public struct FindElementsRequest: Codable, Equatable, Sendable {
     public var selector: ElementSelector
     public var include_system_ui: Bool
     public var limit: Int?
-    public var target_app: String?
+    public var visible_only: Bool?
 
     public init(
         selector: ElementSelector,
         include_system_ui: Bool = false,
         limit: Int? = nil,
-        target_app: String? = nil
+        visible_only: Bool? = nil
     ) {
         self.selector = selector
         self.include_system_ui = include_system_ui
         self.limit = limit
-        self.target_app = target_app
+        self.visible_only = visible_only
     }
 
     private enum CodingKeys: String, CodingKey {
         case selector
         case include_system_ui
         case limit
-        case target_app
+        case visible_only
     }
 
     public init(from decoder: Decoder) throws {
@@ -179,7 +330,50 @@ public struct FindElementsRequest: Codable, Equatable, Sendable {
         selector = try container.decode(ElementSelector.self, forKey: .selector)
         include_system_ui = try container.decodeIfPresent(Bool.self, forKey: .include_system_ui) ?? false
         limit = try container.decodeIfPresent(Int.self, forKey: .limit)
-        target_app = try container.decodeIfPresent(String.self, forKey: .target_app)
+        visible_only = try container.decodeIfPresent(Bool.self, forKey: .visible_only)
+    }
+}
+
+/// `POST /resolve_ref` request resolving a short `@eN` ref from the latest `GET /tree` snapshot
+/// into live physical pixel bounds (used by container-scoped actions such as `swipe({ within: { ref } })`).
+public struct ResolveRefRequest: Codable, Equatable, Sendable {
+    public var ref: String
+
+    public init(ref: String) {
+        self.ref = ref
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case ref
+    }
+
+    public init(from decoder: Decoder) throws {
+        let rawContainer = try decoder.container(keyedBy: RawCodingKey.self)
+        let allowedKeys: Set<String> = [
+            CodingKeys.ref.rawValue,
+        ]
+        let rawKeyNames = Set(rawContainer.allKeys.map(\.stringValue))
+        if rawKeyNames.contains("include_system_ui") {
+            throw HelperCommandError(
+                code: .invalidArgument,
+                message: "include_system_ui is not supported with ref targeting; ref uses the window scope of the latest uiTree snapshot."
+            )
+        }
+        let unknownKeys = rawKeyNames.subtracting(allowedKeys).sorted()
+        if !unknownKeys.isEmpty {
+            throw HelperCommandError(
+                code: .invalidArgument,
+                message: "Unsupported field(s) in POST /resolve_ref: \(unknownKeys.joined(separator: ", "))."
+            )
+        }
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        guard let decodedRef = try container.decodeIfPresent(String.self, forKey: .ref) else {
+            throw HelperCommandError(
+                code: .invalidArgument,
+                message: "POST /resolve_ref requires a non-empty 'ref' string."
+            )
+        }
+        self.ref = decodedRef
     }
 }
 
@@ -238,23 +432,8 @@ public struct SetTextRequest: Codable, Equatable, Sendable {
         case text
     }
 
-    private struct AnyCodingKey: CodingKey {
-        var stringValue: String
-        var intValue: Int?
-
-        init?(stringValue: String) {
-            self.stringValue = stringValue
-            self.intValue = nil
-        }
-
-        init?(intValue: Int) {
-            self.stringValue = "\(intValue)"
-            self.intValue = intValue
-        }
-    }
-
     public init(from decoder: Decoder) throws {
-        let rawContainer = try decoder.container(keyedBy: AnyCodingKey.self)
+        let rawContainer = try decoder.container(keyedBy: RawCodingKey.self)
         let unknownKeys = rawContainer.allKeys
             .map(\.stringValue)
             .filter { $0 != CodingKeys.text.rawValue }
@@ -482,6 +661,48 @@ public struct TransientWaitResponse: Codable, Equatable, Sendable {
     }
 }
 
+/// Wire pixel bounding rectangle returned by `POST /resolve_ref`.
+public struct PixelBoundsPayload: Codable, Equatable, Sendable {
+    public var left: Int
+    public var top: Int
+    public var right: Int
+    public var bottom: Int
+
+    public init(left: Int, top: Int, right: Int, bottom: Int) {
+        self.left = left
+        self.top = top
+        self.right = right
+        self.bottom = bottom
+    }
+
+    public init(_ bounds: PixelBounds) {
+        self.left = bounds.left
+        self.top = bounds.top
+        self.right = bounds.right
+        self.bottom = bounds.bottom
+    }
+}
+
+/// `POST /resolve_ref` response carrying live visible physical pixel bounds for a resolved `@eN` ref.
+public struct ResolveRefResponse: Codable, Equatable, Sendable {
+    public var ok: Bool
+    public var ref: String
+    public var bounds: PixelBoundsPayload
+    public var detail: String?
+
+    public init(
+        ok: Bool = true,
+        ref: String,
+        bounds: PixelBoundsPayload,
+        detail: String? = nil
+    ) {
+        self.ok = ok
+        self.ref = ref
+        self.bounds = bounds
+        self.detail = detail
+    }
+}
+
 // MARK: - Hierarchy Snapshot & Geometry Models
 
 /// 2D point offset in iOS logical points (`pt`).
@@ -613,7 +834,6 @@ public struct PixelBounds: Codable, Equatable, Sendable {
 /// Window category matching TEA's compact tree `[window type=...]` header grammar.
 public enum IosWindowType: String, Codable, Equatable, Sendable {
     case app
-    case ime
     case system
     case other
 }
@@ -633,6 +853,10 @@ public struct IosUiNode: Codable, Equatable, Sendable {
     public var hasFocus: Bool
     public var isVisible: Bool
     public var crossProcessWindowOffset: IosPointPt?
+    public var uid: String?
+    public var ownerPid: Int32?
+    public var windowContextID: Int64?
+    public var isMainWindow: Bool
     public var children: [IosUiNode]
 
     public init(
@@ -649,6 +873,10 @@ public struct IosUiNode: Codable, Equatable, Sendable {
         hasFocus: Bool = false,
         isVisible: Bool = true,
         crossProcessWindowOffset: IosPointPt? = nil,
+        uid: String? = nil,
+        ownerPid: Int32? = nil,
+        windowContextID: Int64? = nil,
+        isMainWindow: Bool = false,
         children: [IosUiNode] = []
     ) {
         self.elementType = elementType
@@ -664,6 +892,10 @@ public struct IosUiNode: Codable, Equatable, Sendable {
         self.hasFocus = hasFocus
         self.isVisible = isVisible
         self.crossProcessWindowOffset = crossProcessWindowOffset
+        self.uid = uid
+        self.ownerPid = ownerPid
+        self.windowContextID = windowContextID
+        self.isMainWindow = isMainWindow
         self.children = children
     }
 }
@@ -679,7 +911,7 @@ public struct TreeTruncationInfo: Codable, Equatable, Sendable {
     }
 }
 
-/// Top-level window snapshot merged from the active app, SpringBoard overlays, and keyboard.
+/// Top-level window snapshot merged from the active app's native `UIWindow`s and SpringBoard / external overlays.
 public struct IosWindowSnapshot: Codable, Equatable, Sendable {
     public var appId: String?
     public var type: IosWindowType
@@ -687,6 +919,8 @@ public struct IosWindowSnapshot: Codable, Equatable, Sendable {
     public var boundsPt: IosRectPt?
     public var focused: Bool
     public var crossProcessWindowOffset: IosPointPt
+    public var ownerPid: Int32?
+    public var windowContextID: Int64?
     public var roots: [IosUiNode]
 
     public init(
@@ -696,6 +930,8 @@ public struct IosWindowSnapshot: Codable, Equatable, Sendable {
         boundsPt: IosRectPt? = nil,
         focused: Bool = false,
         crossProcessWindowOffset: IosPointPt = .zero,
+        ownerPid: Int32? = nil,
+        windowContextID: Int64? = nil,
         roots: [IosUiNode]
     ) {
         self.appId = appId
@@ -704,6 +940,8 @@ public struct IosWindowSnapshot: Codable, Equatable, Sendable {
         self.boundsPt = boundsPt
         self.focused = focused
         self.crossProcessWindowOffset = crossProcessWindowOffset
+        self.ownerPid = ownerPid
+        self.windowContextID = windowContextID
         self.roots = roots
     }
 
@@ -714,6 +952,8 @@ public struct IosWindowSnapshot: Codable, Equatable, Sendable {
         boundsPt: IosRectPt? = nil,
         focused: Bool = false,
         crossProcessWindowOffset: IosPointPt = .zero,
+        ownerPid: Int32? = nil,
+        windowContextID: Int64? = nil,
         root: IosUiNode
     ) {
         self.init(
@@ -723,6 +963,8 @@ public struct IosWindowSnapshot: Codable, Equatable, Sendable {
             boundsPt: boundsPt,
             focused: focused,
             crossProcessWindowOffset: crossProcessWindowOffset,
+            ownerPid: ownerPid,
+            windowContextID: windowContextID,
             roots: [root]
         )
     }

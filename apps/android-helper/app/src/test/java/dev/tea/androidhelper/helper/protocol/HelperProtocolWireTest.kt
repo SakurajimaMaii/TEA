@@ -3,7 +3,9 @@ package dev.tea.androidhelper.helper.protocol
 import android.os.Build
 import kotlinx.serialization.SerializationException
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
@@ -96,7 +98,7 @@ class HelperProtocolWireTest {
     }
 
     @Test
-    fun `ping keeps wire shape`() {
+    fun `ping keeps wire shape and serializes optional display geometry when present`() {
         assertEquals(
             """{"ok":true,"service":"tea-helper","tokenSet":true,"sdk_int":${Build.VERSION.SDK_INT}}""",
             HelperJson.encodeToString(PingResponse.serializer(), PingResponse(tokenSet = true)),
@@ -104,6 +106,39 @@ class HelperProtocolWireTest {
         assertEquals(
             """{"ok":true,"service":"tea-helper","tokenSet":true,"sdk_int":28}""",
             HelperJson.encodeToString(PingResponse.serializer(), PingResponse(tokenSet = true, sdkInt = 28)),
+        )
+        assertEquals(
+            """{"ok":true,"service":"tea-helper","tokenSet":true,"sdk_int":34,"width":2400,"height":1080,"rotation":90}""",
+            HelperJson.encodeToString(
+                PingResponse.serializer(),
+                PingResponse(tokenSet = true, sdkInt = 34, width = 2400, height = 1080, rotation = 90),
+            ),
+        )
+    }
+
+    @Test
+    fun `find_elements decodes visible_only defaulting false and action_boundary round-trips`() {
+        val defaultFind = HelperJson.decodeFromString(
+            HelperCommand.FindElements.serializer(),
+            """{"selector":{"text":"Feed"}}""",
+        )
+        assertFalse(defaultFind.visibleOnly)
+
+        val visibleFind = HelperJson.decodeFromString(
+            HelperCommand.FindElements.serializer(),
+            """{"selector":{"text":"Feed"},"visible_only":true,"limit":1}""",
+        )
+        assertTrue(visibleFind.visibleOnly)
+        assertEquals(1, visibleFind.limit)
+
+        val encodedBoundary = HelperJson.encodeToString(
+            HelperCommand.serializer(),
+            HelperCommand.MarkActionBoundary,
+        )
+        assertEquals("""{"type":"action_boundary"}""", encodedBoundary)
+        assertEquals(
+            HelperCommand.MarkActionBoundary,
+            HelperJson.decodeFromString(HelperCommand.serializer(), encodedBoundary),
         )
     }
 

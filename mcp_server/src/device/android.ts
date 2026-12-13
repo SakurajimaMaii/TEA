@@ -11,7 +11,7 @@ import { type ApkVersionInfo, apkVersionInfo, resolveAdb, resolveApk } from "../
 import { Frame } from "../observation.js";
 import { type PressKey, validateOpenUrl } from "../params.js";
 import { AppInfo } from "../reply.js";
-import { truncateChars } from "../text.js";
+import { parseCompactTreeDimensions } from "../text.js";
 import { TimelineEvent, formatPageTransition, simpleTimelineEvent } from "../timeline.js";
 import {
   AndroidUserInputMonitor,
@@ -32,7 +32,9 @@ import {
   DeviceEventBatch,
   DeviceOp,
   DeviceProvider,
+  DisplayMetrics,
   EnvBaseline,
+  FindElementsCaptureResult,
   PlatformCapabilities,
   PrepareResult,
   TransientWaitResult,
@@ -105,6 +107,68 @@ export function parseAdbDevicesList(stdout: string): string[] {
   return serials;
 }
 
+export function selectAndroidDevice(
+  devices: readonly string[],
+  requested?: string | null,
+  flagHint = "Specify `device` (serial)",
+): string {
+  if (devices.length === 0) {
+    throw DeviceError.unreachable(
+      "No online Android device found via `adb devices`. Connect a device with USB debugging enabled or start an emulator.",
+    );
+  }
+  const trimmedReq = requested?.trim() || null;
+  if (trimmedReq) {
+    if (!devices.includes(trimmedReq)) {
+      throw DeviceError.failure(
+        "invalid_argument",
+        `Requested Android device ${JSON.stringify(trimmedReq)} is not online. Online devices: ${devices.join(", ")}.`,
+      );
+    }
+    return trimmedReq;
+  }
+  if (devices.length === 1) {
+    return devices[0]!;
+  }
+  throw DeviceError.failure(
+    "invalid_argument",
+    `Expected 1 online Android device; found ${devices.length}. ${flagHint}: ${devices.join(", ")}.`,
+  );
+}
+
+export function parseAndroidPingMetrics(raw: string): DisplayMetrics | null {
+  let parsed: Record<string, unknown>;
+  try {
+    const value = JSON.parse(raw);
+    if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+    parsed = value as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  if (parsed.ok !== true) return null;
+  const { width, height } = parsed;
+  if (
+    typeof width !== "number" ||
+    !Number.isSafeInteger(width) ||
+    width <= 0 ||
+    typeof height !== "number" ||
+    !Number.isSafeInteger(height) ||
+    height <= 0
+  ) {
+    return null;
+  }
+  return { width, height };
+}
+
+function parsePositiveIntHeader(response: Response, name: string): number | null {
+  const raw = response.headers.get(name);
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const value = Number.parseInt(trimmed, 10);
+  return Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
 export function isAndroidApkVersionMismatch(
   installedVer: ApkVersionInfo | null,
   localVer: ApkVersionInfo | null,
@@ -122,7 +186,6 @@ export function isAndroidApkVersionMismatch(
 }
 const PRE_CRASH_LOG_LINES = 200;
 const CRASH_STACK_MAX_LINES = 80;
-const CRASH_LOG_LINE_MAX_CHARS = 500;
 const MAX_CRASHES_PER_POLL = 3;
 const MAX_ANRS_PER_POLL = 3;
 const MAX_EXIT_INFO_PKGS_PER_POLL = 2;
@@ -151,6 +214,8 @@ function opPath(op: DeviceOp): string {
   switch (op) {
     case "find_elements":
       return "/find_elements";
+    case "resolve_ref":
+      return "/resolve_ref";
     case "click_element":
       return "/click_element";
     case "click_screen":
@@ -254,6 +319,7 @@ export class AndroidProvider implements DeviceProvider {
       supportedKeys: ["home", "enter", "backspace", "paste", "back", "recents", "notifications"],
       supportsAppEntry: true,
       supportsInputAppend: true,
+      supportsElementRef: false,
     };
   }
 
@@ -320,23 +386,75 @@ export class AndroidProvider implements DeviceProvider {
     return this.requestText(c, endpointPath, null, 6000);
   }
 
+  private async requestTextWithResponse(
+    c: Connection,
+    endpointPath: string,
+    body: unknown | null,
+    budgetMs: number,
+  ): Promise<{ text: string; response: Response }> {
+    const extSignal = currentAbortSignal();
+    const response = await this.response(this.requireConnection(c), endpointPath, body, budgetMs);
+    let text: string;
+    try {
+      text = await response.text();
+    } catch (err) {
+      throw requestError(err, endpointPath, budgetMs, extSignal);
+    }
+    const err = responseError(response.status, text);
+    if (err) throw err;
+    return { text, response };
+  }
+
   private async requestText(
     c: Connection,
     endpointPath: string,
     body: unknown | null,
     budgetMs: number,
   ): Promise<string> {
-    const extSignal = currentAbortSignal();
-    const res = await this.response(this.requireConnection(c), endpointPath, body, budgetMs);
-    let text: string;
-    try {
-      text = await res.text();
-    } catch (err) {
-      throw requestError(err, endpointPath, budgetMs, extSignal);
-    }
-    const err = responseError(res.status, text);
-    if (err) throw err;
+    const { text } = await this.requestTextWithResponse(c, endpointPath, body, budgetMs);
     return text;
+  }
+
+  async displayMetrics(c: Connection): Promise<DisplayMetrics | null> {
+    const raw = await this.requestText(c, "/ping", null, 2000);
+    return parseAndroidPingMetrics(raw);
+  }
+
+  async markActionBoundary(c: Connection): Promise<void> {
+    try {
+      await this.requestText(c, "/action_boundary", {}, 1500);
+    } catch (err) {
+      if (currentAbortSignal()?.aborted) throw err;
+      // Best-effort: never block host-dispatched adb actions if helper lacks route or blips
+    }
+  }
+
+  async findElements(
+    c: Connection,
+    body: Record<string, unknown>,
+  ): Promise<FindElementsCaptureResult> {
+    const budgetMs = computePerformBudgetMs(body);
+    const { text, response } = await this.requestTextWithResponse(
+      c,
+      opPath("find_elements"),
+      body,
+      budgetMs,
+    );
+    const headerWidth = parsePositiveIntHeader(response, "X-Tea-Width");
+    const headerHeight = parsePositiveIntHeader(response, "X-Tea-Height");
+    let geometry: DisplayMetrics | null = null;
+    if (headerWidth !== null && headerHeight !== null) {
+      geometry = { width: headerWidth, height: headerHeight };
+    } else {
+      const fallback = parseCompactTreeDimensions(text);
+      if (fallback) {
+        geometry = { width: fallback.width, height: fallback.height };
+      }
+    }
+    return {
+      matches: text,
+      geometry,
+    };
   }
 
   async tree(c: Connection, system = false): Promise<string> {
@@ -457,6 +575,9 @@ export class AndroidProvider implements DeviceProvider {
     op: DeviceOp,
     body: Record<string, unknown>,
   ): Promise<string> {
+    if (op === "resolve_ref") {
+      throw DeviceError.failure("invalid_argument", "ref targeting is only supported on iOS platforms.");
+    }
     const budgetMs = computePerformBudgetMs(body);
     return this.requestText(c, opPath(op), body, budgetMs);
   }
@@ -714,7 +835,7 @@ export class AndroidProvider implements DeviceProvider {
 
   async launch(c: Connection, pkg: string, entry?: string): Promise<string> {
     try {
-      return await this.launchPackage(c.serial, pkg, entry);
+      return await this.launchPackage(c, pkg, entry);
     } catch (err) {
       if (err instanceof DeviceError) throw err;
       throw DeviceError.command(err instanceof Error ? err.message : String(err));
@@ -723,7 +844,7 @@ export class AndroidProvider implements DeviceProvider {
 
   async stop(c: Connection, pkg: string): Promise<void> {
     try {
-      await this.stopPackage(c.serial, pkg);
+      await this.stopPackage(c, pkg);
     } catch (err) {
       if (err instanceof DeviceError) throw err;
       throw DeviceError.command(err instanceof Error ? err.message : String(err));
@@ -733,6 +854,7 @@ export class AndroidProvider implements DeviceProvider {
   async openUrl(c: Connection, rawUrl: string): Promise<string> {
     const url = validateOpenUrl(rawUrl);
     const escaped = url.replace(/'/g, "'\\''");
+    await this.markActionBoundary(c);
     let out: string;
     try {
       out = await this.adbShell(
@@ -762,6 +884,7 @@ export class AndroidProvider implements DeviceProvider {
     const n = Math.min(200, Math.max(1, Math.trunc(count)));
     if (key === "enter" || key === "backspace" || key === "paste") {
       const keycode = key === "enter" ? 66 : key === "backspace" ? 67 : 279;
+      await this.markActionBoundary(c);
       try {
         for (let remaining = n; remaining > 0; remaining -= 25) {
           const chunk = Math.min(25, remaining);
@@ -805,19 +928,7 @@ export class AndroidProvider implements DeviceProvider {
       throw DeviceError.unreachable(err instanceof Error ? err.message : String(err));
     }
 
-    let serial: string;
-    if (requested) {
-      if (!devices.includes(requested)) {
-        throw DeviceError.command(`Device ${requested} is not online.`);
-      }
-      serial = requested;
-    } else if (devices.length === 1) {
-      serial = devices[0]!;
-    } else {
-      throw DeviceError.command(
-        `Expected one online device; found ${devices.length}. Specify device.`,
-      );
-    }
+    const serial = selectAndroidDevice(devices, requested);
 
     let installed = false;
     try {
@@ -1180,11 +1291,14 @@ export class AndroidProvider implements DeviceProvider {
 
   private async listDevices(): Promise<string[]> {
     const out = await this.adbCmd(["devices"]);
+    if (!out.success) {
+      throw new Error(out.stderr.trim() || "adb devices failed");
+    }
     return parseAdbDevicesList(out.stdout);
   }
 
   private async launchPackage(
-    serial: string,
+    c: Connection,
     pkg: string,
     entry?: string,
   ): Promise<string> {
@@ -1196,7 +1310,8 @@ export class AndroidProvider implements DeviceProvider {
     }
     if (entry !== undefined) {
       const component = resolveExplicitEntryComponent(pkg, entry);
-      const out = await this.adbShell(serial, `am start -W -n '${component}'`);
+      await this.markActionBoundary(c);
+      const out = await this.adbShell(c.serial, `am start -W -n '${component}'`);
       const err = commandLineError(out);
       if (err) {
         throw new Error(`the device refused to start ${component}: ${err}`);
@@ -1205,21 +1320,23 @@ export class AndroidProvider implements DeviceProvider {
     }
 
     const infoRaw = await this.adbShell(
-      serial,
+      c.serial,
       `cmd package query-activities --brief --user current -a android.intent.action.MAIN -c android.intent.category.INFO -p ${pkg}`,
     ).catch(() => "");
     let component = parseQueriedLaunchers(infoRaw, pkg).get(pkg)?.[0];
 
     if (!component) {
       const launcherRaw = await this.adbShell(
-        serial,
+        c.serial,
         `cmd package query-activities --brief --user current -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p ${pkg}`,
       ).catch(() => "");
       component = parseQueriedLaunchers(launcherRaw, pkg).get(pkg)?.[0];
     }
 
+    await this.markActionBoundary(c);
+
     if (component) {
-      const out = await this.adbShell(serial, `am start -W -n '${component}'`);
+      const out = await this.adbShell(c.serial, `am start -W -n '${component}'`);
       const err = commandLineError(out);
       if (err) {
         throw new Error(`the device refused to start ${component}: ${err}`);
@@ -1228,7 +1345,7 @@ export class AndroidProvider implements DeviceProvider {
     }
 
     const out = await this.adbShell(
-      serial,
+      c.serial,
       `monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`,
     );
     const err = commandLineError(out);
@@ -1238,14 +1355,15 @@ export class AndroidProvider implements DeviceProvider {
     return pkg;
   }
 
-  private async stopPackage(serial: string, pkg: string): Promise<void> {
+  private async stopPackage(c: Connection, pkg: string): Promise<void> {
     if (!validAppId(pkg)) {
       throw DeviceError.failure(
         "invalid_argument",
         `Invalid Android application ID ${JSON.stringify(pkg)}.`,
       );
     }
-    const out = await this.adbShell(serial, `am force-stop ${pkg}`);
+    await this.markActionBoundary(c);
+    const out = await this.adbShell(c.serial, `am force-stop ${pkg}`);
     const err = commandLineError(out);
     if (err) {
       throw new Error(`cannot close ${pkg}: ${err}`);
@@ -2141,7 +2259,7 @@ function finalizeJavaBlock(
       summary = trimmed;
     }
     if (stack.length < CRASH_STACK_MAX_LINES) {
-      stack.push(truncateChars(raw.trimEnd(), CRASH_LOG_LINE_MAX_CHARS));
+      stack.push(raw.trimEnd());
     }
   }
 
@@ -2154,7 +2272,7 @@ function finalizeJavaBlock(
     timestampMs: ts,
     app,
     pid,
-    summary: truncateChars(summary, CRASH_LOG_LINE_MAX_CHARS),
+    summary,
     stack,
     preCrashLogs: [],
   };
@@ -2219,7 +2337,7 @@ function finalizeNativeTombstone(
     }
 
     if (!shouldSkipNativeMeta(trimmed) && stack.length < CRASH_STACK_MAX_LINES) {
-      stack.push(truncateChars(trimmed, CRASH_LOG_LINE_MAX_CHARS));
+      stack.push(trimmed);
     }
   }
 
@@ -2243,7 +2361,7 @@ function finalizeNativeTombstone(
     timestampMs: ts,
     app,
     pid,
-    summary: truncateChars(summary, CRASH_LOG_LINE_MAX_CHARS),
+    summary,
     stack,
     preCrashLogs: [],
   };
@@ -2269,7 +2387,7 @@ function finalizeNativeSignal(
     timestampMs: ts,
     app,
     pid,
-    summary: truncateChars(msg, CRASH_LOG_LINE_MAX_CHARS),
+    summary: msg,
     stack: [],
     preCrashLogs: [],
   };
@@ -2388,8 +2506,7 @@ export function collectPreCrashLogLines(raw: string): string[] {
     .filter((l) => {
       const t = l.trimStart();
       return t.length > 0 && !t.startsWith("---------");
-    })
-    .map((l) => truncateChars(l, CRASH_LOG_LINE_MAX_CHARS));
+    });
   if (lines.length > PRE_CRASH_LOG_LINES) {
     return lines.slice(lines.length - PRE_CRASH_LOG_LINES);
   }

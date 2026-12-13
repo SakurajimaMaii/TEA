@@ -5,13 +5,13 @@ description: 使用 TEA 驱动移动设备执行应用自动化测试、问题�
 
 # TEA 自动化测试
 
-> 编写第一段 `tea_run_code` 前 **MUST 先调用一次 `tea_get_api_reference({ platform })`**（若设备会话已激活也可不传参数直接调用 `tea_get_api_reference({})`），获取对应平台的完整 `tea.*` 签名、参数范围、返回字段、运行时规则、通用编排模式与错误恢复表。
+> 在 `preflight` 前离线调用 `tea.map.*` 查本地档案无需先调 `tea_get_api_reference`；在 `preflight` 建立会话后、编写第一段**操作设备的 `tea_run_code`** 前 **MUST 调用一次 `tea_get_api_reference({})`**（跨平台重新 `preflight` 后须重新调用；若离线阶段已明确目标平台，也可按需传 `{ platform }` 提前查阅），获取对应平台的完整 `tea.*` 签名、参数范围、返回字段、运行时规则、通用编排模式与错误恢复表。
 
 ## 一、开场方案确认门（MUST 先确认，严禁偷跑）
 
 任何操作设备的任务，在调用 `preflight` 前必须依次完成三步：
 
-1. **查本地已有资料**：先通过 `tea_run_code` 执行 `inspect((await tea.map.overview({ workspaceRoot, includeAudit: true })).report)` 查清当前工作区已有项目与页面树（无需先 `preflight`；多项目时按返回清单补传 `project`）；页面较多或需规划跨页路径时，直接用 `tea.map.route({ from, to })` 获取实测最短路径与触发入口、用 `tea.map.inspect(...)` 查目标页邻域、`back_action` 与关联 `features/`，再按返回路径精读 `projects/<项目名>-<android|ios>/`（`index.md`、相关 `pages/`/`features/` 含 `## 测试注意`、`notes/general.md`）与 `credentials.yaml` 键摘要——本地能查清的一律自查，不抛给用户，不盲翻目录树，不扫描上级或主目录。
+1. **查本地已有资料**：先通过 `tea_run_code` 执行 `inspect((await tea.map.overview({ workspaceRoot, includeAudit: true })).report)` 查清当前工作区已有项目与页面树（无需先 `preflight`；多项目时按返回清单补传 `project`）；页面较多或需规划跨页路径时，直接用 `tea.map.route({ from, to })` 获取实测最短路径与触发入口、用 `tea.map.inspect(...)` 查目标页邻域、`back_action` 与关联 `features/`，再按返回路径精读 `projects/<项目名>-<android|ios>/`（`index.md`、相关 `pages/`/`features/` 含 `## 测试注意`、`notes/general.md`）与工作区根目录的 `credentials.yaml`（若存在）键摘要——本地能查清的一律自查，不抛给用户，不盲翻目录树，不扫描上级或主目录。
 2. **有歧义先问清**：若任务目标、账号、环境前提或操作禁区本身不明确，先简洁向用户提问确认；未定稿前**严禁提前调用 `preflight` 或任何设备工具**。
 3. **按严格固定格式输出确认方案并等待确认**：
    - **硬性格式契约**：`MUST` 原样保留下方二级标题、全部 5 个加粗字段名与顺序以及结尾确认句；**禁止改写成口语散文、无标题段落或自定义表格，禁止删减或合并任何字段**（即便目标简单，每个字段也须用 1～2 句简洁填齐）。
@@ -42,9 +42,9 @@ description: 使用 TEA 驱动移动设备执行应用自动化测试、问题�
 
 ## 二、核心执行与收尾流程
 
-0. **设备端 Helper 未就绪时走独立准备脚本**：若 `preflight` 返回 `helper_setup_required`（缺包、未构建、未重签或版本不一致），先在终端执行 `node <tea_skill_dir>/scripts/setup-helper.mjs --platform <platform> [--device <id>]`（可传 `--help` 查看参数，`--force` 强制重装/重构），按实时输出的进度与报错完成准备后再重试 `preflight`。
+0. **设备端 Helper 未就绪时走独立准备脚本**：若 `preflight` 返回 `helper_setup_required`（未下载/缺包、未构建、未安装或版本不一致），先在终端执行 `node <tea_skill_dir>/scripts/setup-helper.mjs --platform <platform> [--device <id>]`（可传 `--help` 查看参数，`--force` 强制重下/重装/重构），按实时输出的进度与报错完成准备后再重试 `preflight`。
 1. **像写程序一样批处理，减少无意义回合往返**
-   - 只要当前已知信息或脚本内实时观察能决定下一步，就把连贯动作、条件分支、等待与核对收拢在**单次 `tea_run_code`** 中完成；仅遇未知界面分支、异常报错或人工接管门时才交回主模型。界面树里有明确文案或 ID 时优先用带端侧等待的选择器串联多步，避免退化成裸坐标加盲等。
+   - 只要当前已知信息或脚本内实时观察能决定下一步，就把连贯动作、条件分支、等待与核对收拢在**单次 `tea_run_code`** 中完成；仅遇未知界面分支、异常报错或人工接管门时才交回主模型。界面树里有明确文案、ID 或平台支持的元素引用时，优先用选择器（或对应元素引用）串联确定性多步，避免退化成裸坐标加盲等；等待与时序边界按 `tea_get_api_reference` 执行。
    - **严禁绕过 TEA 驱动设备**：所有点击、滑动、输入、按键必须走 `tea.*`，禁止用命令行直接发手势/按键替代被测操作。
    - **改界面动作后至少等 `200ms` 再读 `uiTree()`**：动作返回仅代表派发完成，渲染与切页动画尚未落定；其余等待、`uiTree` 节流与编排规则严格按 `tea_get_api_reference` 执行。
 2. **诚实观察、关键留证与精准归因**

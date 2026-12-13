@@ -5,6 +5,24 @@ import { ParsedDoc, isImageTarget } from "./parser.js";
 
 const REQUIRED_PAGE_SECTIONS = ["参考截图", "UI 示意", "页面功能", "页面跳转"] as const;
 const VALID_STATUSES = new Set(["verified", "stub", "broken"]);
+const VALID_PROJECT_PLATFORM_SUFFIXES = ["-android", "-ios"] as const;
+
+export function isValidProjectDirName(name: string): boolean {
+  for (const suffix of VALID_PROJECT_PLATFORM_SUFFIXES) {
+    if (name.endsWith(suffix) && name.slice(0, -suffix.length).trim().length > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function projectDirNameError(name: string): string {
+  const base = `项目目录名必须以 -android 或 -ios 结尾（例如 projects/示例应用-android），当前为：${name}`;
+  if (name.endsWith("-ios-simulator") || name.endsWith("-ios-device")) {
+    return `${base}（归档目录按 OS 家族统一使用 -ios，ios-simulator 与 ios-device 共享 projects/<项目名>-ios）`;
+  }
+  return base;
+}
 
 export type NodeGroup = "index" | "page" | "feature" | "note";
 
@@ -193,6 +211,10 @@ export class ProjectGraph {
       deadEndPages: [],
       orphanFeatures: [],
     };
+
+    if (!isValidProjectDirName(fallbackName)) {
+      audit.errors.push(projectDirNameError(fallbackName));
+    }
 
     const nodes: MapNode[] = [];
     const byId = new Map<string, number>();

@@ -4,7 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import { parseFrontmatter } from "../src/map/frontmatter.js";
 import { parseMarkdownDoc } from "../src/map/parser.js";
-import { ProjectGraph } from "../src/map/graph.js";
+import {
+  ProjectGraph,
+  isValidProjectDirName,
+  projectDirNameError,
+} from "../src/map/graph.js";
 import {
   MapCache,
   decodeFileUri,
@@ -166,7 +170,7 @@ ${PROV}
 
   it("renders overview, lateral edges across contiguous layouts, routing, provenance, and inspect", () => {
     const { docs, fsCtx } = sampleDocs();
-    const graph = ProjectGraph.build("示例应用", docs, fsCtx);
+    const graph = ProjectGraph.build("示例应用-android", docs, fsCtx);
     const text = graph.renderOverview(null, 5, true);
 
     expect(text).toContain(
@@ -230,7 +234,7 @@ ${PROV}
         `---\nkind: overlay\n${PROV}\n---\n# 孤儿功能\n未挂载。\n`,
       ),
     ];
-    const badGraph = ProjectGraph.build("示例应用", badFeatureDocs, fsCtx);
+    const badGraph = ProjectGraph.build("示例应用-android", badFeatureDocs, fsCtx);
     expect(badGraph.audit.errors.some((e) => e.includes("features/ 不允许反向链接到 pages/"))).toBe(true);
     expect(badGraph.audit.orphanFeatures).toContain("features/孤儿功能");
     expect(badGraph.auditCounts().warnings).toBeGreaterThanOrEqual(1);
@@ -258,7 +262,7 @@ ${PROV}
         "---\nupdated_at: 2026-02-30\nsource_run: runs/bad\n---\n# 坏日期页\n## 参考截图\n![[screenshots/main.png]]\n## UI 示意\n<div>b</div>\n## 页面功能\n- v\n## 页面跳转\n- 无\n",
       ),
     ];
-    const badMetaGraph = ProjectGraph.build("示例应用", badMetaDocs, fsCtx);
+    const badMetaGraph = ProjectGraph.build("示例应用-android", badMetaDocs, fsCtx);
     expect(badMetaGraph.audit.errors.some((e) => e.includes("kind 字段仅允许写在 features/"))).toBe(true);
     expect(badMetaGraph.audit.errors.some((e) => e.includes("trigger 字段仅允许写在 features/"))).toBe(true);
     expect(badMetaGraph.audit.errors.some((e) => e.includes("dismiss 字段仅允许写在 features/"))).toBe(true);
@@ -274,7 +278,7 @@ ${PROV}
   it("audits workspace projects, enforces Model 2 tree invariants, and decodes file URIs", () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-map-test-"));
     try {
-      const proj = path.join(tmp, "projects/demo");
+      const proj = path.join(tmp, "projects/demo-android");
       fs.mkdirSync(path.join(proj, "pages/主页/subPages"), { recursive: true });
       fs.mkdirSync(path.join(proj, "screenshots"), { recursive: true });
       fs.writeFileSync(path.join(proj, "screenshots/home.png"), "png");
@@ -332,13 +336,13 @@ ${PROV}
         expect(initOv.data).toMatchObject({
           initialized: true,
           project: "Demo",
-          project_dir: "projects/demo",
+          project_dir: "projects/demo-android",
           app_id: "com.demo",
           page_count: 1,
           audit_errors: 0,
           audit_warnings: 2,
         });
-        expect(initOv.report).toContain("project: Demo (com.demo) [projects/demo]");
+        expect(initOv.report).toContain("project: Demo (com.demo) [projects/demo-android]");
         expect(initOv.report).toContain("- dead_end_pages (1):\n  * pages/主页");
       }
 
@@ -391,7 +395,7 @@ ${PROV}
         parseMarkdownDoc("notes/general.md", "# 应用级通用笔记\n" + "字".repeat(3050)),
       );
       fsCtx.existingImages.add("screenshots/orphan.jpg");
-      const auditGraph = ProjectGraph.build("示例应用", filteredDocs, fsCtx);
+      const auditGraph = ProjectGraph.build("示例应用-android", filteredDocs, fsCtx);
       const ovText = auditGraph.renderOverview(null, 3, true);
       expect(ovText).toContain("## 测试注意");
       expect(ovText).toContain("runs/<run_id>/shots/");
@@ -487,7 +491,7 @@ ${PROV}
           )
         : d,
     );
-    const parityGraph = ProjectGraph.build("示例应用", patchedDocs, fsCtx);
+    const parityGraph = ProjectGraph.build("示例应用-android", patchedDocs, fsCtx);
 
     // D1: error reported, feature edge still emitted so features/筛选面板 is NOT an orphan
     expect(
@@ -546,7 +550,7 @@ ${PROV}
       ],
     );
     const cliqueGraph = ProjectGraph.build(
-      "Clique",
+      "Clique-android",
       cliqueFiles.map(([p, c]) => parseMarkdownDoc(p, c)),
       { structureErrors: [], structureWarnings: [], existingImages: new Set(["screenshots/s.png"]) },
     );
@@ -586,7 +590,7 @@ ${PROV}
       ],
     ];
     const altGraph = ProjectGraph.build(
-      "Alt",
+      "Alt-android",
       altFiles.map(([p, c]) => parseMarkdownDoc(p, c)),
       { structureErrors: [], structureWarnings: [], existingImages: new Set(["screenshots/s.png"]) },
     );
@@ -745,7 +749,7 @@ ${PROV}
 
       fs.writeFileSync(
         path.join(androidDir, "index.md"),
-        "---\nname: Shop Android\napp_id: com.example.shop\nplatform: android\n---\n# Shop Android\n- [[pages/home]]\n",
+        "---\nname: Shop Android\napp_id: com.example.shop\n---\n# Shop Android\n- [[pages/home]]\n",
       );
       fs.writeFileSync(
         path.join(androidDir, "pages/home.md"),
@@ -753,7 +757,7 @@ ${PROV}
       );
       fs.writeFileSync(
         path.join(iosDir, "index.md"),
-        "---\nname: Shop iOS\napp_id: com.example.shop\nplatform: ios\n---\n# Shop iOS\n- [[pages/home]]\n",
+        "---\nname: Shop iOS\napp_id: com.example.shop\n---\n# Shop iOS\n- [[pages/home]]\n",
       );
       fs.writeFileSync(
         path.join(iosDir, "pages/home.md"),
@@ -805,7 +809,7 @@ ${PROV}
       fs.mkdirSync(path.join(otherDir, "pages"), { recursive: true });
       fs.writeFileSync(
         path.join(otherDir, "index.md"),
-        "---\nname: Other iOS\napp_id: com.example.other\nplatform: ios\n---\n# Other iOS\n- [[pages/home]]\n",
+        "---\nname: Other iOS\napp_id: com.example.other\n---\n# Other iOS\n- [[pages/home]]\n",
       );
       fs.writeFileSync(
         path.join(otherDir, "pages/home.md"),
@@ -822,6 +826,196 @@ ${PROV}
           expect(mismatchOv.data.multiple).toBe(true);
           expect(mismatchOv.data.project).toBeUndefined();
         }
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("enforces -android / -ios project directory suffix parity with check_notes.py", () => {
+    expect(isValidProjectDirName("demo-android")).toBe(true);
+    expect(isValidProjectDirName("demo-ios")).toBe(true);
+    expect(isValidProjectDirName("示例应用-android")).toBe(true);
+    expect(isValidProjectDirName("示例应用-ios")).toBe(true);
+
+    expect(isValidProjectDirName("demo")).toBe(false);
+    expect(isValidProjectDirName("")).toBe(false);
+    expect(isValidProjectDirName("-android")).toBe(false);
+    expect(isValidProjectDirName("   -android")).toBe(false);
+    expect(isValidProjectDirName("-ios")).toBe(false);
+    expect(isValidProjectDirName("  -ios")).toBe(false);
+    expect(isValidProjectDirName("demo-ANDROID")).toBe(false);
+    expect(isValidProjectDirName("demo-IOS")).toBe(false);
+    expect(isValidProjectDirName("demo-ios-simulator")).toBe(false);
+    expect(isValidProjectDirName("demo-ios-device")).toBe(false);
+
+    const { docs, fsCtx } = sampleDocs();
+
+    // Missing platform suffix emits audit Error without the iOS runtime-variant hint
+    const missingSuffixGraph = ProjectGraph.build("demo", docs, fsCtx);
+    expect(missingSuffixGraph.auditCounts()).toEqual({ errors: 1, warnings: 0 });
+    expect(missingSuffixGraph.audit.errors).toEqual([projectDirNameError("demo")]);
+    expect(missingSuffixGraph.audit.errors[0]).toContain("项目目录名必须以 -android 或 -ios 结尾");
+    expect(missingSuffixGraph.audit.errors[0]).toContain("当前为：demo");
+    expect(missingSuffixGraph.audit.errors[0]).not.toContain("OS 家族");
+
+    // Empty project prefix before valid suffix is rejected
+    const emptyPrefixGraph = ProjectGraph.build("-android", docs, fsCtx);
+    expect(emptyPrefixGraph.auditCounts()).toEqual({ errors: 1, warnings: 0 });
+    expect(emptyPrefixGraph.audit.errors).toEqual([projectDirNameError("-android")]);
+
+    // -ios-simulator and -ios-device emit the OS-family consolidation hint matching check_notes.py 1:1
+    for (const badName of ["demo-ios-simulator", "demo-ios-device"] as const) {
+      const badVariantGraph = ProjectGraph.build(badName, docs, fsCtx);
+      expect(badVariantGraph.auditCounts()).toEqual({ errors: 1, warnings: 0 });
+      expect(badVariantGraph.audit.errors).toEqual([projectDirNameError(badName)]);
+      expect(badVariantGraph.audit.errors[0]).toContain("项目目录名必须以 -android 或 -ios 结尾");
+      expect(badVariantGraph.audit.errors[0]).toContain(`当前为：${badName}`);
+      expect(badVariantGraph.audit.errors[0]).toContain(
+        "（归档目录按 OS 家族统一使用 -ios，ios-simulator 与 ios-device 共享 projects/<项目名>-ios）",
+      );
+    }
+
+    // End-to-end via MapCache + handleMapOverview(include_audit: true)
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-map-suffix-"));
+    try {
+      const writeMinimalProject = (dirName: string) => {
+        const proj = path.join(tmp, "projects", dirName);
+        fs.mkdirSync(path.join(proj, "pages"), { recursive: true });
+        fs.mkdirSync(path.join(proj, "screenshots"), { recursive: true });
+        fs.writeFileSync(path.join(proj, "screenshots/home.png"), "png");
+        fs.writeFileSync(
+          path.join(proj, "index.md"),
+          "---\nname: Demo\napp_id: com.demo\n---\n# Demo\n- [[pages/home]]\n",
+        );
+        fs.writeFileSync(
+          path.join(proj, "pages/home.md"),
+          `---\nroute: external\n${PROV}\n---\n# Home\n`,
+        );
+      };
+
+      writeMinimalProject("demo");
+      writeMinimalProject("demo-ios-simulator");
+      writeMinimalProject("demo-ios-device");
+
+      const cache = new MapCache();
+
+      const missingOv = handleMapOverview(
+        cache,
+        { workspace_root: tmp, project: "demo", include_audit: true },
+        {},
+      );
+      expect(missingOv.ok).toBe(true);
+      if (missingOv.ok) {
+        expect(missingOv.data.audit_errors).toBe(1);
+        expect(missingOv.report).toContain(projectDirNameError("demo"));
+        expect(missingOv.report).not.toContain("OS 家族");
+      }
+
+      for (const badName of ["demo-ios-simulator", "demo-ios-device"] as const) {
+        const variantOv = handleMapOverview(
+          cache,
+          { workspace_root: tmp, project: badName, include_audit: true },
+          {},
+        );
+        expect(variantOv.ok).toBe(true);
+        if (variantOv.ok) {
+          expect(variantOv.data.audit_errors).toBe(1);
+          expect(variantOv.report).toContain(projectDirNameError(badName));
+          expect(variantOv.report).toContain("OS 家族");
+          expect(variantOv.report).toContain("projects/<项目名>-ios");
+        }
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("ignores stray platform: keys in index.md and infers platform strictly from directory suffix", () => {
+    const parsed = parseFrontmatter(
+      ["---", "name: Shop", "app_id: com.example.shop", "platform: ios", "---", "# Shop"],
+      "index.md",
+    );
+    expect(parsed.frontmatter.errors).toEqual([]);
+    expect("platform" in parsed.frontmatter).toBe(false);
+
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-map-stray-platform-"));
+    try {
+      // 1. Contradicting stray platform: in index.md must NOT override -android / -ios directory suffixes
+      const androidDir = path.join(tmp, "projects/shop-android");
+      const iosDir = path.join(tmp, "projects/shop-ios");
+      fs.mkdirSync(path.join(androidDir, "pages"), { recursive: true });
+      fs.mkdirSync(path.join(iosDir, "pages"), { recursive: true });
+
+      fs.writeFileSync(
+        path.join(androidDir, "index.md"),
+        "---\nname: Shop Android\napp_id: com.example.shop\nplatform: ios\n---\n# Shop Android\n- [[pages/home]]\n",
+      );
+      fs.writeFileSync(
+        path.join(androidDir, "pages/home.md"),
+        `---\n${PROV}\n---\n# Android Home\n## UI 示意\n<div>a</div>\n## 页面功能\n- a\n## 页面跳转\n- 无\n`,
+      );
+      fs.writeFileSync(
+        path.join(iosDir, "index.md"),
+        "---\nname: Shop iOS\napp_id: com.example.shop\nplatform: android\n---\n# Shop iOS\n- [[pages/home]]\n",
+      );
+      fs.writeFileSync(
+        path.join(iosDir, "pages/home.md"),
+        `---\n${PROV}\n---\n# iOS Home\n## UI 示意\n<div>i</div>\n## 页面功能\n- i\n## 页面跳转\n- 无\n`,
+      );
+
+      const cache = new MapCache();
+
+      const androidOv = handleMapOverview(
+        cache,
+        { workspace_root: tmp },
+        { activePlatform: "android", currentPage: "com.example.shop/.MainActivity" },
+      );
+      expect(androidOv.ok).toBe(true);
+      if (androidOv.ok) {
+        expect(androidOv.data.multiple).toBeUndefined();
+        expect(androidOv.data.project).toBe("Shop Android");
+        expect(androidOv.data.project_dir).toBe("projects/shop-android");
+      }
+
+      for (const iosVariant of ["ios-simulator", "ios-device"] as const) {
+        const iosOv = handleMapOverview(
+          cache,
+          { workspace_root: tmp },
+          { activePlatform: iosVariant, currentApp: "com.example.shop" },
+        );
+        expect(iosOv.ok).toBe(true);
+        if (iosOv.ok) {
+          expect(iosOv.data.multiple).toBeUndefined();
+          expect(iosOv.data.project).toBe("Shop iOS");
+          expect(iosOv.data.project_dir).toBe("projects/shop-ios");
+        }
+      }
+
+      // 2. Stray platform: in suffixless directories must NOT synthesize a platform for disambiguation
+      const wsNoSuffix = path.join(tmp, "no-suffix");
+      const dirA = path.join(wsNoSuffix, "projects/shop-a");
+      const dirB = path.join(wsNoSuffix, "projects/shop-b");
+      fs.mkdirSync(path.join(dirA, "pages"), { recursive: true });
+      fs.mkdirSync(path.join(dirB, "pages"), { recursive: true });
+      fs.writeFileSync(
+        path.join(dirA, "index.md"),
+        "---\nname: Shop A\napp_id: com.example.shop\nplatform: android\n---\n# Shop A\n- [[pages/home]]\n",
+      );
+      fs.writeFileSync(
+        path.join(dirB, "index.md"),
+        "---\nname: Shop B\napp_id: com.example.shop\nplatform: ios\n---\n# Shop B\n- [[pages/home]]\n",
+      );
+
+      const ambOv = handleMapOverview(
+        cache,
+        { workspace_root: wsNoSuffix },
+        { activePlatform: "ios-simulator", currentApp: "com.example.shop" },
+      );
+      expect(ambOv.ok).toBe(true);
+      if (ambOv.ok) {
+        expect(ambOv.data.multiple).toBe(true);
+        expect(ambOv.data.project).toBeUndefined();
       }
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });

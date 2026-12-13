@@ -5,6 +5,7 @@ import {
 } from "../../abort.js";
 import type { Frame } from "../../observation.js";
 import { type PressKey, validateOpenUrl } from "../../params.js";
+import { parseCompactTreeDimensions } from "../../text.js";
 import type { TimelineEvent } from "../../timeline.js";
 import {
   computePerformBudgetMs,
@@ -18,6 +19,8 @@ import {
   Connection,
   DeviceError,
   DeviceOp,
+  DisplayMetrics,
+  FindElementsCaptureResult,
   PlatformCapabilities,
   TransientWaitResult,
   TreeCaptureResult,
@@ -31,9 +34,11 @@ const PING_POLL_ATTEMPTS = 120;
 const PING_POLL_INTERVAL_MS = 500;
 const STATE_REQUEST_TIMEOUT_MS = 8_000;
 const READINESS_REQUEST_TIMEOUT_MS = 3_000;
+const ACTION_BOUNDARY_REQUEST_TIMEOUT_MS = 2_000;
 const IOS_SELECTOR_MIN_BUDGET_MS = 10_000;
 const IOS_SELECTOR_OR_GESTURE_OPS = new Set<DeviceOp>([
   "find_elements",
+  "resolve_ref",
   "click_element",
   "long_press",
   "swipe",
@@ -86,6 +91,7 @@ export function iosCapabilities(platform: IosTargetPlatform): PlatformCapabiliti
     supportedKeys: ["home", "enter", "backspace"],
     supportsAppEntry: false,
     supportsInputAppend: false,
+    supportsElementRef: true,
   };
 }
 
@@ -93,6 +99,8 @@ function opPath(op: DeviceOp): string {
   switch (op) {
     case "find_elements":
       return "/find_elements";
+    case "resolve_ref":
+      return "/resolve_ref";
     case "click_element":
       return "/click_element";
     case "click_screen":
@@ -257,6 +265,24 @@ export function parseIosUiSignals(raw: string): UiSignals {
 
 function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
   return abortableSleep(ms, signal, () => DeviceError.timeout("Device operation cancelled."));
+}
+
+function parsePositiveIntHeader(response: Response, name: string): number | null {
+  const raw = response.headers.get(name);
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const n = Number.parseInt(trimmed, 10);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+function parseDisplayMetricsHeaders(response: Response): DisplayMetrics | null {
+  const width = parsePositiveIntHeader(response, "X-Tea-Width");
+  const height = parsePositiveIntHeader(response, "X-Tea-Height");
+  if (width === null || height === null) {
+    return null;
+  }
+  return { width, height };
 }
 
 export class IosHelperClient {
@@ -490,17 +516,42 @@ export class IosHelperClient {
     };
   }
 
-  async tree(
-    c: Connection,
-    system = false,
-    targetAppId?: string | null,
-  ): Promise<TreeCaptureResult> {
-    const params = new URLSearchParams();
-    if (system) params.set("system", "1");
-    const trimmedTarget = targetAppId?.trim();
-    if (trimmedTarget) params.set("target_app", trimmedTarget);
-    const query = params.toString();
-    const endpoint = query ? `/tree?${query}` : "/tree";
+  async displayMetrics(c: Connection): Promise<DisplayMetrics | null> {
+    const raw = await this.requestText(c, "/ping", null, READINESS_REQUEST_TIMEOUT_MS);
+    const ping = parsePingPayload(raw);
+    if (!ping || ping.widthPx <= 0 || ping.heightPx <= 0) {
+      return null;
+    }
+    const conn = this.requireConnection(c);
+    conn.widthPx = ping.widthPx;
+    conn.heightPx = ping.heightPx;
+    conn.scale = ping.scale;
+    return { width: ping.widthPx, height: ping.heightPx };
+  }
+
+  async markActionBoundary(c: Connection): Promise<void> {
+    const extSignal = currentAbortSignal();
+    if (extSignal?.aborted) {
+      throw DeviceError.timeout(
+        "Request /action_boundary cancelled; the device session is retained.",
+      );
+    }
+    try {
+      await this.requestText(c, "/action_boundary", {}, ACTION_BOUNDARY_REQUEST_TIMEOUT_MS);
+    } catch (err) {
+      if (extSignal?.aborted) {
+        throw err instanceof DeviceError
+          ? err
+          : DeviceError.timeout(
+              "Request /action_boundary cancelled; the device session is retained.",
+            );
+      }
+      // Best-effort: swallow non-abort errors (e.g., HTTP 404 on older helpers)
+    }
+  }
+
+  async tree(c: Connection, system = false): Promise<TreeCaptureResult> {
+    const endpoint = system ? "/tree?system=1" : "/tree";
     const { text, response } = await this.requestTextWithResponse(
       c,
       endpoint,
@@ -513,6 +564,32 @@ export class IosHelperClient {
       return { tree: text, page: trimmed.length > 0 ? trimmed : null };
     }
     return { tree: text };
+  }
+
+  async findElements(
+    c: Connection,
+    body: Record<string, unknown>,
+  ): Promise<FindElementsCaptureResult> {
+    const budgetMs = computePerformBudgetMs(body, IOS_SELECTOR_MIN_BUDGET_MS);
+    const { text, response } = await this.requestTextWithResponse(
+      c,
+      opPath("find_elements"),
+      body,
+      budgetMs,
+    );
+    const rawActiveApp = response.headers.get("X-Tea-Active-App");
+    let geometry = parseDisplayMetricsHeaders(response);
+    if (!geometry) {
+      const fallback = parseCompactTreeDimensions(text);
+      if (fallback) {
+        geometry = { width: fallback.width, height: fallback.height };
+      }
+    }
+    return {
+      matches: text,
+      ...(rawActiveApp !== null ? { page: rawActiveApp.trim() || null } : {}),
+      geometry,
+    };
   }
 
   async shot(c: Connection, opts?: { quality?: number }): Promise<Frame> {

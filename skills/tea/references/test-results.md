@@ -34,7 +34,7 @@
 
 ## YAML Frontmatter 契约（必填，由 `check_notes.py` 强校验）
 
-每份 `runs/<run_id>/result.md` **必须以 YAML 头部开头**，直接承接 `preflight` 与 `landing` 返回的精确元信息（`run_id`、`started_at`、`ended_at`、`device`、`goal` 及归档系统家族 `platform`——运行期为 `ios-simulator` 或 `ios-device` 时 `result.md` 均统一写 `platform: ios`），字段约定如下：
+每份 `runs/<run_id>/result.md` **必须以 YAML 头部开头**，直接承接 `preflight` 与 `landing` 返回的精确元信息（`run_id`、`started_at`、`ended_at`、`device`、`goal` 及归档系统家族 `platform`——运行期为 `ios-simulator` 时 `result.md` 写 `platform: ios`），字段约定如下：
 
 | 字段 | 是否必填 | 格式 / 合法值 | 说明 |
 |---|---|---|---|
@@ -42,11 +42,11 @@
 | `created_at` | **必填** | 电脑本地时间戳（如 `2026-12-03T12:10:00` 或 `2026-12-03 12:10:00`，不带 `Z` 或 `+08:00` 后缀） | 报告定稿/完成时间（精确到秒，便于同日多轮排序） |
 | `status` | **必填** | `passed` \| `failed` \| `partial` \| `blocked` \| `inconclusive` | 整轮测试总体定性（`passed` 全部通过、`failed` 存在失败、`partial` 部分完成或含未执行、`blocked` 阻塞、`inconclusive` 无法判定） |
 | `project` | **必填** | 非空单行字符串 | 所属项目名（对应 `projects/<项目名>-<platform>`，如 `示例应用-android`、`示例应用-ios`；尚无项目目录时填应用名） |
-| `platform` | **必填** | `android` \| `ios` | 被测系统家族（归档层统一枚举：运行期 `ios-simulator` 与 `ios-device` 会话均写 `ios`） |
+| `platform` | **必填** | `android` \| `ios` | 被测系统家族（归档层统一枚举：运行期 `ios-simulator` 会话写 `ios`） |
 | `goal` | **必填** | 非空单行字符串 | 本轮测试目标（对应 `preflight.goal`） |
 | `app_id` | 选填 | 非空单行字符串（如 `com.example.app`） | 实测已知应用标识；未知时省略，禁空字符串 |
 | `app_version` | 选填 | 非空单行字符串（如 `1.2.3`） | 实测已知应用版本；未知时省略 |
-| `device` | 选填 | 非空单行字符串 | 执行设备标识（来自 `preflight` 返回的 `device`）；未知时省略 |
+| `device` | 选填 | 非空单行字符串 | 执行设备标识（来自 `preflight` / `landing` 返回的 `device`）；未知时省略 |
 | `started_at` | 选填 | 电脑本地时间戳（如 `2026-12-03T12:05:00`） | 本轮会话开始时间（直接引用 `preflight` 返回的 `started_at`） |
 | `ended_at` | 选填 | 电脑本地时间戳（如 `2026-12-03T12:09:45`） | 本轮会话结束时间（直接引用 `landing` 返回的 `ended_at`） |
 
@@ -67,7 +67,7 @@
 
 用例只验证了一部分时，结果覆盖范围也只写这一部分。比如只确认了入口可以打开，就写入口的实际表现，不能据此宣布整个功能通过。
 
-角色足以说明条件时，写“普通成员”即可。复现需要指定账号时，写该项目的字段引用，如 `credentials.yaml#/example_qa/accounts/member/username`。用户用例、工具反馈和复现步骤中的敏感值同样处理，附件先遮盖敏感内容再归档。应用版本、特定数据和其他条件只在实际已知且影响理解或复现时补充。
+角色足以说明条件时，写“普通成员”即可。复现需要指定账号时，写该项目的字段引用，如 `credentials.yaml#/example_qa/accounts/member/username`。用户用例、工具反馈和复现步骤中的密码、密钥、Token 等凭据值同样处理；常规截图直接原图引用，仅当画面暴露明文密码、密钥或 Token 时才遮盖对应区域。应用版本、特定数据和其他条件只在实际已知且影响理解或复现时补充。
 
 ## 用例结果怎样表达
 
@@ -189,7 +189,7 @@ ended_at: 2026-11-19T16:11:58
 保存后个人页仍显示旧昵称：[保存后的个人页](shots/0001-screenshot.jpg)。
 ```
 
-报告中的 Markdown 链接从报告所在目录计算。需要直接展示图片时用 `![保存后的个人页](shots/0001-screenshot.jpg)`，其他位置保留普通链接即可。只引用实际存在的文件；截图若含账号/密钥等敏感区域须先遮盖处理再归档。
+报告中的 Markdown 链接从报告所在目录计算。需要直接展示图片时用 `![保存后的个人页](shots/0001-screenshot.jpg)`，其他位置保留普通链接即可。只引用实际存在的文件；常规截图直接原图引用不做打码，仅当画面暴露明文密码、密钥或 Token 时才遮盖对应区域。
 
 过程较长、多次尝试或需要中途交接时，增加 `journal.md`，按发生顺序保留重要操作和结果。最终报告提炼结论与复现步骤，必要时引用过程记录。
 

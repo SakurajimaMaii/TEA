@@ -8,6 +8,12 @@ import {
   ExecFileResult,
   asTextOutput,
 } from "./process.js";
+import {
+  getTeaPackageVersion,
+  resolvePrebuiltSimulatorReleaseDir,
+} from "./release-assets.js";
+
+export { resolvePrebuiltSimulatorReleaseDir };
 
 export const SIMULATOR_HOST_BUNDLE_ID = "dev.tea.helper.host";
 export const SIMULATOR_RUNNER_BUNDLE_ID = "dev.tea.helper.uitests.xctrunner";
@@ -177,14 +183,15 @@ export async function resolveSimulatorCacheDir(
   const explicit = env.TEA_IOS_HELPER_CACHE_DIR?.trim();
   if (explicit) return explicit;
 
-  let version = "0.1.0";
+  const defaultVersion = getTeaPackageVersion();
+  let version = defaultVersion;
   try {
     const plistRaw = asTextOutput(
       await deps.readFile(path.join(helperRoot, "Host", "Info.plist"), "utf8"),
     );
-    version = parsePlistShortVersion(plistRaw) ?? "0.1.0";
+    version = parsePlistShortVersion(plistRaw) ?? defaultVersion;
   } catch {
-    // Fall back to default version 0.1.0
+    // Fall back to package version
   }
 
   let xcodeTag = "unknown";
@@ -230,9 +237,18 @@ export interface ReadySimulatorBuild {
   productsDir: string;
 }
 
+async function findReadyInDir(
+  deps: SimulatorBuildDeps,
+  cacheDir: string,
+): Promise<ReadySimulatorBuild | null> {
+  const productsDir = path.join(cacheDir, "Build", "Products");
+  const cached = await findCachedXctestrun(deps, productsDir);
+  return cached ? { xctestrunPath: cached, cacheDir, productsDir } : null;
+}
+
 /**
- * Pure read-only lookup for an already-built iOS Simulator helper `.xctestrun`.
- * Never invokes `xcodebuild` or `build-simulator.sh`.
+ * Pure read-only lookup for an already-ready iOS Simulator helper `.xctestrun`.
+ * Never invokes `xcodebuild` or `build-simulator.sh` and never downloads over the network.
  */
 export async function findReadySimulatorXctestrun(
   deps: SimulatorBuildDeps,
@@ -241,23 +257,34 @@ export async function findReadySimulatorXctestrun(
   const env = deps.env?.() ?? process.env;
   const explicitCacheDir = env.TEA_IOS_HELPER_CACHE_DIR?.trim();
   if (explicitCacheDir) {
-    const productsDir = path.join(explicitCacheDir, "Build", "Products");
-    const explicitCached = await findCachedXctestrun(deps, productsDir);
-    if (explicitCached) {
-      return { xctestrunPath: explicitCached, cacheDir: explicitCacheDir, productsDir };
-    }
-    return null;
+    return findReadyInDir(deps, explicitCacheDir);
   }
 
-  let helperRoot: string;
+  const homeDir = deps.homeDir?.() ?? os.homedir();
+  const releaseDir = resolvePrebuiltSimulatorReleaseDir(homeDir);
+  let checkedReleaseDir = false;
+
+  if (env.TEA_RELEASE_BASE_URL?.trim()) {
+    checkedReleaseDir = true;
+    const releaseHit = await findReadyInDir(deps, releaseDir);
+    if (releaseHit) return releaseHit;
+  }
+
+  let helperRoot: string | null = null;
   try {
     helperRoot = await resolveHelperRootDir(deps);
   } catch {
-    return null;
+    helperRoot = null;
   }
-  const cacheDir = await resolveSimulatorCacheDir(deps, helperRoot, signal);
-  const productsDir = path.join(cacheDir, "Build", "Products");
-  const cached = await findCachedXctestrun(deps, productsDir);
-  if (!cached) return null;
-  return { xctestrunPath: cached, cacheDir, productsDir };
+
+  if (helperRoot) {
+    const cacheDir = await resolveSimulatorCacheDir(deps, helperRoot, signal);
+    const localHit = await findReadyInDir(deps, cacheDir);
+    if (localHit) return localHit;
+  }
+
+  if (!checkedReleaseDir) {
+    return findReadyInDir(deps, releaseDir);
+  }
+  return null;
 }

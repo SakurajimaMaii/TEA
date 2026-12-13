@@ -14,7 +14,8 @@ internal data class BoundsBox(val left: Int, val top: Int, val right: Int, val b
 /**
  * Identity key for identical-bounds ghost nodes within a single window.
  * Two nodes collapse ONLY when they are in the same window, have the same widget class,
- * same semantic text/label/resourceId, and exact same non-empty pixel bounds.
+ * carry at least one non-empty semantic attribute (`text`, `label`, or `resourceId`),
+ * match on all semantic attributes, and share the exact same non-empty pixel bounds.
  */
 internal data class GhostNodeKey(
     val windowId: Int?,
@@ -40,12 +41,16 @@ internal data class GhostNodeKey(
             bottom: Int,
         ): GhostNodeKey? {
             if (left >= right || top >= bottom) return null
+            val normText = text?.toString()?.trim().orEmpty()
+            val normLabel = label?.toString()?.trim().orEmpty()
+            val normId = resourceId?.toString()?.trim().orEmpty()
+            if (normText.isEmpty() && normLabel.isEmpty() && normId.isEmpty()) return null
             return GhostNodeKey(
                 windowId = windowId,
                 className = className?.toString()?.trim().orEmpty().ifEmpty { "android.view.View" },
-                text = text?.toString()?.trim().orEmpty(),
-                label = label?.toString()?.trim().orEmpty(),
-                resourceId = resourceId?.toString()?.trim().orEmpty(),
+                text = normText,
+                label = normLabel,
+                resourceId = normId,
                 left = left,
                 top = top,
                 right = right,
@@ -102,7 +107,20 @@ internal class NodeViewport(node: AccessibilityNodeInfo, clip: Rect) {
     }
 
     val childClip = if (node.isScrollable && !bounds.isEmpty) bounds else clip
+
+    fun hasMatchableGeometry(visibleOnly: Boolean): Boolean =
+        hasMatchableGeometry(
+            bounds = BoundsBox(bounds.left, bounds.top, bounds.right, bounds.bottom),
+            rawBounds = BoundsBox(rawBounds.left, rawBounds.top, rawBounds.right, rawBounds.bottom),
+            visibleOnly = visibleOnly,
+        )
 }
+
+internal fun hasMatchableGeometry(
+    bounds: BoundsBox,
+    rawBounds: BoundsBox,
+    visibleOnly: Boolean,
+): Boolean = if (visibleOnly) !bounds.isEmpty else !rawBounds.isEmpty
 
 internal fun computeClippedEdges(raw: NodeBounds, clip: NodeBounds): Pair<List<String>, String?> {
     if (raw.isEmpty || clip.isEmpty) return emptyList<String>() to null

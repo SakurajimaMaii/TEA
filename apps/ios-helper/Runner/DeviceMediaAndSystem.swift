@@ -32,13 +32,8 @@ internal final class DeviceMediaAndSystem {
                     timeout: Self.screenshotTimeoutSec
                 )
             } catch {
-                let nsErr = error as NSError
                 let descriptions = SnapshotPolicy.errorDescriptions(from: error)
-                let kind = SnapshotPolicy.classifySnapshotError(
-                    descriptions: descriptions,
-                    domain: nsErr.domain,
-                    code: nsErr.code
-                )
+                let kind = SnapshotPolicy.classifySnapshotError(from: error)
                 let shortName = SnapshotPolicy.extractShortErrorName(from: error)
                 let isTimeout = (kind == .timeout) || descriptions.contains {
                     $0.range(of: "timeout", options: .caseInsensitive) != nil
@@ -74,17 +69,23 @@ internal final class DeviceMediaAndSystem {
         }
     }
 
-    /// Pure DSH clipboard dispatch via WDA's `FBPasteboard` (`UIPasteboard.generalPasteboard`),
-    /// with zero foreground app switching and zero read-back verification.
-    func setClipboard(text: String) throws -> SimpleResponse {
+    /// Validates non-empty clipboard text.
+    static func validateClipboardText(_ text: String) throws -> String {
         guard !text.isEmpty else {
             throw HelperCommandError(
                 code: .badRequest,
                 message: "text must be a non-empty string."
             )
         }
+        return text
+    }
+
+    /// Pure DSH clipboard dispatch via WDA's `FBPasteboard` (`UIPasteboard.generalPasteboard`),
+    /// with zero foreground app switching and zero read-back verification.
+    func setClipboard(text: String) throws -> SimpleResponse {
+        let validatedText = try Self.validateClipboardText(text)
         do {
-            try TEAWDABridge.setClipboardText(text)
+            try TEAWDABridge.setClipboardText(validatedText)
         } catch {
             let shortName = SnapshotPolicy.extractShortErrorName(from: error)
             throw HelperCommandError(
@@ -92,11 +93,11 @@ internal final class DeviceMediaAndSystem {
                 message: "Failed to set clipboard (\(shortName))."
             )
         }
-        return SimpleResponse(ok: true, detail: "clipboard dispatched (\(text.count) chars)")
+        return SimpleResponse(ok: true, detail: "clipboard dispatched (\(validatedText.count) chars)")
     }
 
-    /// Validates and opens a URL via WDA's `XCUIDevice.fb_openUrl:error:`.
-    func openUrl(_ rawUrl: String) throws -> SimpleResponse {
+    /// Validates and trims a URL string for `POST /open_url`.
+    static func validateOpenUrl(_ rawUrl: String) throws -> String {
         let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             throw HelperCommandError(code: .badRequest, message: "url must be a non-empty string.")
@@ -115,7 +116,12 @@ internal final class DeviceMediaAndSystem {
                 message: "url must be a valid URL with an explicit scheme and no whitespace or control characters."
             )
         }
+        return trimmed
+    }
 
+    /// Validates and opens a URL via WDA's `XCUIDevice.fb_openUrl:error:`.
+    func openUrl(_ rawUrl: String) throws -> SimpleResponse {
+        let trimmed = try Self.validateOpenUrl(rawUrl)
         do {
             try TEAWDABridge.openUrl(trimmed)
         } catch {
@@ -128,8 +134,8 @@ internal final class DeviceMediaAndSystem {
         return SimpleResponse(ok: true, detail: "opened \(trimmed)")
     }
 
-    /// Terminates the application identified by `bundleId` inside a bounded timeout.
-    func terminateApp(bundleId: String) throws -> SimpleResponse {
+    /// Validates and trims an application bundle ID for `POST /terminate_app`.
+    static func validateBundleId(_ bundleId: String) throws -> String {
         let trimmed = bundleId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             throw HelperCommandError(
@@ -137,16 +143,16 @@ internal final class DeviceMediaAndSystem {
                 message: "app_id must be a non-empty bundle identifier."
             )
         }
+        return trimmed
+    }
+
+    /// Terminates the application identified by `bundleId` inside a bounded timeout.
+    func terminateApp(bundleId: String) throws -> SimpleResponse {
+        let trimmed = try Self.validateBundleId(bundleId)
         do {
             try TEAWDABridge.terminateApplication(withBundleId: trimmed, timeout: Self.terminateTimeoutSec)
         } catch {
-            let nsErr = error as NSError
-            let descriptions = SnapshotPolicy.errorDescriptions(from: error)
-            let kind = SnapshotPolicy.classifySnapshotError(
-                descriptions: descriptions,
-                domain: nsErr.domain,
-                code: nsErr.code
-            )
+            let kind = SnapshotPolicy.classifySnapshotError(from: error)
             let shortName = SnapshotPolicy.extractShortErrorName(from: error)
             if kind == .timeout {
                 throw HelperCommandError(

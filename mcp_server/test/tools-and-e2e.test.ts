@@ -231,6 +231,9 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
           "wda",
           "isaccessibilityready",
           "app_not_ready",
+          "stale_element",
+          "@en",
+          "auto-waiting",
         ]) {
           expect(serialized.toLowerCase(), `${tool.name} leaked ${engineTerm}`).not.toContain(engineTerm);
         }
@@ -247,6 +250,8 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       }
 
       const byName = new Map(tools.map((t) => [t.name, t]));
+      expect(byName.get("landing")?.description).toContain("`device`");
+      expect(byName.get("tea_get_api_reference")?.description).not.toContain("auto-waiting");
       expect(byName.get("preflight")?.annotations?.idempotentHint).toBe(false);
       expect(byName.get("landing")?.annotations?.idempotentHint).toBe(false);
       expect(byName.get("tea_get_api_reference")?.annotations?.idempotentHint).toBe(true);
@@ -260,12 +265,12 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
         Record<string, unknown>
       >;
       expect(byName.get("preflight")?.inputSchema).not.toHaveProperty("$schema");
-      expect(preProps.platform?.enum).toEqual(["android", "ios-simulator", "ios-device"]);
+      expect(preProps.platform?.enum).toEqual(["android", "ios-simulator"]);
       const refProps = byName.get("tea_get_api_reference")?.inputSchema.properties as Record<
         string,
         Record<string, unknown>
       >;
-      expect(refProps.platform?.enum).toEqual(["android", "ios-simulator", "ios-device"]);
+      expect(refProps.platform?.enum).toEqual(["android", "ios-simulator"]);
       expect(preProps.goal).toMatchObject({ type: "string" });
       expect(preProps.goal).not.toHaveProperty("minLength");
       expect(String(preProps.goal?.description ?? "")).toMatch(/non-empty/i);
@@ -306,7 +311,19 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
         properties: {},
       });
 
-      // Runtime validation must still enforce Zod min(1) / int / 100..600000 constraints via tools/call
+      // Runtime validation must still enforce Zod min(1) / int / 100..600000 and EXPOSED_PLATFORMS constraints via tools/call
+      const rejectedPreflightIosDevice = await conn.client.callTool({
+        name: "preflight",
+        arguments: { platform: "ios-device", goal: "test", workspace_root: "/tmp" },
+      });
+      expect(rejectedPreflightIosDevice.isError).toBe(true);
+
+      const rejectedRefIosDevice = await conn.client.callTool({
+        name: "tea_get_api_reference",
+        arguments: { platform: "ios-device" },
+      });
+      expect(rejectedRefIosDevice.isError).toBe(true);
+
       const emptyGoal = await conn.client.callTool({
         name: "preflight",
         arguments: { platform: "android", goal: "", workspace_root: "/tmp" },
@@ -397,8 +414,12 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       expect(ref).toContain("unfocused system bars");
       expect(ref).toContain("status bar");
       expect(ref).toContain("500ms apart");
-      expect(ref).toContain("actions do not reset this timer");
-      expect(ref).toContain("if (i > 0) await settle(600);");
+      expect(ref).not.toContain("actions do not reset");
+      expect(ref).toContain("every action except `setClipboard`");
+      expect(ref).toContain("const deadline = Date.now() + 10_000;");
+      expect(ref).toContain("await settle(200);");
+      expect(ref).toContain("roots, find(pred), filter(pred)");
+      expect(ref).toContain("node `.window`");
       expect(ref).not.toContain("relying on the 500ms");
       expect(ref).not.toContain("relies on 500ms");
       expect(ref).toContain("wait >= 200ms before uiTree()");
@@ -453,10 +474,15 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
         "setup_notes",
         "1500ms",
         "2500ms",
+        "built-in waiting",
+        "auto-waiting",
       ]) {
         expect(ref, `API reference leaked legacy term ${legacy}`).not.toContain(legacy);
       }
       expect(ref).toContain("defaults to `0ms` with no retry, extendable up to `500ms` via `timeoutMs`");
+      expect(ref).toContain("pre-order DFS");
+      expect(ref).toContain("micro-settle");
+      expect(ref).toContain("supportsElementRef: boolean");
       expect(ref).toContain("| `timeout` |");
     }
 
@@ -466,6 +492,14 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       expect(ref).toContain("ACTION_SET_TEXT");
       expect(ref).toContain("textOrOpts: string | { text: string; append?: boolean }");
       expect(ref).toContain("no_focus");
+      expect(ref).toContain("| `no_focus` |");
+      expect(ref).toContain("| `not_editable` |");
+      expect(ref).toContain("| `set_text_rejected` |");
+      expect(ref).toContain("| `element_index_out_of_range` |");
+      expect(ref).not.toContain("| `device_locked` |");
+      expect(ref).not.toContain("| `set_text_failed` |");
+      expect(ref).not.toContain("hardwareKeyboardConnected");
+      expect(ref).not.toContain("hardware-keyboard connection");
       expect(ref).toContain("tea.setClipboard(");
       expect(ref).toContain('tea.pressKey("paste")');
       expect(ref).toContain('"paste"');
@@ -478,11 +512,18 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       expect(ref).toContain("page_changed");
       expect(ref).toContain("currentPage");
       expect(ref).toContain("snap.page");
+      expect(ref).toContain("[window type=<app|ime|system|...>");
+      expect(ref).not.toContain("UIWindow");
       expect(ref).not.toContain("hittable");
       expect(ref).not.toContain("SpringBoard");
       expect(ref).not.toContain(".ips");
       expect(ref).not.toContain("isAccessibilityReady");
       expect(ref).not.toContain("app_not_ready");
+      expect(ref).not.toContain("stale_element");
+      expect(ref).not.toContain("@eN");
+      expect(ref).not.toContain("@e9");
+      expect(ref).not.toContain("node.ref");
+      expect(ref).not.toContain("{ ref:");
       expect(ref).not.toContain("device_not_paired");
       expect(ref).not.toContain("developer_mode_disabled");
       expect(ref).not.toContain("signing_identity_missing");
@@ -510,10 +551,30 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       expect(ref).toContain("snap.app");
       expect(ref).toContain("SpringBoard");
       expect(ref).toContain("ContactsUI.LimitedAccessPromptView");
+      expect(ref).toContain("UIWindow");
+      expect(ref).toContain("[window type=<app|system|...>");
+      expect(ref).not.toContain("type=<app|ime|system");
+      expect(ref).not.toContain("type=ime");
+      expect(ref).toContain("single-point OS hit-test");
       expect(ref).toContain("target_occluded");
       expect(ref).toContain("device_locked");
+      expect(ref).toContain("| `device_locked` |");
+      expect(ref).toContain("| `set_text_failed` |");
+      expect(ref).toContain("| `element_index_out_of_range` |");
       expect(ref).toContain("app_not_ready");
-      expect(ref).toContain("tea.isAccessibilityReady()");
+      expect(ref).toContain("stale_element");
+      expect(ref).toContain("no longer present, visible, or of the same type");
+      expect(ref).not.toContain("unchanged");
+      expect(ref).toContain("@eN");
+      expect(ref).toContain("@e9");
+      expect(ref).toContain("node.ref");
+      expect(ref).toContain("{ ref: string");
+      expect(ref).toContain("tea.isAccessibilityReady(appIdOrOpts?: string | { appId?: string })");
+      expect(ref).toContain("tea.isAccessibilityReady(bundleId)");
+      expect(ref).toContain("contentDeadline");
+      expect(ref).not.toContain("| `no_focus` |");
+      expect(ref).not.toContain("| `set_text_rejected` |");
+      expect(ref).not.toContain("fb_uid");
       expect(ref).not.toContain("FBTypeText");
       expect(ref).not.toContain("GET /screenshot");
       expect(ref).not.toContain("and `uiTree()` throttling");
@@ -572,6 +633,11 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       expect(simRef).toContain("iOS Simulator");
       expect(simRef).toContain("Captured directly on the simulator as orientation-normalized JPEG");
       expect(simRef).toContain("simulator pasteboard");
+      expect(simRef).toContain("within?: Selector | { ref: string } |");
+      expect(simRef).toContain("within: { ref: \"@e31\" }");
+      expect(simRef).toContain("hardwareKeyboardConnected: boolean | null");
+      expect(simRef).toContain("hardware-keyboard connection");
+      expect(simRef).not.toContain("Shift+Cmd+K");
       expect(simRef).not.toContain("simctl");
       expect(simRef).not.toContain("UIPasteboard");
       expect(simRef).not.toContain("Developer Mode");
@@ -589,6 +655,8 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       expect(devRef).toContain("| `device_not_paired` |");
       expect(devRef).toContain("| `developer_mode_disabled` |");
       expect(devRef).toContain("| `signing_identity_missing` |");
+      expect(devRef).not.toContain("hardwareKeyboardConnected");
+      expect(devRef).not.toContain("hardware-keyboard connection");
       expect(devRef).not.toContain("simctl");
     }
   });
@@ -606,12 +674,14 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
                   supportedKeys: ["home", "enter", "backspace", "back", "recents", "notifications"],
                   supportsAppEntry: true,
                   supportsInputAppend: true,
+                  supportsElementRef: false,
                 }
               : {
                   platform,
                   supportedKeys: ["home", "enter", "backspace"],
                   supportsAppEntry: false,
                   supportsInputAppend: false,
+                  supportsElementRef: true,
                 },
           prepare: async () => ({
             connection:
@@ -642,7 +712,11 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
 
       const offlineMissing = await offlineTools.get("tea_get_api_reference")!({});
       expect(offlineMissing.isError).toBe(true);
-      expect((offlineMissing.content[0] as { text: string }).text).toContain("[invalid_argument]");
+      const offlineMissingText = (offlineMissing.content[0] as { text: string }).text;
+      expect(offlineMissingText).toContain("[invalid_argument]");
+      expect(offlineMissingText).toContain(
+        "offline `tea.map.*` queries do not require `tea_get_api_reference`",
+      );
 
       const offlineAndroid = await offlineTools.get("tea_get_api_reference")!({
         platform: "android",
@@ -657,7 +731,7 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       expect(offlineAndroidText).toContain("inputType");
       expect(offlineAndroidText).toContain('"toast" | "notification"');
 
-      // Offline ios-simulator & ios-device requests through real PlatformSchema
+      // Offline ios-simulator request and internal ios-device reference handling
       const offlineIosSim = await offlineTools.get("tea_get_api_reference")!({
         platform: "ios-simulator",
       });
@@ -670,11 +744,8 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       expect(offlineIosSimText).not.toContain("tea.paste(");
       expect(offlineIosSimText).not.toContain("Android");
 
-      const offlineIosDev = await offlineTools.get("tea_get_api_reference")!({
-        platform: "ios-device",
-      });
-      expect(offlineIosDev.isError).not.toBe(true);
-      const offlineIosDevText = (offlineIosDev.content[0] as { text: string }).text;
+      // Internal WIP buildApiReference still supports ios-device, while MCP PlatformSchema rejects it
+      const offlineIosDevText = buildApiReference(offlineServer, "ios-device");
       expect(offlineIosDevText).toContain('platform: "ios-device"');
       expect(offlineIosDevText).toContain("UIPasteboard");
       expect(offlineIosDevText).toContain("Developer Mode");
@@ -734,41 +805,41 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       await iosSimServer.dispose();
 
       // State 5: preflight omits setup_notes in reply/trace and deduplicates replaced-session notice to <system-reminder> only
-      const deviceServer = new TeaServer({
+      const simServer = new TeaServer({
         sessions: new SessionManager((p) => makeProviderFor(p)),
       });
-      const deviceTools = createDirectToolHandlers(deviceServer);
-      const devPre1 = await deviceTools.get("preflight")!({
-        platform: "ios-device",
+      const simTools = createDirectToolHandlers(simServer);
+      const simPre1 = await simTools.get("preflight")!({
+        platform: "ios-simulator",
         goal: "Verify clean preflight without setup_notes",
         workspace_root: tmp,
       });
-      expect(devPre1.isError).not.toBe(true);
-      const devPre1Text = (devPre1.content[0] as { text: string }).text;
-      expect(devPre1Text).not.toContain("setup_notes");
-      const traceRel1 = devPre1Text.match(/^Trace log: (.+)$/m)?.[1];
+      expect(simPre1.isError).not.toBe(true);
+      const simPre1Text = (simPre1.content[0] as { text: string }).text;
+      expect(simPre1Text).not.toContain("setup_notes");
+      const traceRel1 = simPre1Text.match(/^Trace log: (.+)$/m)?.[1];
       expect(traceRel1).toBeTruthy();
       const firstTrace = JSON.parse(
         fs.readFileSync(path.join(tmp, traceRel1!), "utf8").trim().split("\n")[0]!,
       ) as Record<string, unknown>;
       expect(firstTrace.type).toBe("session_start");
-      expect(firstTrace.platform).toBe("ios-device");
+      expect(firstTrace.platform).toBe("ios-simulator");
       expect("setup_notes" in firstTrace).toBe(false);
 
       // Replacing an unclosed prior session emits replaced-session notice EXACTLY ONCE (inside <system-reminder>)
-      const devPre2 = await deviceTools.get("preflight")!({
-        platform: "ios-device",
+      const simPre2 = await simTools.get("preflight")!({
+        platform: "ios-simulator",
         goal: "Verify deduplicated replace notice",
         workspace_root: tmp,
       });
-      expect(devPre2.isError).not.toBe(true);
-      const devPre2Text = (devPre2.content[0] as { text: string }).text;
-      const replaceMatches = devPre2Text.match(/Replaced unclosed prior session/g) ?? [];
+      expect(simPre2.isError).not.toBe(true);
+      const simPre2Text = (simPre2.content[0] as { text: string }).text;
+      const replaceMatches = simPre2Text.match(/Replaced unclosed prior session/g) ?? [];
       expect(replaceMatches).toHaveLength(1);
-      const reminderStart = devPre2Text.indexOf("<system-reminder>");
+      const reminderStart = simPre2Text.indexOf("<system-reminder>");
       expect(reminderStart).toBeGreaterThan(-1);
-      expect(devPre2Text.indexOf("Replaced unclosed prior session")).toBeGreaterThan(reminderStart);
-      const traceRel2 = devPre2Text.match(/^Trace log: (.+)$/m)?.[1];
+      expect(simPre2Text.indexOf("Replaced unclosed prior session")).toBeGreaterThan(reminderStart);
+      const traceRel2 = simPre2Text.match(/^Trace log: (.+)$/m)?.[1];
       const secondTrace = JSON.parse(
         fs.readFileSync(path.join(tmp, traceRel2!), "utf8").trim().split("\n")[0]!,
       ) as Record<string, unknown>;
@@ -778,7 +849,7 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
           ? (secondTrace.warnings as string[]).some((w) => w.includes("Replaced unclosed prior session"))
           : false,
       ).toBe(false);
-      await deviceServer.dispose();
+      await simServer.dispose();
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
@@ -863,6 +934,7 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
           supportedKeys: ["home", "enter", "backspace", "back", "recents", "notifications"],
           supportsAppEntry: true,
           supportsInputAppend: true,
+          supportsElementRef: false,
         }),
         prepare: async () => ({
           connection: { serial: "mock-dev", token: "tok" },
@@ -873,7 +945,8 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
         perform: async () => "ok",
       }) as unknown as DeviceProvider;
 
-    const REMINDER_LINE = "未发现可用的视觉定位服务完整配置，当前会话请勿调用 tea.fastFindByImage()";
+    const REMINDER_LINE =
+      "Visual localization is not configured for this session; do not call tea.fastFindByImage().";
 
     try {
       // 1. Unconfigured
@@ -960,7 +1033,7 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
     async () => {
       const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-stdio-e2e-"));
       try {
-        const proj = path.join(tmp, "projects/demo");
+        const proj = path.join(tmp, "projects/demo-android");
         fs.mkdirSync(path.join(proj, "pages"), { recursive: true });
         fs.mkdirSync(path.join(proj, "screenshots"), { recursive: true });
         fs.writeFileSync(path.join(proj, "screenshots/home.png"), "png");
@@ -1165,10 +1238,20 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
         expect(runCodeCodeDesc).not.toContain("console.log");
         expect(runCodeCodeDesc).toContain("inspect");
 
+        const preToolSchema = (listResp?.result?.tools ?? []).find(
+          (t) => t.name === "preflight",
+        );
+        expect(
+          (preToolSchema?.inputSchema?.properties?.platform as { enum?: unknown } | undefined)?.enum,
+        ).toEqual(["android", "ios-simulator"]);
+
         const refToolSchema = (listResp?.result?.tools ?? []).find(
           (t) => t.name === "tea_get_api_reference",
         );
         expect(refToolSchema?.inputSchema?.properties?.platform).toBeDefined();
+        expect(
+          (refToolSchema?.inputSchema?.properties?.platform as { enum?: unknown } | undefined)?.enum,
+        ).toEqual(["android", "ios-simulator"]);
 
         // Offline tea_get_api_reference requires `platform`, while { platform: "android" } succeeds
         const refMissingResp = responses.find((m) => m.id === 3) as {
@@ -1213,6 +1296,7 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
         expect(refIosText).not.toContain("tea.paste(");
         expect(refIosText).not.toContain("Android");
 
+        // Unreleased ios-device platform must be rejected by PlatformSchema over live stdio JSON-RPC
         const refIosDevResp = responses.find((m) => m.id === 33) as {
           result?: {
             isError?: boolean;
@@ -1220,13 +1304,8 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
             content?: Array<{ type: string; text?: string }>;
           };
         };
-        expect(refIosDevResp?.result?.isError).not.toBe(true);
+        expect(refIosDevResp?.result?.isError).toBe(true);
         expect(refIosDevResp?.result?.structuredContent).toBeUndefined();
-        const refIosDevText = refIosDevResp?.result?.content?.[0]?.text ?? "";
-        expect(refIosDevText).toContain('platform: "ios-device"');
-        expect(refIosDevText).toContain("iOS bundle ID");
-        expect(refIosDevText).toContain("UIPasteboard");
-        expect(refIosDevText).not.toContain("Android");
 
         const run1 = responses.find((m) => m.id === 4) as {
           result?: {
@@ -1300,6 +1379,7 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
             supportedKeys: ["home", "enter", "backspace", "back", "recents", "notifications"],
             supportsAppEntry: true,
             supportsInputAppend: true,
+            supportsElementRef: false,
           }),
           prepare: async () => ({
             connection: { serial: "V2-DEV", token: "tok" },
@@ -1687,6 +1767,7 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
               supportedKeys: ["home", "enter", "backspace", "back", "recents", "notifications"],
               supportsAppEntry: true,
               supportsInputAppend: true,
+              supportsElementRef: false,
             }),
             prepare: async () => ({
               connection: { serial: "ROOTS-DEV", token: "tok" },
@@ -2143,4 +2224,263 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
     },
     45_000,
   );
+
+  it("emits unconditional preflight hardware-keyboard reminder iff hardwareKeyboardConnected === true and records runtime state in trace.jsonl (A1)", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-preflight-hwkb-"));
+    try {
+      const makeProvider = (
+        platform: TargetPlatform,
+        hwKb?: boolean | null,
+      ): DeviceProvider =>
+        ({
+          platform,
+          capabilities: () =>
+            platform === "android"
+              ? {
+                  platform: "android",
+                  supportedKeys: ["home", "enter", "backspace", "back", "recents", "notifications"],
+                  supportsAppEntry: true,
+                  supportsInputAppend: true,
+                  supportsElementRef: false,
+                }
+              : {
+                  platform,
+                  supportedKeys: ["home", "enter", "backspace"],
+                  supportsAppEntry: false,
+                  supportsInputAppend: false,
+                  supportsElementRef: true,
+                },
+          prepare: async () => ({
+            connection: { serial: `${platform}-hwkb` },
+            warnings: [],
+          }),
+          ...(hwKb !== undefined
+            ? {
+                runtimeInfo: async () => ({ hardwareKeyboardConnected: hwKb }),
+              }
+            : {}),
+          deviceEpochMs: async () => Date.now(),
+          page: async () => (platform === "android" ? "com.demo/.MainActivity" : "com.apple.Preferences"),
+          perform: async () => "ok",
+        }) as unknown as DeviceProvider;
+
+      // 1. ios-simulator with hardwareKeyboardConnected === true -> reminder emitted ONCE inside <system-reminder> + trace warnings + flag
+      const sTrue = new TeaServer({
+        sessions: new SessionManager(() => makeProvider("ios-simulator", true)),
+        jevService: {} as JevService,
+      });
+      const tTrue = createDirectToolHandlers(sTrue);
+      const rTrue = await tTrue.get("preflight")!({
+        platform: "ios-simulator",
+        goal: "Verify hardware keyboard reminder when enabled",
+        workspace_root: tmp,
+      });
+      expect(rTrue.isError).not.toBe(true);
+      const textTrue = (rTrue.content[0] as { text: string }).text;
+      const matches = textTrue.match(/Connect Hardware Keyboard/g) ?? [];
+      expect(matches).toHaveLength(2); // appears twice inside the single reminder sentence (title + menu path)
+      const reminderIdx = textTrue.indexOf("<system-reminder>");
+      expect(reminderIdx).toBeGreaterThan(-1);
+      expect(textTrue.indexOf("hardwareKeyboardConnected=true")).toBeGreaterThan(reminderIdx);
+      expect(textTrue).toContain("Shift+Cmd+K");
+      expect(textTrue).toContain("STOP before operating the device");
+      const traceRelTrue = textTrue.match(/^Trace log: (.+)$/m)?.[1];
+      const traceTrue = JSON.parse(
+        fs.readFileSync(path.join(tmp, traceRelTrue!), "utf8").trim().split("\n")[0]!,
+      ) as Record<string, unknown>;
+      expect(traceTrue.hardware_keyboard_connected).toBe(true);
+      expect(
+        Array.isArray(traceTrue.warnings) &&
+          (traceTrue.warnings as string[]).some((w) => w.includes("hardwareKeyboardConnected=true")),
+      ).toBe(true);
+      await sTrue.dispose();
+
+      // 2. ios-simulator with hardwareKeyboardConnected === false -> silent, trace records false
+      const sFalse = new TeaServer({
+        sessions: new SessionManager(() => makeProvider("ios-simulator", false)),
+        jevService: {} as JevService,
+      });
+      const tFalse = createDirectToolHandlers(sFalse);
+      const rFalse = await tFalse.get("preflight")!({
+        platform: "ios-simulator",
+        goal: "Verify no reminder when hardware keyboard disabled",
+        workspace_root: tmp,
+      });
+      const textFalse = (rFalse.content[0] as { text: string }).text;
+      expect(textFalse).not.toContain("Connect Hardware Keyboard");
+      expect(textFalse).not.toContain("<system-reminder>");
+      const traceRelFalse = textFalse.match(/^Trace log: (.+)$/m)?.[1];
+      const traceFalse = JSON.parse(
+        fs.readFileSync(path.join(tmp, traceRelFalse!), "utf8").trim().split("\n")[0]!,
+      ) as Record<string, unknown>;
+      expect(traceFalse.hardware_keyboard_connected).toBe(false);
+      expect(traceFalse.warnings).toBeUndefined();
+      await sFalse.dispose();
+
+      // 3. ios-simulator with hardwareKeyboardConnected === null -> silent, trace records null
+      const sNull = new TeaServer({
+        sessions: new SessionManager(() => makeProvider("ios-simulator", null)),
+        jevService: {} as JevService,
+      });
+      const tNull = createDirectToolHandlers(sNull);
+      const rNull = await tNull.get("preflight")!({
+        platform: "ios-simulator",
+        goal: "Verify no reminder when hardware keyboard unreadable",
+        workspace_root: tmp,
+      });
+      const textNull = (rNull.content[0] as { text: string }).text;
+      expect(textNull).not.toContain("Connect Hardware Keyboard");
+      expect(textNull).not.toContain("<system-reminder>");
+      const traceRelNull = textNull.match(/^Trace log: (.+)$/m)?.[1];
+      const traceNull = JSON.parse(
+        fs.readFileSync(path.join(tmp, traceRelNull!), "utf8").trim().split("\n")[0]!,
+      ) as Record<string, unknown>;
+      expect(traceNull.hardware_keyboard_connected).toBeNull();
+      expect(traceNull.warnings).toBeUndefined();
+      await sNull.dispose();
+
+      // 4. Android (no runtimeInfo) -> omits hardware_keyboard_connected from trace, no reminder
+      const sAndroid = new TeaServer({
+        sessions: new SessionManager(() => makeProvider("android")),
+        jevService: {} as JevService,
+      });
+      const tAndroid = createDirectToolHandlers(sAndroid);
+      const rAndroid = await tAndroid.get("preflight")!({
+        platform: "android",
+        goal: "Verify Android omits hardware_keyboard_connected",
+        workspace_root: tmp,
+      });
+      const textAndroid = (rAndroid.content[0] as { text: string }).text;
+      expect(textAndroid).not.toContain("Connect Hardware Keyboard");
+      const traceRelAndroid = textAndroid.match(/^Trace log: (.+)$/m)?.[1];
+      const traceAndroid = JSON.parse(
+        fs.readFileSync(path.join(tmp, traceRelAndroid!), "utf8").trim().split("\n")[0]!,
+      ) as Record<string, unknown>;
+      expect("hardware_keyboard_connected" in traceAndroid).toBe(false);
+      await sAndroid.dispose();
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("resets REPL immediately on mid-replacement preflight failure and preserves replaced_run_dir for retry (P1-9)", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-p1-9-replace-"));
+    let prepareAttempt = 0;
+    const provider: DeviceProvider = {
+      platform: "android",
+      capabilities: () => ({
+        platform: "android",
+        supportedKeys: ["home", "enter", "backspace", "paste", "back", "recents", "notifications"],
+        supportsAppEntry: true,
+        supportsInputAppend: true,
+        supportsElementRef: false,
+      }),
+      prepare: async () => {
+        prepareAttempt += 1;
+        if (prepareAttempt === 2) {
+          throw new Error("helper_setup_required_sim");
+        }
+        return {
+          connection: { serial: `DEV-${prepareAttempt}`, token: "tok" },
+          warnings: [],
+        };
+      },
+      deviceEpochMs: async () => Date.now(),
+      page: async () => "com.demo/.MainActivity",
+      tree: async () => "[1080x2400 rotation=0]",
+      shot: async () => ({
+        bytes: Buffer.from([1]),
+        meta: { width: 1080, height: 2400, format: "png" },
+      }),
+      apps: async () => [],
+      launch: async (_c, appId) => appId,
+      stop: async () => {},
+      openUrl: async (_c, u) => u,
+      setClipboard: async (_c, t) => t,
+      pressKey: async (_c, k) => k,
+      perform: async () => "ok",
+      waitTransient: async () => ({ matched: false, timedOut: true, elapsedMs: 10 }),
+      uiSignals: async () => ({ nowEpochMs: Date.now(), keyboardVisible: false, events: [] }),
+      pollCrashes: async () => ({ reports: [], maxEpochMs: null }),
+      pollSystemEvents: async (_c, _s, _t, _p, env) => ({
+        events: [],
+        anrs: [],
+        maxEpochMs: null,
+        updatedEnv: env,
+        discoveredPackages: [],
+      }),
+    };
+
+    const server = new TeaServer({
+      sessions: new SessionManager(() => provider),
+      jevService: {} as JevService,
+    });
+    const tools = createDirectToolHandlers(server);
+
+    try {
+      // 1. Start Session 1 and persist a REPL variable
+      const pre1 = await tools.get("preflight")!({
+        platform: "android",
+        goal: "Session 1",
+        workspace_root: tmp,
+      });
+      expect(pre1.isError).not.toBe(true);
+      const runDir1 = (pre1.content[0] as { text: string }).text.match(/^Run directory: (.+)$/m)?.[1]?.trim();
+      expect(runDir1).toBeTruthy();
+
+      const seedRun = await tools.get("tea_run_code")!({
+        description: "Seed variable in Session 1",
+        code: `const session1Secret = "must-not-leak"; inspect(session1Secret);`,
+      });
+      expect(seedRun.isError).not.toBe(true);
+      expect((seedRun.content[0] as { text: string }).text).toContain("must-not-leak");
+
+      // 2. Replacement preflight #2 fails during prepare() -> Session 1 closed & REPL ALREADY wiped!
+      const pre2 = await tools.get("preflight")!({
+        platform: "android",
+        goal: "Failed replacement attempt",
+        workspace_root: tmp,
+      });
+      expect(pre2.isError).toBe(true);
+      expect(server.sessions.getActive()).toBeNull();
+
+      // Immediate offline tea_run_code confirms Session 1 variable did NOT leak; set a temporary offline var too
+      const checkAfterFail = await tools.get("tea_run_code")!({
+        description: "Verify Session 1 REPL var was wiped on mid-replacement failure",
+        code: `const betweenAttemptsVar = "temp"; inspect({ session1Secret: typeof session1Secret, betweenAttemptsVar });`,
+      });
+      expect(checkAfterFail.isError).not.toBe(true);
+      expect((checkAfterFail.content[0] as { text: string }).text).toContain(
+        "session1Secret: 'undefined'",
+      );
+
+      // 3. Retry preflight #3 succeeds -> emits replaced_run_dir pointing to Session 1, <system-reminder>, and clears betweenAttemptsVar
+      const pre3 = await tools.get("preflight")!({
+        platform: "android",
+        goal: "Recovered replacement session",
+        workspace_root: tmp,
+      });
+      expect(pre3.isError).not.toBe(true);
+      const pre3Text = (pre3.content[0] as { text: string }).text;
+      expect(pre3Text).toContain("<system-reminder>");
+      expect(pre3Text).toContain(`Replaced unclosed prior session (${runDir1})`);
+      const traceRel3 = pre3Text.match(/^Trace log: (.+)$/m)?.[1];
+      const trace3 = JSON.parse(
+        fs.readFileSync(path.join(tmp, traceRel3!), "utf8").trim().split("\n")[0]!,
+      ) as Record<string, unknown>;
+      expect(trace3.replaced_run_dir).toBe(runDir1);
+
+      const checkAfterRetry = await tools.get("tea_run_code")!({
+        description: "Verify offline var set between failed replacement and retry was also cleared",
+        code: `inspect({ betweenAttemptsVar: typeof betweenAttemptsVar });`,
+      });
+      expect(checkAfterRetry.isError).not.toBe(true);
+      expect((checkAfterRetry.content[0] as { text: string }).text).toContain(
+        "betweenAttemptsVar: 'undefined'",
+      );
+    } finally {
+      await server.dispose();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 30_000);
 });

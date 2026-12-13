@@ -62,7 +62,6 @@ export class Session {
   eventWatermarkMs: number;
   clockOffsetMs: number;
   lastUiTreeFinishedAtMs: number | null = null;
-  pendingLaunchAppId: string | null = null;
   activeRunCodeId: number | null = null;
   closed = false;
 
@@ -132,10 +131,11 @@ export class Session {
       this.runDir.appendTrace({
         type: "event",
         ...(traceRunCodeId !== null ? { run_code_id: traceRunCodeId } : {}),
+        event_epoch_ms: ev.epochMs,
         kind: ev.kind,
         pkg: ev.pkg,
         component: ev.component,
-        detail: ev.detail.length > 300 ? `${ev.detail.slice(0, 300)}...` : ev.detail,
+        detail: ev.detail,
       });
     }
     return events;
@@ -158,7 +158,6 @@ export class Session {
   close(): Promise<void> {
     if (this.closed) return this.disposePromise ?? Promise.resolve();
     this.closed = true;
-    this.pendingLaunchAppId = null;
     this.issuedShots.clear();
     this.closeController.abort(new Error("Session closed"));
     try {
@@ -203,25 +202,12 @@ export class Session {
     }
   }
 
-  markPendingLaunch(appId: string): void {
-    if (!isIosPlatform(this.platform)) return;
-    const trimmed = appId.trim();
-    this.pendingLaunchAppId = trimmed.length > 0 ? trimmed : null;
-  }
-
-  clearPendingLaunch(): void {
-    this.pendingLaunchAppId = null;
-  }
-
   /** Update live observed foreground page (Android) or app (iOS) without mutating the transition baseline. */
   observePage(page: string | null | undefined): string | null {
     const normalized = page && page.length > 0 ? page : null;
     this.currentPage = normalized;
     if (normalized !== null) {
       this.observedPages.add(normalized);
-      if (isIosPlatform(this.platform)) {
-        this.trackPackage(normalized);
-      }
       this.pageObservedEpochMs = this.estimateDeviceEpochMs();
     }
     return normalized;
@@ -296,37 +282,40 @@ export class Session {
       this.eventWatermarkMs = sysBatch.maxEpochMs;
     }
 
+    const prevOrientation = this.envBaseline.orientation;
     this.envBaseline = sysBatch.updatedEnv;
-    for (const pkg of sysBatch.discoveredPackages) {
-      this.trackPackage(pkg);
+    if (!isIosPlatform(this.platform)) {
+      for (const pkg of sysBatch.discoveredPackages) {
+        this.trackPackage(pkg);
+      }
     }
 
     const collected: TimelineEvent[] = [];
     const logByEvent = new WeakMap<TimelineEvent, string>();
 
     for (const crash of crashResult.reports) {
-      const { absPath, runRelPath } = this.runDir.saveCrashLog(formatCrashLogFile(crash));
+      const { relPath, runRelPath } = this.runDir.saveCrashLog(formatCrashLogFile(crash));
       const ev: TimelineEvent = {
         epochMs: crash.timestampMs,
         kind: "crash",
         pkg: basePackageName(crash.app),
         component: null,
         pid: crash.pid,
-        detail: `${crash.summary} (${formatCrashDetail(crash, absPath)})`,
+        detail: `${crash.summary} (${formatCrashDetail(crash, relPath)})`,
       };
       logByEvent.set(ev, runRelPath);
       collected.push(ev);
     }
 
     for (const anr of sysBatch.anrs) {
-      const { absPath, runRelPath } = this.runDir.saveAnrLog(formatAnrLogFile(anr));
+      const { relPath, runRelPath } = this.runDir.saveAnrLog(formatAnrLogFile(anr));
       const ev: TimelineEvent = {
         epochMs: anr.timestampMs,
         kind: "anr",
         pkg: basePackageName(anr.app),
         component: null,
         pid: anr.pid,
-        detail: formatAnrDetail(anr, absPath),
+        detail: formatAnrDetail(anr, relPath),
       };
       logByEvent.set(ev, runRelPath);
       collected.push(ev);
@@ -334,14 +323,14 @@ export class Session {
 
     const watchdogs = sysBatch.watchdogs ?? [];
     for (const wd of watchdogs) {
-      const { absPath, runRelPath } = this.runDir.saveWatchdogLog(formatWatchdogLogFile(wd));
+      const { relPath, runRelPath } = this.runDir.saveWatchdogLog(formatWatchdogLogFile(wd));
       const ev: TimelineEvent = {
         epochMs: wd.timestampMs,
         kind: "watchdog",
         pkg: basePackageName(wd.app),
         component: null,
         pid: wd.pid,
-        detail: formatWatchdogDetail(wd, absPath),
+        detail: formatWatchdogDetail(wd, relPath),
       };
       logByEvent.set(ev, runRelPath);
       collected.push(ev);
@@ -350,6 +339,15 @@ export class Session {
     const bufferedEvents = this.drainProviderBufferedEvents();
     collected.push(...sysBatch.events, ...signals.events, ...bufferedEvents);
     collected.sort((a, b) => a.epochMs - b.epochMs);
+
+    if (
+      (prevOrientation !== null &&
+        sysBatch.updatedEnv.orientation !== null &&
+        sysBatch.updatedEnv.orientation !== prevOrientation) ||
+      collected.some((ev) => ev.kind === "orientation_changed")
+    ) {
+      this.observation.clearGeometry();
+    }
 
     if (isIosPlatform(this.platform)) {
       const signalApp =
@@ -365,7 +363,6 @@ export class Session {
             : null);
 
       if (liveApp) {
-        this.trackPackage(liveApp);
         this.observedPages.add(liveApp);
       }
 
@@ -374,7 +371,6 @@ export class Session {
       for (const ev of collected) {
         if (ev.kind === "app_changed" && ev.component) {
           this.observedPages.add(ev.component);
-          this.trackPackage(ev.component);
           lastApp = ev.component;
           if (ev.epochMs > lastAppEventEpochMs) {
             lastAppEventEpochMs = ev.epochMs;
@@ -463,10 +459,11 @@ export class Session {
       this.runDir.appendTrace({
         type: "event",
         ...(traceRunCodeId !== null ? { run_code_id: traceRunCodeId } : {}),
+        event_epoch_ms: ev.epochMs,
         kind: ev.kind,
         pkg: ev.pkg,
         component: ev.component,
-        detail: ev.detail.length > 300 ? `${ev.detail.slice(0, 300)}...` : ev.detail,
+        detail: ev.detail,
         ...(log ? { log } : {}),
       });
     }
@@ -497,6 +494,7 @@ export function createDefaultProvider(platform: TargetPlatform): DeviceProvider 
 
 export class SessionManager {
   private active: Session | null = null;
+  private pendingReplacedRunDir: string | null = null;
   private startChain: Promise<void> = Promise.resolve();
   private readonly providerFactory: (platform: TargetPlatform) => DeviceProvider;
 
@@ -510,6 +508,9 @@ export class SessionManager {
   async start(
     params: Omit<PreflightParams, "platform"> & { platform: TargetPlatform },
     signal?: AbortSignal,
+    hooks?: {
+      onReplaced?: (replacedRunDir: string, signal?: AbortSignal) => Promise<void> | void;
+    },
   ): Promise<{
     session: Session;
     replacedRunDir: string | null;
@@ -528,16 +529,18 @@ export class SessionManager {
       RunDir.resolveRoot(params.workspace_root);
       const provider = this.providerFactory(platform);
 
-      let replacedRunDir: string | null = null;
+      let replacedRunDir: string | null = this.pendingReplacedRunDir;
       if (this.active && !this.active.closed) {
         const prev = this.active;
         this.active = null;
         replacedRunDir = prev.runDir.relative;
+        this.pendingReplacedRunDir = replacedRunDir;
         prev.runDir.appendTrace({
           type: "session_end",
           reason: "replaced",
         });
         await prev.close();
+        await hooks?.onReplaced?.(replacedRunDir, signal);
       }
       if (signal?.aborted) {
         throw DeviceError.timeout("Preflight cancelled before starting session.");
@@ -608,6 +611,7 @@ export class SessionManager {
           throw DeviceError.timeout("Preflight cancelled.");
         }
         this.active = session;
+        this.pendingReplacedRunDir = null;
         return { session, replacedRunDir };
       });
     };
@@ -640,6 +644,7 @@ export class SessionManager {
   }
 
   stop(): boolean {
+    this.pendingReplacedRunDir = null;
     if (!this.active || this.active.closed) {
       this.active = null;
       return false;
@@ -650,6 +655,7 @@ export class SessionManager {
   }
 
   async stopAsync(): Promise<boolean> {
+    this.pendingReplacedRunDir = null;
     if (!this.active || this.active.closed) {
       this.active = null;
       return false;

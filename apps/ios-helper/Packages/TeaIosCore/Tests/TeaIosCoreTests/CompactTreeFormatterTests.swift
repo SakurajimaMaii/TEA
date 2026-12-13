@@ -663,4 +663,275 @@ final class CompactTreeFormatterTests: XCTestCase {
             "Distinct-position node with identical text must be preserved:\n\(tree)"
         )
     }
+
+    func testNormalizeIdentifierStripsBundlePathPrefixAndDeduplicatesNormalizedGhostNodes() {
+        // Simulator path -> suffix after .app/
+        XCTAssertEqual(
+            CompactTreeFormatter.normalizeIdentifier(
+                "/Users/alice/Library/Developer/CoreSimulator/Devices/1111/data/Containers/Bundle/Application/2222/DemoApp.app/shop_bag_icon@3x.png"
+            ),
+            "shop_bag_icon@3x.png"
+        )
+        // Real device nested subpath after .app/
+        XCTAssertEqual(
+            CompactTreeFormatter.normalizeIdentifier(
+                "/private/var/containers/Bundle/Application/9999-AAAA/MyApp.app/Frameworks/Foo.framework/bar.png"
+            ),
+            "Frameworks/Foo.framework/bar.png"
+        )
+        // Multiple .app/ segments -> uses the LAST .app/
+        XCTAssertEqual(
+            CompactTreeFormatter.normalizeIdentifier(
+                "/Users/alice/Outer.app/PlugIns/Inner.app/assets/icon.png"
+            ),
+            "assets/icon.png"
+        )
+        // Empty suffix after .app/ under host root -> strips host prefix to bundle basename
+        XCTAssertEqual(
+            CompactTreeFormatter.normalizeIdentifier("/Users/alice/MyApp.app/"),
+            "MyApp.app"
+        )
+        // Non-.app/ Apple host/sandbox paths (e.g. Simulator tccd alert icon, device sandbox data) -> basename
+        XCTAssertEqual(
+            CompactTreeFormatter.normalizeIdentifier(
+                "/Users/alice/Library/Developer/CoreSimulator/Devices/SIM-UDID-1/data/tmp/com.apple.tccd/kTCCServicePhotos@3x.png"
+            ),
+            "kTCCServicePhotos@3x.png"
+        )
+        XCTAssertEqual(
+            CompactTreeFormatter.normalizeIdentifier(
+                "/private/var/mobile/Containers/Data/Application/UUID-123/tmp/avatar@3x.png"
+            ),
+            "avatar@3x.png"
+        )
+        XCTAssertEqual(
+            CompactTreeFormatter.normalizeIdentifier("/tmp/com.apple.tccd/icon.png"),
+            "icon.png"
+        )
+        // Relative path, non-host route path, or plain ID -> unchanged
+        XCTAssertEqual(
+            CompactTreeFormatter.normalizeIdentifier("relative/MyApp.app/icon.png"),
+            "relative/MyApp.app/icon.png"
+        )
+        XCTAssertEqual(
+            CompactTreeFormatter.normalizeIdentifier("/settings/profile"),
+            "/settings/profile"
+        )
+        XCTAssertEqual(
+            CompactTreeFormatter.normalizeIdentifier("/usr/share/icon.png"),
+            "/usr/share/icon.png"
+        )
+        XCTAssertEqual(
+            CompactTreeFormatter.normalizeIdentifier("btn_submit"),
+            "btn_submit"
+        )
+        XCTAssertNil(CompactTreeFormatter.normalizeIdentifier(nil))
+        XCTAssertNil(CompactTreeFormatter.normalizeIdentifier("   "))
+
+        // Formatter emits stripped IDs and GhostNodeKey deduplicates using the normalized identifier.
+        let sameRect = IosRectPt(x: 10, y: 20, width: 32, height: 32)
+        let imgFullPath = IosUiNode(
+            elementType: "Image",
+            identifier: "/Users/alice/Library/Developer/CoreSimulator/Devices/ABC/DemoApp.app/shop_bag_icon@3x.png",
+            frame: sameRect
+        )
+        let imgShortId = IosUiNode(
+            elementType: "Image",
+            identifier: "shop_bag_icon@3x.png",
+            frame: sameRect
+        )
+        let win = IosWindowSnapshot(
+            appId: "com.demo.app",
+            type: .app,
+            layer: 1,
+            boundsPt: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+            focused: true,
+            root: IosUiNode(
+                elementType: "Application",
+                frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+                children: [imgFullPath, imgShortId]
+            )
+        )
+
+        let tree = CompactTreeFormatter.format(
+            windows: [win],
+            screenWidthPt: 393,
+            screenHeightPt: 852,
+            scale: 3,
+            rotation: 0,
+            collapseOffscreen: true
+        )
+        XCTAssertFalse(tree.contains("/Users/alice"), "Host-local path prefix must be stripped:\n\(tree)")
+        let iconLines = tree.split(separator: "\n").filter { $0.contains("id=\"shop_bag_icon@3x.png\"") }
+        XCTAssertEqual(iconLines.count, 1, "Normalized identical-bounds ghost images must collapse to 1:\n\(tree)")
+    }
+
+    func testDeduplicationPreservesMultipleWindowsAndUnlabeledNodes() {
+        let fullScreen = IosRectPt(x: 0, y: 0, width: 393, height: 852)
+        let scrimRect = IosRectPt(x: 0, y: 0, width: 393, height: 852)
+        let baseWindow = IosUiNode(
+            elementType: "Window",
+            frame: fullScreen,
+            uid: "win-1",
+            children: [
+                IosUiNode(elementType: "Button", frame: scrimRect, uid: "btn-1"),
+                IosUiNode(elementType: "StaticText", label: "Home", frame: IosRectPt(x: 10, y: 50, width: 80, height: 30), uid: "home-txt"),
+            ]
+        )
+        let overlayWindow = IosUiNode(
+            elementType: "Window",
+            frame: fullScreen,
+            uid: "win-2",
+            children: [
+                IosUiNode(elementType: "Button", frame: scrimRect, uid: "btn-2"),
+                IosUiNode(elementType: "StaticText", label: "Voice Room", frame: IosRectPt(x: 10, y: 100, width: 120, height: 30), uid: "room-txt"),
+            ]
+        )
+        let appWin = IosWindowSnapshot(
+            appId: "com.demo.app",
+            type: .app,
+            layer: 1,
+            boundsPt: fullScreen,
+            focused: true,
+            root: IosUiNode(
+                elementType: "Application",
+                label: "Demo",
+                frame: fullScreen,
+                uid: "app-root",
+                children: [baseWindow, overlayWindow]
+            )
+        )
+
+        let tree = CompactTreeFormatter.format(
+            windows: [appWin],
+            screenWidthPt: 393,
+            screenHeightPt: 852,
+            scale: 3,
+            rotation: 0,
+            collapseOffscreen: true
+        )
+        let lines = tree.split(separator: "\n").map(String.init)
+        let windowLines = lines.filter { $0.contains(" Window [0,0][1179,2556]") }
+        XCTAssertEqual(windowLines.count, 2, "Both full-screen UIWindows must be preserved:\n\(tree)")
+        let unlabeledButtons = lines.filter { $0.contains(" Button [0,0][1179,2556]") }
+        XCTAssertEqual(unlabeledButtons.count, 2, "Unlabeled same-bounds Buttons without semantic text/label/id/value must not collapse:\n\(tree)")
+        // Ensure children of second Window stay indented at depth 2 (under Window), not hoisted to depth 1 under Application.
+        XCTAssertTrue(
+            lines.contains(where: { $0.hasPrefix("    - ") && $0.contains("StaticText text=\"Voice Room\"") }),
+            "Second UIWindow children must remain nested under their Window:\n\(tree)"
+        )
+    }
+
+    func testResolveSemanticFieldsSuppressesDuplicateValueGlobally() {
+        let win = IosWindowSnapshot(
+            appId: "com.demo.app",
+            type: .app,
+            layer: 1,
+            boundsPt: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+            focused: true,
+            root: IosUiNode(
+                elementType: "Application",
+                frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+                children: [
+                    // WKWebView / custom StaticText & Button where value duplicates label
+                    IosUiNode(
+                        elementType: "StaticText",
+                        label: "VIP Upgrade Rewards",
+                        value: "VIP Upgrade Rewards",
+                        frame: IosRectPt(x: 10, y: 50, width: 200, height: 30)
+                    ),
+                    IosUiNode(
+                        elementType: "Button",
+                        label: "Become VIP",
+                        value: "Become VIP",
+                        frame: IosRectPt(x: 10, y: 100, width: 150, height: 40)
+                    ),
+                    // Distinct value must still be emitted
+                    IosUiNode(
+                        elementType: "Button",
+                        label: "Next Keyboard",
+                        value: "简体拼音",
+                        frame: IosRectPt(x: 10, y: 160, width: 150, height: 40)
+                    ),
+                    // Switch keeps checked AND value="1"
+                    IosUiNode(
+                        elementType: "Switch",
+                        label: "Notifications",
+                        value: "1",
+                        frame: IosRectPt(x: 10, y: 220, width: 60, height: 32)
+                    ),
+                ]
+            )
+        )
+
+        let tree = CompactTreeFormatter.format(
+            windows: [win],
+            screenWidthPt: 393,
+            screenHeightPt: 852,
+            scale: 3,
+            rotation: 0,
+            collapseOffscreen: true
+        )
+        XCTAssertTrue(tree.contains("StaticText text=\"VIP Upgrade Rewards\" ["), "Duplicate value must be omitted:\n\(tree)")
+        XCTAssertFalse(tree.contains("value=\"VIP Upgrade Rewards\""), "Redundant value must not be emitted:\n\(tree)")
+        XCTAssertTrue(tree.contains("Button text=\"Become VIP\" ["), "Duplicate Button value must be omitted:\n\(tree)")
+        XCTAssertFalse(tree.contains("value=\"Become VIP\""), "Redundant Button value must not be emitted:\n\(tree)")
+        XCTAssertTrue(tree.contains("Button text=\"Next Keyboard\" value=\"简体拼音\""), "Distinct value must be preserved:\n\(tree)")
+        XCTAssertTrue(tree.contains("Switch text=\"Notifications\" value=\"1\" checked"), "Switch value and checked must be preserved:\n\(tree)")
+    }
+
+    func testOffscreenSampleCaptionPreservedVerbatimWithoutTruncation() {
+        let longCaption = "OffscreenRow-" + String(repeating: "y", count: 70)
+        let table = IosUiNode(
+            elementType: "Table",
+            frame: IosRectPt(x: 0, y: 100, width: 393, height: 400),
+            children: [
+                IosUiNode(
+                    elementType: "Cell",
+                    frame: IosRectPt(x: 0, y: 100, width: 393, height: 60),
+                    children: [
+                        IosUiNode(
+                            elementType: "StaticText",
+                            label: "Visible Row",
+                            frame: IosRectPt(x: 16, y: 115, width: 200, height: 30)
+                        ),
+                    ]
+                ),
+                IosUiNode(
+                    elementType: "Cell",
+                    frame: IosRectPt(x: 0, y: 550, width: 393, height: 60),
+                    children: [
+                        IosUiNode(
+                            elementType: "StaticText",
+                            label: longCaption,
+                            frame: IosRectPt(x: 16, y: 560, width: 300, height: 30)
+                        ),
+                    ]
+                ),
+            ]
+        )
+        let window = IosWindowSnapshot(
+            appId: "com.demo.list",
+            type: .app,
+            layer: 1,
+            boundsPt: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+            focused: true,
+            root: IosUiNode(
+                elementType: "Application",
+                frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+                children: [table]
+            )
+        )
+
+        let tree = CompactTreeFormatter.format(
+            windows: [window],
+            screenWidthPt: 393,
+            screenHeightPt: 852,
+            scale: 2,
+            rotation: 0,
+            collapseOffscreen: true
+        )
+        XCTAssertTrue(tree.contains("... off-screen below (2): \"\(longCaption)\""), "Off-screen sample caption must not be truncated:\n\(tree)")
+        XCTAssertFalse(tree.contains("…"), "Off-screen sample caption must not contain truncation ellipsis:\n\(tree)")
+    }
 }

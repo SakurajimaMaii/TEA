@@ -9,6 +9,7 @@ internal final class XCTestDriver {
     private let issueCollector: XCTIssueCollector
     private let serialGate = AsyncSerialGate()
     private let eventBuffer = TransientEventBuffer()
+    private let refRegistry = ElementRefRegistry()
     private let snapshotEngine: SnapshotEngine
     private let observer: AppAndAlertObserver
     private let mediaAndSystem = DeviceMediaAndSystem()
@@ -30,7 +31,7 @@ internal final class XCTestDriver {
 
     func handle(_ request: HttpRequest) async throws -> HttpResponse {
         if request.method == "GET" && request.path == "/ping" {
-            let metrics = try observer.readScreenMetrics(allowSpringboardFallback: !serialGate.isBusy)
+            let metrics = try observer.readScreenMetrics()
             let ping = PingResponse(
                 width_pt: metrics.widthPt,
                 height_pt: metrics.heightPt,
@@ -53,21 +54,28 @@ internal final class XCTestDriver {
             let readiness = try withIssueCapture("accessibility_ready") {
                 try observer.checkAccessibilityReadiness(targetBundleId: appId)
             }
+            if readiness.ready, let activeApp = readiness.app {
+                eventBuffer.recordObservations(
+                    activeBundleId: activeApp,
+                    keyboardVisible: nil,
+                    banners: nil,
+                    nowUptime: currentUptime(),
+                    nowEpochMs: currentEpochMs()
+                )
+            }
             return try HttpResponse.json(readiness)
 
         case ("GET", "/tree"):
             let systemFlag = request.query("system").map {
                 $0 == "1" || $0.caseInsensitiveCompare("true") == .orderedSame
             } ?? false
-            let targetApp = normalizedBundleId(request.query("target_app"))
             let (text, activeApp) = try await withIssueCapture("tree") {
                 let ctx = try await observer.captureSnapshotContext(
-                    includeSystem: systemFlag,
-                    targetBundleId: targetApp
+                    includeSystem: systemFlag
                 )
                 recordObservations(from: ctx)
                 let selected = CompactTreeFormatter.selectWindows(ctx.windows, includeSystem: systemFlag)
-                let formatted = CompactTreeFormatter.format(
+                let formatted = CompactTreeFormatter.formatWithRefs(
                     windows: selected,
                     screenWidthPt: ctx.metrics.widthPt,
                     screenHeightPt: ctx.metrics.heightPt,
@@ -76,7 +84,8 @@ internal final class XCTestDriver {
                     collapseOffscreen: true,
                     truncation: ctx.truncation
                 )
-                return (formatted, ctx.activeBundleId)
+                refRegistry.replace(with: formatted.refs, includeSystem: systemFlag)
+                return (formatted.tree, ctx.activeBundleId)
             }
             return HttpResponse.plainText(
                 text,
@@ -88,11 +97,10 @@ internal final class XCTestDriver {
             var effectiveSelector = req.selector
             effectiveSelector.include_system_ui = req.include_system_ui || req.selector.include_system_ui
             let limit = min(100, max(1, req.limit ?? 20))
-            let targetApp = normalizedBundleId(req.target_app)
-            let text = try await withIssueCapture("find_elements") {
+            let visibleOnly = req.visible_only ?? false
+            let (text, activeApp, widthPx, heightPx) = try await withIssueCapture("find_elements") {
                 let ctx = try await observer.captureSnapshotContext(
-                    includeSystem: effectiveSelector.include_system_ui,
-                    targetBundleId: targetApp
+                    includeSystem: effectiveSelector.include_system_ui
                 )
                 recordObservations(from: ctx)
                 let outcome = SelectorMatcher.match(
@@ -100,7 +108,8 @@ internal final class XCTestDriver {
                     windows: ctx.windows,
                     scale: ctx.metrics.scale,
                     screenWidthPx: ctx.metrics.widthPx,
-                    screenHeightPx: ctx.metrics.heightPx
+                    screenHeightPx: ctx.metrics.heightPx,
+                    visibleOnly: visibleOnly
                 )
                 let matches: [MatchedNode]
                 switch outcome {
@@ -111,28 +120,43 @@ internal final class XCTestDriver {
                 case .indexOutOfRange(_, _, _, let message):
                     throw HelperCommandError(code: .elementIndexOutOfRange, message: message)
                 case .notFound:
-                    return ""
+                    return ("", ctx.activeBundleId, ctx.metrics.widthPx, ctx.metrics.heightPx)
                 case .invalidSelector(let message):
                     throw HelperCommandError(code: .invalidSelector, message: message)
                 }
-                return CompactTreeFormatter.formatMatches(
+                let formatted = CompactTreeFormatter.formatMatches(
                     matches,
                     screenWidthPx: ctx.metrics.widthPx,
                     screenHeightPx: ctx.metrics.heightPx,
                     rotation: ctx.metrics.rotation
                 )
+                return (formatted, ctx.activeBundleId, ctx.metrics.widthPx, ctx.metrics.heightPx)
             }
-            return HttpResponse.plainText(text)
+            return HttpResponse.plainText(
+                text,
+                extraHeaders: SnapshotPolicy.findElementsHeaders(
+                    activeApp: activeApp,
+                    widthPx: widthPx,
+                    heightPx: heightPx
+                )
+            )
+
+        case ("POST", "/resolve_ref"):
+            let req = try decodeBody(ResolveRefRequest.self, from: request.body)
+            let response = try await withIssueCapture("resolve_ref") {
+                try await resolveRefBounds(ref: req.ref)
+            }
+            return try HttpResponse.json(response)
 
         case ("POST", "/click_element"):
             let req = try decodeBody(ClickElementRequest.self, from: request.body)
-            let targetApp = normalizedBundleId(req.target_app)
             let response = try await withIssueCapture("click_element") {
-                try await clickElement(
+                try await clickTarget(
                     selector: req.selector,
+                    ref: req.ref,
+                    includeSystemUi: req.include_system_ui,
                     timeoutMs: req.timeout_ms,
-                    durationMs: nil,
-                    targetBundleId: targetApp
+                    durationMs: nil
                 )
             }
             return try HttpResponse.json(response)
@@ -140,13 +164,13 @@ internal final class XCTestDriver {
         case ("POST", "/long_press_element"):
             let req = try decodeBody(LongPressElementRequest.self, from: request.body)
             let durationMs = min(10_000, max(200, req.duration_ms ?? 700))
-            let targetApp = normalizedBundleId(req.target_app)
             let response = try await withIssueCapture("long_press_element") {
-                try await clickElement(
+                try await clickTarget(
                     selector: req.selector,
+                    ref: req.ref,
+                    includeSystemUi: req.include_system_ui,
                     timeoutMs: req.timeout_ms,
-                    durationMs: durationMs,
-                    targetBundleId: targetApp
+                    durationMs: durationMs
                 )
             }
             return try HttpResponse.json(response)
@@ -199,10 +223,16 @@ internal final class XCTestDriver {
             }
             return HttpResponse.jpeg(captured.data, widthPx: captured.widthPx, heightPx: captured.heightPx)
 
+        case ("POST", "/action_boundary"):
+            eventBuffer.markActionBoundary(nowUptime: currentUptime())
+            return try HttpResponse.json(SimpleResponse(ok: true, detail: "action boundary marked"))
+
         case ("POST", "/clipboard"):
             let req = try decodeBody(SetClipboardRequest.self, from: request.body)
             let response = try withIssueCapture("clipboard", issueErrorCode: .clipboardFailed) {
-                try mediaAndSystem.setClipboard(text: req.text)
+                let text = try DeviceMediaAndSystem.validateClipboardText(req.text)
+                eventBuffer.markActionBoundary(nowUptime: currentUptime())
+                return try mediaAndSystem.setClipboard(text: text)
             }
             return try HttpResponse.json(response)
 
@@ -210,19 +240,24 @@ internal final class XCTestDriver {
             let req = try decodeBody(OpenUrlRequest.self, from: request.body)
             let response = try withIssueCapture("open_url") {
                 try observer.ensureDeviceUnlocked()
-                return try mediaAndSystem.openUrl(req.url)
+                let validatedUrl = try DeviceMediaAndSystem.validateOpenUrl(req.url)
+                eventBuffer.markActionBoundary(nowUptime: currentUptime())
+                return try mediaAndSystem.openUrl(validatedUrl)
             }
             return try HttpResponse.json(response)
 
         case ("POST", "/terminate_app"):
             let req = try decodeBody(TerminateAppRequest.self, from: request.body)
             let response = try withIssueCapture("terminate_app") {
-                try mediaAndSystem.terminateApp(bundleId: req.appId)
+                let bundleId = try DeviceMediaAndSystem.validateBundleId(req.appId)
+                eventBuffer.markActionBoundary(nowUptime: currentUptime())
+                return try mediaAndSystem.terminateApp(bundleId: bundleId)
             }
             return try HttpResponse.json(response)
 
         case ("POST", "/landing"):
             eventBuffer.clear()
+            refRegistry.clear()
             observer.resetTransientState()
             return try HttpResponse.json(
                 SimpleResponse(ok: true, detail: "landed"),
@@ -295,41 +330,127 @@ internal final class XCTestDriver {
 
     // MARK: - Action Orchestration
 
-    private func clickElement(
-        selector: ElementSelector,
-        timeoutMs: Int?,
-        durationMs: Int?,
-        targetBundleId: String?
-    ) async throws -> SimpleResponse {
-        let (match, ctx, ambiguityWarning) = try await awaitMatch(
-            selector: selector,
-            timeoutMs: timeoutMs ?? 0,
-            targetBundleId: targetBundleId
+    private func resolveRefBounds(
+        ref: String
+    ) async throws -> ResolveRefResponse {
+        guard ElementRefRegistry.isValidRefFormat(ref) else {
+            throw HelperCommandError(
+                code: .invalidArgument,
+                message: "Invalid element ref '\(ref)'. Expected format '@e<N>' (positive integer, e.g. '@e1')."
+            )
+        }
+        try observer.ensureDeviceUnlocked()
+        guard refRegistry.entry(for: ref) != nil else {
+            throw HelperCommandError(
+                code: .staleElement,
+                message: "Element ref '\(ref)' is stale or unknown (not in the latest uiTree snapshot)."
+            )
+        }
+        let (match, ctx) = try await awaitRefMatch(
+            ref: ref,
+            timeoutMs: 0
         )
+        recordObservations(from: ctx)
         guard !match.boundsPx.isEmpty else {
             throw HelperCommandError(
-                code: .elementNotFound,
-                message: "The matched element has no visible area. Scroll it into view before interacting."
+                code: .staleElement,
+                message: "Element '\(ref)' has no visible area in the current UI."
+            )
+        }
+        return ResolveRefResponse(
+            ok: true,
+            ref: ref,
+            bounds: PixelBoundsPayload(match.boundsPx),
+            detail: "resolved \(ref) \(match.description)"
+        )
+    }
+
+    private func clickTarget(
+        selector: ElementSelector?,
+        ref: String?,
+        includeSystemUi: Bool?,
+        timeoutMs: Int?,
+        durationMs: Int?
+    ) async throws -> SimpleResponse {
+        if let ref {
+            if selector != nil {
+                throw HelperCommandError(
+                    code: .invalidArgument,
+                    message: "ref is mutually exclusive with selector fields."
+                )
+            }
+            if includeSystemUi != nil {
+                throw HelperCommandError(
+                    code: .invalidArgument,
+                    message: "include_system_ui is not supported with ref clicks; ref uses the window scope of the latest uiTree snapshot."
+                )
+            }
+            guard ElementRefRegistry.isValidRefFormat(ref) else {
+                throw HelperCommandError(
+                    code: .invalidArgument,
+                    message: "Invalid element ref '\(ref)'. Expected format '@e<N>' (positive integer, e.g. '@e1')."
+                )
+            }
+            try observer.ensureDeviceUnlocked()
+            guard refRegistry.entry(for: ref) != nil else {
+                throw HelperCommandError(
+                    code: .staleElement,
+                    message: "Element ref '\(ref)' is stale or unknown (not in the latest uiTree snapshot)."
+                )
+            }
+            let (match, ctx) = try await awaitRefMatch(
+                ref: ref,
+                timeoutMs: timeoutMs ?? 0
+            )
+            return try dispatchElementTap(
+                match: match,
+                ctx: ctx,
+                durationMs: durationMs,
+                warning: nil,
+                refPrefix: ref
+            )
+        }
+
+        guard var effectiveSelector = selector else {
+            throw HelperCommandError(
+                code: .invalidArgument,
+                message: "Provide either 'selector' or 'ref'."
+            )
+        }
+        if let includeSystemUi {
+            effectiveSelector.include_system_ui = includeSystemUi || effectiveSelector.include_system_ui
+        }
+        let (match, ctx, ambiguityWarning) = try await awaitMatch(
+            selector: effectiveSelector,
+            timeoutMs: timeoutMs ?? 0
+        )
+        return try dispatchElementTap(
+            match: match,
+            ctx: ctx,
+            durationMs: durationMs,
+            warning: ambiguityWarning,
+            refPrefix: nil
+        )
+    }
+
+    private func dispatchElementTap(
+        match: MatchedNode,
+        ctx: SnapshotContext,
+        durationMs: Int?,
+        warning: String?,
+        refPrefix: String?
+    ) throws -> SimpleResponse {
+        guard !match.boundsPx.isEmpty else {
+            throw HelperCommandError(
+                code: refPrefix != nil ? .staleElement : .elementNotFound,
+                message: "The matched element has no visible area."
             )
         }
 
         let (tapPxX, tapPxY) = WindowPartitioner.clampedCenterPx(of: match.boundsPx)
-        try OcclusionChecker.checkCrossWindowOcclusion(
-            match: match,
-            tapPxX: tapPxX,
-            tapPxY: tapPxY,
-            allWindows: ctx.windows,
-            screenWidthPx: ctx.metrics.widthPx,
-            screenHeightPx: ctx.metrics.heightPx,
-            scale: ctx.metrics.scale
-        )
-
-        recordObservations(from: ctx)
-        eventBuffer.markActionBoundary(nowUptime: currentUptime())
-
         let tapScreenPt = IosPointPt(
-            x: SafeAreaGeometry.pxToPt(tapPxX, scale: ctx.metrics.scale),
-            y: SafeAreaGeometry.pxToPt(tapPxY, scale: ctx.metrics.scale)
+            x: OrientationGeometry.pxToPt(tapPxX, scale: ctx.metrics.scale),
+            y: OrientationGeometry.pxToPt(tapPxY, scale: ctx.metrics.scale)
         )
         let holdSec = durationMs.map { Double($0) / 1000.0 } ?? PointerGesturePlanner.defaultTapHoldSec
         let plan = PointerGesturePlanner.planTap(
@@ -338,22 +459,46 @@ internal final class XCTestDriver {
             rotation: ctx.metrics.rotation,
             holdSec: holdSec
         )
+
+        let hitResult = TEAWDABridge.hitTest(
+            atPortraitPoint: CGPoint(x: plan.startPt.x, y: plan.startPt.y),
+            expectedPid: match.ownerPid ?? 0,
+            timeout: 0.35
+        )
+        let hitObservation = hitResult.map {
+            HitTestObservation(
+                pid: $0.pid,
+                windowContextID: $0.windowContextID,
+                bundleId: $0.bundleId
+            )
+        }
+        try OcclusionChecker.evaluateHitTest(
+            match: match,
+            tapPxX: tapPxX,
+            tapPxY: tapPxY,
+            hitTest: hitObservation
+        )
+
+        recordObservations(from: ctx)
+        eventBuffer.markActionBoundary(nowUptime: currentUptime())
+
         try synthesizePointerGesture(
             plan,
             name: durationMs != nil ? "TEA Long Press" : "TEA Tap"
         )
 
+        let targetLabel = refPrefix.map { "\($0) \(match.description)" } ?? match.description
         if let durationMs {
             return SimpleResponse(
                 ok: true,
-                detail: "long-pressed \(match.description) at \(tapPxX),\(tapPxY) for \(durationMs)ms",
-                warning: ambiguityWarning
+                detail: "long-pressed \(targetLabel) at \(tapPxX),\(tapPxY) for \(durationMs)ms",
+                warning: warning
             )
         }
         return SimpleResponse(
             ok: true,
-            detail: "clicked \(match.description) at \(tapPxX),\(tapPxY)",
-            warning: ambiguityWarning
+            detail: "clicked \(targetLabel) at \(tapPxX),\(tapPxY)",
+            warning: warning
         )
     }
 
@@ -405,7 +550,7 @@ internal final class XCTestDriver {
         guard !req.text.isEmpty else {
             throw HelperCommandError(
                 code: .invalidArgument,
-                message: "text must be non-empty on iOS; empty string does not clear existing text. Use backspace key or tap a clear button instead."
+                message: "text must be non-empty on iOS; empty string does not clear existing text."
             )
         }
         try observer.ensureDeviceUnlocked()
@@ -528,7 +673,7 @@ internal final class XCTestDriver {
             if obs.locked {
                 throw HelperCommandError(
                     code: .deviceLocked,
-                    message: "Device is locked. Unlock the device before waiting for transient notifications."
+                    message: "Device is locked."
                 )
             }
             eventBuffer.recordObservations(
@@ -574,18 +719,49 @@ internal final class XCTestDriver {
         }
     }
 
+    private func awaitRefMatch(
+        ref: String,
+        timeoutMs: Int
+    ) async throws -> (match: MatchedNode, ctx: SnapshotContext) {
+        let clampedTimeoutMs = min(500, max(0, timeoutMs))
+        let deadline = Date().addingTimeInterval(Double(clampedTimeoutMs) / 1000.0)
+        let includeSystem = refRegistry.includesSystemWindows
+
+        while true {
+            let ctx = try await observer.captureSnapshotContext(
+                includeSystem: includeSystem
+            )
+            switch refRegistry.resolveRef(
+                ref,
+                in: ctx.windows,
+                screenWidthPt: ctx.metrics.widthPt,
+                screenHeightPt: ctx.metrics.heightPt,
+                scale: ctx.metrics.scale
+            ) {
+            case .invalidRef(let message):
+                throw HelperCommandError(code: .invalidArgument, message: message)
+            case .matched(let matched):
+                return (matched, ctx)
+            case .stale(let message):
+                if Date() >= deadline {
+                    throw HelperCommandError(code: .staleElement, message: message)
+                }
+            }
+
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+    }
+
     private func awaitMatch(
         selector: ElementSelector,
-        timeoutMs: Int,
-        targetBundleId: String?
+        timeoutMs: Int
     ) async throws -> (match: MatchedNode, ctx: SnapshotContext, warning: String?) {
         let clampedTimeoutMs = min(500, max(0, timeoutMs))
         let deadline = Date().addingTimeInterval(Double(clampedTimeoutMs) / 1000.0)
 
         while true {
             let ctx = try await observer.captureSnapshotContext(
-                includeSystem: selector.include_system_ui,
-                targetBundleId: targetBundleId
+                includeSystem: selector.include_system_ui
             )
             let outcome = SelectorMatcher.match(
                 selector: selector,
@@ -617,7 +793,10 @@ internal final class XCTestDriver {
 
     // MARK: - WDA Event Dispatch
 
-    private func synthesizePointerGesture(_ plan: PointerGesturePlan, name: String) throws {
+    private func synthesizePointerGesture(
+        _ plan: PointerGesturePlan,
+        name: String
+    ) throws {
         let startPoint = CGPoint(x: plan.startPt.x, y: plan.startPt.y)
         let hasEndPoint = plan.endPt != nil && plan.moveOffsetSec != nil
         let endPoint = plan.endPt.map { CGPoint(x: $0.x, y: $0.y) } ?? .zero

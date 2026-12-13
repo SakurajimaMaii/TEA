@@ -41,6 +41,7 @@ import java.net.BindException
 class CommandServer(
     private val port: Int,
     private val executor: CommandExecutor,
+    private val readDisplayGeometry: () -> DisplayGeometry? = { null },
 ) {
     private val lock = Any()
     private var started = false
@@ -68,7 +69,7 @@ class CommandServer(
                 var server: EmbeddedServer<*, *>? = null
                 try {
                     server = embeddedServer(CIO, host = "127.0.0.1", port = port) {
-                        helperApi(executor)
+                        helperApi(executor, readDisplayGeometry)
                     }
                     server.start(wait = false)
                     val shouldStop = synchronized(lock) {
@@ -152,12 +153,13 @@ class CommandServer(
  *
  * Routes are a thin layer: receive -> command -> [CommandExecutor] -> respond.
  *
- *   GET  /ping                     -> health (no auth)
+ *   GET  /ping                     -> health + live display geometry (no auth)
  *   GET  /tree[?system=1]          -> compact accessibility hierarchy text
  *   GET  /screenshot[?quality=]    -> original-size JPEG (full display)
  *   GET  /apps -> all visible installed applications with labels, without filtering or truncation
  *   GET  /state -> helper clock, keyboard visibility, and drained transient events
  *   POST /landing                  -> session-end cleanup
+ *   POST /action_boundary          -> mark host-dispatched action boundary for wait_transient
  *   POST /click_element           -> fresh selector lookup + tap
  *   POST /click_screen            -> explicit screen-coordinate tap or long-press
  *   POST /long_press_element      -> fresh selector lookup + long-press
@@ -169,7 +171,10 @@ class CommandServer(
  *   POST /key    {key}             -> home|back|recents|notifications
  *   POST /double_tap {x,y} /drag {x1,y1,x2,y2,duration?} /pinch {scale,x?,y?,duration?}
  */
-fun Application.helperApi(executor: CommandExecutor) {
+fun Application.helperApi(
+    executor: CommandExecutor,
+    readDisplayGeometry: () -> DisplayGeometry? = { null },
+) {
     install(ContentNegotiation) {
         json(HelperJson)
     }
@@ -201,7 +206,17 @@ fun Application.helperApi(executor: CommandExecutor) {
     }
     routing {
         get("/ping") {
-            call.respond(PingResponse(tokenSet = TokenStore.isSet))
+            val geometry = runCatching { readDisplayGeometry() }
+                .getOrNull()
+                ?.takeIf { it.width > 0 && it.height > 0 }
+            call.respond(
+                PingResponse(
+                    tokenSet = TokenStore.isSet,
+                    width = geometry?.width,
+                    height = geometry?.height,
+                    rotation = geometry?.rotation,
+                ),
+            )
         }
 
         get("/tree") {
@@ -241,6 +256,12 @@ fun Application.helperApi(executor: CommandExecutor) {
         post("/landing") {
             call.authed {
                 call.respondResult(executor.execute(HelperCommand.Landing))
+            }
+        }
+
+        post("/action_boundary") {
+            call.authed {
+                call.respondResult(executor.execute(HelperCommand.MarkActionBoundary))
             }
         }
 
@@ -340,7 +361,15 @@ private suspend fun ApplicationCall.respondResult(result: CommandResult) {
         is AppsResponse -> respond(result)
         is StateResponse -> respond(result)
         is TransientWaitResponse -> respond(result)
-        is TreeText -> respondText(result.text, ContentType.Text.Plain)
+        is TreeText -> {
+            val width = result.width
+            val height = result.height
+            if (width != null && height != null && width > 0 && height > 0) {
+                response.header("X-Tea-Width", width.toString())
+                response.header("X-Tea-Height", height.toString())
+            }
+            respondText(result.text, ContentType.Text.Plain)
+        }
         is ImageBytes -> {
             response.header("X-Tea-Width", result.width.toString())
             response.header("X-Tea-Height", result.height.toString())

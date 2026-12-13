@@ -76,6 +76,8 @@ internal object AccessibilityActions {
     internal data class FindOutcome(
         val matches: List<ElementMatch>,
         val anchorCount: Int? = null,
+        val width: Int = 0,
+        val height: Int = 0,
     )
 
     private data class CapturedNode(
@@ -87,7 +89,11 @@ internal object AccessibilityActions {
         val info: AnchorNodeInfo,
     )
 
-    internal fun findOutcome(service: AccessibilityService, selector: ElementSelector): FindOutcome {
+    internal fun findOutcome(
+        service: AccessibilityService,
+        selector: ElementSelector,
+        visibleOnly: Boolean = false,
+    ): FindOutcome {
         validate(selector)
         val matcher = SelectorMatcher(selector)
         val anchorQuery = selector.anchorText?.takeIf { it.isNotBlank() }
@@ -111,13 +117,19 @@ internal object AccessibilityActions {
                         node = root,
                         clip = clip,
                         matcher = matcher,
+                        visibleOnly = visibleOnly,
                         windowId = win?.id,
                         windowLayer = win?.layer,
                         windowIsInputMethod = win?.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD,
                         out = result,
                     )
                 }
-                return FindOutcome(matches = deduplicateElementMatches(result), anchorCount = null)
+                return FindOutcome(
+                    matches = deduplicateElementMatches(result),
+                    anchorCount = null,
+                    width = size.x,
+                    height = size.y,
+                )
             }
 
             val captured = mutableListOf<CapturedNode>()
@@ -130,6 +142,7 @@ internal object AccessibilityActions {
                         clip = clip,
                         matcher = matcher,
                         anchorMatcher = anchorMatcher,
+                        visibleOnly = visibleOnly,
                         windowId = win?.id,
                         windowLayer = win?.layer,
                         windowIsInputMethod = win?.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD,
@@ -138,7 +151,12 @@ internal object AccessibilityActions {
                 }
                 val infos = captured.map { it.info }
                 return when (val res = AnchorContainerResolver.resolve(infos, size.x, size.y)) {
-                    AnchorResolution.AnchorNotFound -> FindOutcome(matches = emptyList(), anchorCount = 0)
+                    AnchorResolution.AnchorNotFound -> FindOutcome(
+                        matches = emptyList(),
+                        anchorCount = 0,
+                        width = size.x,
+                        height = size.y,
+                    )
                     is AnchorResolution.Matched -> {
                         val out = ArrayList<ElementMatch>(res.targetIndices.size)
                         for (idx in res.targetIndices) {
@@ -154,7 +172,12 @@ internal object AccessibilityActions {
                                 ),
                             )
                         }
-                        FindOutcome(matches = deduplicateElementMatches(out), anchorCount = res.anchorCount)
+                        FindOutcome(
+                            matches = deduplicateElementMatches(out),
+                            anchorCount = res.anchorCount,
+                            width = size.x,
+                            height = size.y,
+                        )
                     }
                 }
             } finally {
@@ -239,7 +262,7 @@ internal object AccessibilityActions {
                 GhostNodeKey.from(
                     windowId = match.windowId,
                     className = match.node.className,
-                    text = match.node.rangeInfo?.current?.toString() ?: match.node.text,
+                    text = TreeDumper.textValue(match.node),
                     label = match.node.contentDescription,
                     resourceId = match.node.viewIdResourceName,
                     left = match.bounds.left,
@@ -343,7 +366,7 @@ internal object AccessibilityActions {
             selector = selector,
             timeoutMs = timeoutMs,
             find = {
-                val outcome = findOutcome(service, selector)
+                val outcome = findOutcome(service, selector, visibleOnly = true)
                 outcome.matches to outcome.anchorCount
             },
             describeMatch = ::describe,
@@ -552,7 +575,7 @@ internal object AccessibilityActions {
         val bits = buildList {
             node.className?.toString()?.takeIf(String::isNotBlank)?.let { add("class=$it") }
             node.viewIdResourceName?.takeIf(String::isNotBlank)?.let { add("id=$it") }
-            node.text?.toString()?.takeIf(String::isNotBlank)?.let { add("text=\"$it\"") }
+            TreeDumper.textValue(node)?.takeIf(String::isNotBlank)?.let { add("text=\"$it\"") }
             node.contentDescription?.toString()?.takeIf(String::isNotBlank)?.let { add("label=\"$it\"") }
             add("bounds=[${bounds.left},${bounds.top}][${bounds.right},${bounds.bottom}]")
         }
@@ -576,13 +599,14 @@ internal object AccessibilityActions {
         node: AccessibilityNodeInfo,
         clip: Rect,
         matcher: SelectorMatcher,
+        visibleOnly: Boolean,
         windowId: Int?,
         windowLayer: Int?,
         windowIsInputMethod: Boolean,
         out: MutableList<ElementMatch>,
     ) {
         val viewport = NodeViewport(node, clip)
-        if (node.isVisibleToUser && matcher.matches(node)) {
+        if (node.isVisibleToUser && viewport.hasMatchableGeometry(visibleOnly) && matcher.matches(node)) {
             out += ElementMatch(
                 node = node.copyCompat(),
                 viewport = viewport,
@@ -592,7 +616,16 @@ internal object AccessibilityActions {
             )
         }
         node.forEachVisibleChild { child ->
-            visit(child, viewport.childClip, matcher, windowId, windowLayer, windowIsInputMethod, out)
+            visit(
+                node = child,
+                clip = viewport.childClip,
+                matcher = matcher,
+                visibleOnly = visibleOnly,
+                windowId = windowId,
+                windowLayer = windowLayer,
+                windowIsInputMethod = windowIsInputMethod,
+                out = out,
+            )
         }
     }
 
@@ -602,6 +635,7 @@ internal object AccessibilityActions {
         clip: Rect,
         matcher: SelectorMatcher,
         anchorMatcher: FieldMatcher,
+        visibleOnly: Boolean,
         windowId: Int?,
         windowLayer: Int?,
         windowIsInputMethod: Boolean,
@@ -609,14 +643,15 @@ internal object AccessibilityActions {
     ) {
         val viewport = NodeViewport(node, clip)
         val idx = out.size
-        val visible = node.isVisibleToUser
-        val isAnchor = visible && (anchorMatcher.matches(node.text) || anchorMatcher.matches(node.contentDescription))
+        val visible = node.isVisibleToUser && viewport.hasMatchableGeometry(visibleOnly)
+        val isAnchor = visible && (anchorMatcher.matches(TreeDumper.textValue(node)) || anchorMatcher.matches(node.contentDescription))
         val isTarget = visible && matcher.matches(node)
+        val containerRect = if (viewport.bounds.isEmpty) viewport.rawBounds else viewport.bounds
         val bounds = BoundsBox(
-            viewport.bounds.left,
-            viewport.bounds.top,
-            viewport.bounds.right,
-            viewport.bounds.bottom,
+            containerRect.left,
+            containerRect.top,
+            containerRect.right,
+            containerRect.bottom,
         )
         out.add(
             CapturedNode(
@@ -643,6 +678,7 @@ internal object AccessibilityActions {
                 clip = viewport.childClip,
                 matcher = matcher,
                 anchorMatcher = anchorMatcher,
+                visibleOnly = visibleOnly,
                 windowId = windowId,
                 windowLayer = windowLayer,
                 windowIsInputMethod = windowIsInputMethod,
@@ -679,7 +715,7 @@ internal object AccessibilityActions {
         fun walk(node: AccessibilityNodeInfo) {
             if (seen++ > 4000) return
             if (node.isVisibleToUser) {
-                val text = node.text?.toString()?.takeIf { it.isNotBlank() }
+                val text = TreeDumper.textValue(node)?.takeIf { it.isNotBlank() }
                 val label = node.contentDescription?.toString()?.takeIf { it.isNotBlank() }
                 val id = node.viewIdResourceName.orEmpty()
                 for ((field, value) in listOf("text" to text, "label" to label)) {
@@ -844,7 +880,7 @@ private class SelectorMatcher(selector: ElementSelector) {
 
     fun matches(node: AccessibilityNodeInfo): Boolean =
         id.matches(node.viewIdResourceName) &&
-            text.matches(node.text) &&
+            text.matches(TreeDumper.textValue(node)) &&
             label.matches(node.contentDescription) &&
             elementType.matchesClassName(node.className)
 }

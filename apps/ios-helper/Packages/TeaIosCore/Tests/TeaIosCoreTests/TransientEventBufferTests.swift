@@ -42,6 +42,29 @@ final class TransientEventBufferTests: XCTestCase {
         XCTAssertEqual(buffer.drainUnseenEvents(nowUptime: 13.1).map(\.text), ["Saved"])
     }
 
+    func testMarkActionBoundaryClearsStaleActiveBannerTextsWithoutIntermediateEmptySample() throws {
+        let buffer = TransientEventBuffer(ttlSec: 30, dedupeSec: 6, maxEvents: 80, lookbackSec: 2)
+        buffer.recordObservations(keyboardVisible: false, banners: ["Saved"], nowUptime: 10.0, nowEpochMs: 1000)
+        XCTAssertEqual(buffer.drainUnseenEvents(nowUptime: 10.1).map(\.text), ["Saved"])
+
+        // Unsampled /state poll (banners: nil) leaves activeBannerTexts populated until action boundary.
+        buffer.recordObservations(keyboardVisible: nil, banners: nil, nowUptime: 10.8, nowEpochMs: 1800)
+
+        // Marking action boundary advances floor seq AND clears activeBannerTexts without requiring banners: [].
+        buffer.markActionBoundary(nowUptime: 11.0)
+
+        // Pre-boundary banner within 2s lookback must NOT match after action boundary.
+        XCTAssertNil(
+            try buffer.findMatchingEvent(mode: .contains, pattern: "Saved", nowUptime: 11.2)
+        )
+
+        // Same banner text re-appearing after the action boundary re-emits and matches findMatchingEvent.
+        buffer.recordObservations(keyboardVisible: false, banners: ["Saved"], nowUptime: 11.5, nowEpochMs: 2500)
+        let hit = try buffer.findMatchingEvent(mode: .contains, pattern: "Saved", nowUptime: 11.6)
+        XCTAssertEqual(hit?.text, "Saved")
+        XCTAssertEqual(buffer.drainUnseenEvents(nowUptime: 11.6).map(\.text), ["Saved"])
+    }
+
     func testTtlEvictionRingCapacityAndLookbackMatching() throws {
         let buffer = TransientEventBuffer(ttlSec: 30, dedupeSec: 6, maxEvents: 80, lookbackSec: 2)
         for i in 0..<95 {
@@ -124,14 +147,62 @@ final class TransientEventBufferTests: XCTestCase {
             XCTAssertEqual((err as? HelperCommandError)?.code, .invalidSelector)
         }
 
-        // 200-char cap and clear() reset.
+        // Long banner text (>200 chars) is preserved verbatim without truncation, and clear() resets buffer.
         let longText = String(repeating: "a", count: 250)
         buffer.recordObservations(keyboardVisible: false, banners: [longText], nowUptime: 31.0, nowEpochMs: 22_000)
         let drained = buffer.drainUnseenEvents(nowUptime: 31.1)
-        XCTAssertEqual(drained.last?.text.count, 200)
-        XCTAssertTrue(drained.last?.text.hasSuffix("…") ?? false)
+        XCTAssertEqual(drained.last?.text, longText)
+        XCTAssertFalse(drained.last?.text.hasSuffix("…") ?? true)
 
         buffer.clear()
         XCTAssertNil(try buffer.findMatchingEvent(mode: .contains, pattern: "987654", nowUptime: 31.2, enforceLookback: false))
+    }
+
+    func testAppChangedTransitionEmissionSameAppSuppressionClearResetAndRoundTrip() {
+        let buffer = TransientEventBuffer()
+
+        // First observed foreground app establishes baseline without emitting app_changed.
+        buffer.recordObservations(activeBundleId: "com.demo.alpha", keyboardVisible: nil, banners: nil, nowUptime: 10.0, nowEpochMs: 1000)
+        XCTAssertTrue(buffer.drainUnseenEvents(nowUptime: 10.1).isEmpty)
+
+        // Same app (even with surrounding whitespace) emits nothing.
+        buffer.recordObservations(activeBundleId: " com.demo.alpha ", keyboardVisible: nil, banners: nil, nowUptime: 11.0, nowEpochMs: 2000)
+        XCTAssertTrue(buffer.drainUnseenEvents(nowUptime: 11.1).isEmpty)
+
+        // Nil or blank activeBundleId preserves lastActiveBundleId without emitting.
+        buffer.recordObservations(activeBundleId: nil, keyboardVisible: nil, banners: nil, nowUptime: 11.5, nowEpochMs: 2500)
+        buffer.recordObservations(activeBundleId: "   ", keyboardVisible: nil, banners: nil, nowUptime: 11.6, nowEpochMs: 2600)
+        XCTAssertTrue(buffer.drainUnseenEvents(nowUptime: 11.7).isEmpty)
+
+        // Transition A -> B emits app_changed.
+        buffer.recordObservations(activeBundleId: "com.demo.beta", keyboardVisible: nil, banners: nil, nowUptime: 12.0, nowEpochMs: 3000)
+        let toBeta = buffer.drainUnseenEvents(nowUptime: 12.1)
+        XCTAssertEqual(toBeta.count, 1)
+        XCTAssertEqual(toBeta[0].kind, "app_changed")
+        XCTAssertEqual(toBeta[0].pkg, "com.demo.beta")
+        XCTAssertEqual(toBeta[0].text, "com.demo.alpha -> com.demo.beta")
+        XCTAssertEqual(toBeta[0].epoch_ms, 3000)
+
+        // Round-trip B -> A emits app_changed.
+        buffer.recordObservations(activeBundleId: "com.demo.alpha", keyboardVisible: nil, banners: nil, nowUptime: 13.0, nowEpochMs: 4000)
+        let backToAlpha = buffer.drainUnseenEvents(nowUptime: 13.1)
+        XCTAssertEqual(backToAlpha.count, 1)
+        XCTAssertEqual(backToAlpha[0].kind, "app_changed")
+        XCTAssertEqual(backToAlpha[0].pkg, "com.demo.alpha")
+        XCTAssertEqual(backToAlpha[0].text, "com.demo.beta -> com.demo.alpha")
+        XCTAssertEqual(backToAlpha[0].epoch_ms, 4000)
+
+        // clear() resets lastActiveBundleId so the first app observed afterward does not emit a stale transition.
+        buffer.clear()
+        buffer.recordObservations(activeBundleId: "com.demo.gamma", keyboardVisible: nil, banners: nil, nowUptime: 14.0, nowEpochMs: 5000)
+        XCTAssertTrue(buffer.drainUnseenEvents(nowUptime: 14.1).isEmpty)
+
+        // Subsequent transition after clear() works normally.
+        buffer.recordObservations(activeBundleId: "com.demo.delta", keyboardVisible: nil, banners: nil, nowUptime: 15.0, nowEpochMs: 6000)
+        let afterClear = buffer.drainUnseenEvents(nowUptime: 15.1)
+        XCTAssertEqual(afterClear.count, 1)
+        XCTAssertEqual(afterClear[0].kind, "app_changed")
+        XCTAssertEqual(afterClear[0].pkg, "com.demo.delta")
+        XCTAssertEqual(afterClear[0].text, "com.demo.gamma -> com.demo.delta")
     }
 }

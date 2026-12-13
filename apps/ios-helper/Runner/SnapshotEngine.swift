@@ -10,9 +10,8 @@ internal func isFiniteRect(_ rect: CGRect) -> Bool {
 }
 
 /// Converts `XCUIElementSnapshot` trees returned by `TEAWDABridge` (`WebDriverAgentLib`)
-/// into `TeaIosCore.IosUiNode` with Maestro 3-signal cross-process offsets.
-/// IPC snapshot parameter bounds (`maxDepth`, `maxChildren`, `maxArrayCount`) are managed
-/// solely by `WebDriverAgentLib` via `TEAWDABridge.configure(...)`.
+/// into `TeaIosCore.IosUiNode` using WDA's `FBElementTypeTransformer`, preserving
+/// `ownerPid`, `windowContextID`, `isMainWindow`, and Maestro 3-signal cross-process offsets.
 @MainActor
 internal final class SnapshotEngine {
     internal struct ConversionState {
@@ -33,7 +32,8 @@ internal final class SnapshotEngine {
         depth: Int,
         state: inout ConversionState,
         deadline: Date,
-        parentWindowContextID: Double?
+        parentWindowContextID: Int64? = nil,
+        parentOwnerPid: Int32? = nil
     ) -> IosUiNode? {
         if depth > SnapshotPolicy.maxTreeDepth {
             state.recordTruncation(reason: "depth")
@@ -60,20 +60,27 @@ internal final class SnapshotEngine {
             )
             : .zero
 
-        let typeName = Self.elementTypeName(snapshot.elementType)
+        let typeName = TEAWDABridge.shortElementTypeName(snapshot.elementType)
         let identifier = nonEmpty(snapshot.identifier)
+        let uid = nonEmpty(TEAWDABridge.uidForSnapshot(snapshot))
+
+        let rawPid = TEAWDABridge.processIdentifierForSnapshot(snapshot)
+        let effectiveOwnerPid: Int32? = rawPid > 0 ? rawPid : parentOwnerPid
 
         // Maestro three-signal cross-process window offset:
         // `windowContextID` transition + remote subtree (`isRemote`) + finite `visibleFrame`.
-        let windowContextID = kvcDouble(snapshot, "windowContextID") ?? 0
+        let rawWindowContextID = kvcWindowContextID(snapshot)
+        let effectiveWindowContextID = rawWindowContextID ?? parentWindowContextID
         let localOffset = frameFinite
             ? crossProcessWindowOffset(
                 snapshot: snapshot,
                 rawFramePt: framePt,
                 parentWindowContextID: parentWindowContextID,
-                windowContextID: windowContextID
+                windowContextID: rawWindowContextID
             )
             : nil
+
+        let isMainWindow = (typeName == "Window") && kvcBool(snapshot, "isMainWindow")
 
         var children: [IosUiNode] = []
         let rawChildren = snapshot.children
@@ -93,7 +100,8 @@ internal final class SnapshotEngine {
                     depth: depth + 1,
                     state: &state,
                     deadline: deadline,
-                    parentWindowContextID: windowContextID
+                    parentWindowContextID: effectiveWindowContextID,
+                    parentOwnerPid: effectiveOwnerPid
                 ) {
                     children.append(convertedChild)
                 }
@@ -116,9 +124,13 @@ internal final class SnapshotEngine {
             frame: framePt,
             isEnabled: snapshot.isEnabled,
             isSelected: snapshot.isSelected,
-            hasFocus: snapshotHasKeyboardFocus(snapshot),
+            hasFocus: kvcBool(snapshot, "hasKeyboardFocus"),
             isVisible: isVisible,
             crossProcessWindowOffset: localOffset,
+            uid: uid,
+            ownerPid: effectiveOwnerPid,
+            windowContextID: effectiveWindowContextID,
+            isMainWindow: isMainWindow,
             children: children
         )
     }
@@ -128,12 +140,13 @@ internal final class SnapshotEngine {
     private func crossProcessWindowOffset(
         snapshot: any XCUIElementSnapshot,
         rawFramePt: IosRectPt,
-        parentWindowContextID: Double?,
-        windowContextID: Double
+        parentWindowContextID: Int64?,
+        windowContextID: Int64?
     ) -> IosPointPt? {
         guard let parentWindowContextID,
-              parentWindowContextID != 0,
-              windowContextID != 0,
+              let windowContextID,
+              parentWindowContextID > 0,
+              windowContextID > 0,
               parentWindowContextID != windowContextID,
               containsRemoteSubtree(snapshot),
               let visibleRect = snapshotVisibleFrame(snapshot)
@@ -150,17 +163,8 @@ internal final class SnapshotEngine {
     }
 
     private func containsRemoteSubtree(_ snapshot: any XCUIElementSnapshot) -> Bool {
-        if isRemoteSnapshot(snapshot) { return true }
-        return snapshot.children.contains(where: isRemoteSnapshot)
-    }
-
-    private func isRemoteSnapshot(_ snapshot: any XCUIElementSnapshot) -> Bool {
-        guard let obj = snapshot as? NSObject,
-              obj.responds(to: NSSelectorFromString("isRemote"))
-        else {
-            return false
-        }
-        return (obj.value(forKey: "isRemote") as? NSNumber)?.boolValue ?? false
+        if kvcBool(snapshot, "isRemote") { return true }
+        return snapshot.children.contains { kvcBool($0, "isRemote") }
     }
 
     private func snapshotVisibleFrame(_ snapshot: any XCUIElementSnapshot) -> CGRect? {
@@ -174,22 +178,24 @@ internal final class SnapshotEngine {
         return isFiniteRect(rect) ? rect : nil
     }
 
-    private func snapshotHasKeyboardFocus(_ snapshot: any XCUIElementSnapshot) -> Bool {
-        guard let obj = snapshot as? NSObject,
-              obj.responds(to: NSSelectorFromString("hasKeyboardFocus"))
-        else {
-            return false
-        }
-        return (obj.value(forKey: "hasKeyboardFocus") as? NSNumber)?.boolValue ?? false
-    }
-
-    private func kvcDouble(_ snapshot: any XCUIElementSnapshot, _ key: String) -> Double? {
+    private func kvcBool(_ snapshot: any XCUIElementSnapshot, _ key: String) -> Bool {
         guard let obj = snapshot as? NSObject,
               obj.responds(to: NSSelectorFromString(key))
         else {
+            return false
+        }
+        return (obj.value(forKey: key) as? NSNumber)?.boolValue ?? false
+    }
+
+    private func kvcWindowContextID(_ snapshot: any XCUIElementSnapshot) -> Int64? {
+        guard let obj = snapshot as? NSObject,
+              obj.responds(to: NSSelectorFromString("windowContextID")),
+              let num = obj.value(forKey: "windowContextID") as? NSNumber
+        else {
             return nil
         }
-        return (obj.value(forKey: key) as? NSNumber)?.doubleValue
+        let value = Int64(num.uint32Value)
+        return value > 0 ? value : nil
     }
 
     private func nonEmpty(_ value: String?) -> String? {
@@ -212,94 +218,5 @@ internal final class SnapshotEngine {
             return boolVal ? "1" : "0"
         }
         return String(describing: raw)
-    }
-
-    private static func elementTypeName(_ type: XCUIElement.ElementType) -> String {
-        switch type {
-        case .any: return "Any"
-        case .other: return "Other"
-        case .application: return "Application"
-        case .group: return "Group"
-        case .window: return "Window"
-        case .sheet: return "Sheet"
-        case .drawer: return "Drawer"
-        case .alert: return "Alert"
-        case .dialog: return "Dialog"
-        case .button: return "Button"
-        case .radioButton: return "RadioButton"
-        case .radioGroup: return "RadioGroup"
-        case .checkBox: return "CheckBox"
-        case .disclosureTriangle: return "DisclosureTriangle"
-        case .popUpButton: return "PopUpButton"
-        case .comboBox: return "ComboBox"
-        case .menuButton: return "MenuButton"
-        case .toolbarButton: return "ToolbarButton"
-        case .popover: return "Popover"
-        case .keyboard: return "Keyboard"
-        case .key: return "Key"
-        case .navigationBar: return "NavigationBar"
-        case .tabBar: return "TabBar"
-        case .tabGroup: return "TabGroup"
-        case .toolbar: return "Toolbar"
-        case .statusBar: return "StatusBar"
-        case .table: return "Table"
-        case .tableRow: return "TableRow"
-        case .tableColumn: return "TableColumn"
-        case .outline: return "Outline"
-        case .outlineRow: return "OutlineRow"
-        case .browser: return "Browser"
-        case .collectionView: return "CollectionView"
-        case .slider: return "Slider"
-        case .pageIndicator: return "PageIndicator"
-        case .progressIndicator: return "ProgressIndicator"
-        case .activityIndicator: return "ActivityIndicator"
-        case .segmentedControl: return "SegmentedControl"
-        case .picker: return "Picker"
-        case .pickerWheel: return "PickerWheel"
-        case .switch: return "Switch"
-        case .toggle: return "Toggle"
-        case .link: return "Link"
-        case .image: return "Image"
-        case .icon: return "Icon"
-        case .searchField: return "SearchField"
-        case .scrollView: return "ScrollView"
-        case .scrollBar: return "ScrollBar"
-        case .staticText: return "StaticText"
-        case .textField: return "TextField"
-        case .secureTextField: return "SecureTextField"
-        case .datePicker: return "DatePicker"
-        case .textView: return "TextView"
-        case .menu: return "Menu"
-        case .menuItem: return "MenuItem"
-        case .menuBar: return "MenuBar"
-        case .menuBarItem: return "MenuBarItem"
-        case .map: return "Map"
-        case .webView: return "WebView"
-        case .incrementArrow: return "IncrementArrow"
-        case .decrementArrow: return "DecrementArrow"
-        case .timeline: return "Timeline"
-        case .ratingIndicator: return "RatingIndicator"
-        case .valueIndicator: return "ValueIndicator"
-        case .splitGroup: return "SplitGroup"
-        case .splitter: return "Splitter"
-        case .relevanceIndicator: return "RelevanceIndicator"
-        case .colorWell: return "ColorWell"
-        case .helpTag: return "HelpTag"
-        case .matte: return "Matte"
-        case .dockItem: return "DockItem"
-        case .ruler: return "Ruler"
-        case .rulerMarker: return "RulerMarker"
-        case .grid: return "Grid"
-        case .levelIndicator: return "LevelIndicator"
-        case .cell: return "Cell"
-        case .layoutArea: return "LayoutArea"
-        case .layoutItem: return "LayoutItem"
-        case .handle: return "Handle"
-        case .stepper: return "Stepper"
-        case .tab: return "Tab"
-        case .touchBar: return "TouchBar"
-        case .statusItem: return "StatusItem"
-        @unknown default: return "Other"
-        }
     }
 }

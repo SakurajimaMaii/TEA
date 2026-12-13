@@ -65,6 +65,7 @@ function createAbortAwareProvider(opts?: {
       supportedKeys: ["home", "enter", "backspace", "paste", "back", "recents", "notifications"],
       supportsAppEntry: true,
       supportsInputAppend: true,
+      supportsElementRef: false,
     }),
     async prepare(): Promise<PrepareResult> {
       const sig = currentAbortSignal();
@@ -990,6 +991,60 @@ describe("end-to-end cancellation, queuing, and error formatting", () => {
       expect(replaceRes.isError).toBe(true);
       expect(textOf(replaceRes)).toContain("[timeout]");
       expect(server.sessions.getActive()).toBeNull();
+    } finally {
+      await server.dispose();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("cleans up newly started session if preflight is aborted during provider.runtimeInfo() (A1 Ruling #6)", async () => {
+    const tmp = createTestWorkspace();
+    const runtimeEntered = createDeferred<void>();
+    const baseProvider = createAbortAwareProvider();
+    const provider: DeviceProvider = {
+      ...baseProvider,
+      platform: "ios-simulator",
+      async runtimeInfo() {
+        const sig = currentAbortSignal();
+        runtimeEntered.resolve();
+        await new Promise<void>((_, reject) => {
+          if (sig?.aborted) {
+            reject(DeviceError.timeout("runtimeInfo cancelled"));
+            return;
+          }
+          sig?.addEventListener("abort", () => reject(DeviceError.timeout("runtimeInfo cancelled")), {
+            once: true,
+          });
+        });
+        return { hardwareKeyboardConnected: true };
+      },
+    };
+
+    const server = new TeaServer({
+      sessions: new SessionManager(() => provider),
+    });
+    const tools = createDirectToolHandlers(server);
+
+    try {
+      const ac = new AbortController();
+      const prePromise = tools.get("preflight")!(
+        {
+          platform: "ios-simulator",
+          goal: "Cancel preflight during runtimeInfo",
+          workspace_root: tmp,
+        },
+        ac.signal,
+      );
+      await runtimeEntered.promise;
+      const startedSession = server.sessions.getActive();
+      expect(startedSession).not.toBeNull();
+
+      ac.abort();
+      const res = await prePromise;
+      expect(res.isError).toBe(true);
+      expect(textOf(res)).toContain("[timeout]");
+      expect(server.sessions.getActive()).toBeNull();
+      expect(startedSession!.closed).toBe(true);
     } finally {
       await server.dispose();
       fs.rmSync(tmp, { recursive: true, force: true });

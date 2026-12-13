@@ -1,5 +1,7 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,12 +9,19 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DevicectlClient, PhysicalIosDevice } from "../src/device/ios/device/devicectl.js";
 import type { ResignedRunnerResult } from "../src/device/ios/device/resigner.js";
 import {
+  SHA256SUMS_FILENAME,
+  getTeaPackageVersion,
+  resolvePrebuiltSimulatorReleaseDir,
+  simulatorReleaseAssetName,
+} from "../src/device/ios/release-assets.js";
+import {
   type HelperSetupDeps,
   runHelperSetup,
   setupAndroidHelper,
   setupIosDeviceHelper,
   setupIosSimulatorHelper,
 } from "../src/device/setup.js";
+import { buildStoreZip } from "./helpers/zip-fixture.js";
 
 const tempDirs: string[] = [];
 function makeTempDir(prefix: string): string {
@@ -247,6 +256,166 @@ describe("Unified 3-platform helper setup engine (Scheme A)", () => {
     expect(streamingCalls[0]!.args).toContain("--force");
   });
 
+  it("setupIosSimulatorHelper downloads verified GitHub Release zip for zero-source users and when TEA_RELEASE_BASE_URL / fromRelease is set, preferring Release-iphonesimulator", async () => {
+    const tmp = makeTempDir("tea-setup-sim-release-");
+    const homeDir = path.join(tmp, "home");
+    const version = getTeaPackageVersion();
+    const assetName = simulatorReleaseAssetName(version);
+    const zipBytes = buildStoreZip({
+      "Build/Products/TeaHelperUITests_iphonesimulator.xctestrun": "<plist>release</plist>\n",
+      "Build/Products/Release-iphonesimulator/TeaHelperHost.app/Info.plist": "<plist>host</plist>\n",
+      "Build/Products/Release-iphonesimulator/TeaHelperUITests-Runner.app/Info.plist": "<plist>runner</plist>\n",
+    });
+    const zipSha = createHash("sha256").update(zipBytes).digest("hex");
+
+    let zipHits = 0;
+    const srv = http.createServer((req, res) => {
+      if (req.url === `/${SHA256SUMS_FILENAME}`) {
+        res.writeHead(200, { "Content-Type": "text/plain" });
+        res.end(`${zipSha}  ${assetName}\n`);
+        return;
+      }
+      if (req.url === `/${assetName}`) {
+        zipHits += 1;
+        res.writeHead(200, { "Content-Type": "application/zip" });
+        res.end(zipBytes);
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve, reject) => {
+      srv.once("error", reject);
+      srv.listen(0, "127.0.0.1", () => resolve());
+    });
+    const addr = srv.address() as { port: number };
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    const bootedJson = JSON.stringify({
+      devices: {
+        "com.apple.CoreSimulator.SimRuntime.iOS-26-0": [
+          { udid: "SIM-REL-1", name: "iPhone 17 Pro", state: "Booted", isAvailable: true },
+        ],
+      },
+    });
+
+    try {
+      const streamingCalls: Array<{ cmd: string; args: string[] }> = [];
+      const baseDeps: Partial<HelperSetupDeps> = {
+        homeDir: () => homeDir,
+        cwd: () => path.join(tmp, "empty-cwd"),
+        arch: () => "arm64",
+        execFile: async (file, args) => {
+          if (file === "xcrun" && args[0] === "simctl" && args[1] === "list") {
+            return { success: true, stdout: bootedJson, stderr: "" };
+          }
+          if (file === "xcrun" && args[0] === "simctl" && args[1] === "get_app_container") {
+            return { success: true, stdout: "/path/to/Runner.app\n", stderr: "" };
+          }
+          return { success: false, stdout: "", stderr: `unexpected: ${file} ${args.join(" ")}` };
+        },
+        runStreaming: async (cmd, args) => {
+          streamingCalls.push({ cmd, args: [...args] });
+          return { success: true, code: 0, output: "ok\n" };
+        },
+      };
+
+      // 1. Inside repo checkout with TEA_RELEASE_BASE_URL set -> downloads Release zip instead of running build-simulator.sh
+      const logs1: string[] = [];
+      const res1 = await setupIosSimulatorHelper(
+        { log: (l) => logs1.push(l) },
+        { ...baseDeps, env: () => ({ TEA_RELEASE_BASE_URL: baseUrl }) },
+      );
+      expect(res1.device).toBe("SIM-REL-1");
+      expect(zipHits).toBe(1);
+      expect(streamingCalls.map((c) => c.cmd)).toEqual(["xcrun", "xcrun"]);
+      expect(streamingCalls[0]!.args[3]).toContain(
+        path.join("Release-iphonesimulator", "TeaHelperHost.app"),
+      );
+      expect(streamingCalls[1]!.args[3]).toContain(
+        path.join("Release-iphonesimulator", "TeaHelperUITests-Runner.app"),
+      );
+      expect(logs1.some((l) => l.includes("Downloading SHA256SUMS.txt"))).toBe(true);
+      expect(logs1.some((l) => l.includes("Verified SHA-256"))).toBe(true);
+
+      // 2. Second run without --force reuses cached prebuilt release dir (zero re-download)
+      streamingCalls.length = 0;
+      await setupIosSimulatorHelper(
+        { fromRelease: true, log: () => {} },
+        { ...baseDeps, env: () => ({ TEA_RELEASE_BASE_URL: baseUrl }) },
+      );
+      expect(zipHits).toBe(1);
+      expect(streamingCalls.map((c) => c.cmd)).toEqual(["xcrun", "xcrun"]);
+
+      // 3. --force with fromRelease re-downloads from Release
+      streamingCalls.length = 0;
+      await setupIosSimulatorHelper(
+        { fromRelease: true, force: true, log: () => {} },
+        { ...baseDeps, env: () => ({ TEA_RELEASE_BASE_URL: baseUrl }) },
+      );
+      expect(zipHits).toBe(2);
+      expect(streamingCalls.map((c) => c.cmd)).toEqual(["xcrun", "xcrun"]);
+
+      // 4. Zero-source user (no build-simulator.sh anywhere, no TEA_RELEASE_BASE_URL, no fromRelease):
+      // automatically chooses Release download path (verified via mock downloadSimulatorRelease)
+      const zeroHome = path.join(tmp, "zero-home");
+      const releaseDir = resolvePrebuiltSimulatorReleaseDir(zeroHome, version);
+      const mockDownload = vi.fn(async () => {
+        const productsDir = path.join(releaseDir, "Build", "Products");
+        const relSim = path.join(productsDir, "Release-iphonesimulator");
+        fs.mkdirSync(path.join(relSim, "TeaHelperHost.app"), { recursive: true });
+        fs.mkdirSync(path.join(relSim, "TeaHelperUITests-Runner.app"), { recursive: true });
+        const xctestrunPath = path.join(productsDir, "TeaHelper.xctestrun");
+        fs.writeFileSync(xctestrunPath, "<plist/>");
+        return {
+          xctestrunPath,
+          cacheDir: releaseDir,
+          productsDir,
+          version,
+          sha256: zipSha,
+          assetUrl: `${baseUrl}/${assetName}`,
+        };
+      });
+      streamingCalls.length = 0;
+      await setupIosSimulatorHelper(
+        { log: () => {} },
+        {
+          ...baseDeps,
+          homeDir: () => zeroHome,
+          env: () => ({}),
+          stat: async (p) => {
+            if (p.endsWith("build-simulator.sh")) {
+              const err = new Error(`ENOENT: ${p}`) as NodeJS.ErrnoException;
+              err.code = "ENOENT";
+              throw err;
+            }
+            return fs.promises.stat(p);
+          },
+          downloadSimulatorRelease: mockDownload,
+        },
+      );
+      expect(mockDownload).toHaveBeenCalledTimes(1);
+      expect(streamingCalls.map((c) => c.cmd)).toEqual(["xcrun", "xcrun"]);
+
+      // 5. Explicit TEA_IOS_HELPER_CACHE_DIR with ready .xctestrun reuses it without downloading or building
+      mockDownload.mockClear();
+      streamingCalls.length = 0;
+      await setupIosSimulatorHelper(
+        { log: () => {} },
+        {
+          ...baseDeps,
+          homeDir: () => zeroHome,
+          env: () => ({ TEA_IOS_HELPER_CACHE_DIR: releaseDir }),
+          downloadSimulatorRelease: mockDownload,
+        },
+      );
+      expect(mockDownload).not.toHaveBeenCalled();
+      expect(streamingCalls.map((c) => c.cmd)).toEqual(["xcrun", "xcrun"]);
+    } finally {
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
+  });
+
   it("setupIosDeviceHelper resigns, installs, and rebuilds via build-device-unsigned.sh --force when --force is passed without explicit --ipa", async () => {
     const tmp = makeTempDir("tea-setup-dev-");
     const helperRoot = path.join(tmp, "apps", "ios-helper");
@@ -401,26 +570,33 @@ describe("Unified 3-platform helper setup engine (Scheme A)", () => {
     expect(installApp).toHaveBeenCalledTimes(1);
   });
 
-  it("skills/tea/scripts/setup-helper.mjs supports --help, --flag=value, strict --mcp-dist, and rejects invalid --platform", () => {
+  it("skills/tea/scripts/setup-helper.mjs supports --help, --from-release, --flag=value, strict --mcp-dist, and rejects unreleased/invalid --platform", () => {
     const here = path.dirname(fileURLToPath(import.meta.url));
     const scriptPath = path.resolve(here, "..", "..", "skills", "tea", "scripts", "setup-helper.mjs");
     const helpOut = execFileSync(process.execPath, [scriptPath, "--help"], { encoding: "utf8" });
     expect(helpOut).toContain("-p, --platform <name>");
+    expect(helpOut).toContain("android | ios-simulator");
+    expect(helpOut).toContain("--from-release");
     expect(helpOut).toContain("-f, --force");
+    expect(helpOut).not.toContain("ios-device");
+    expect(helpOut).not.toContain("--ipa");
+    expect(helpOut).not.toContain("--profile");
 
-    // Invalid --platform fails non-zero
-    let failedInvalidPlatform = false;
-    try {
-      execFileSync(process.execPath, [scriptPath, "--platform=bogus"], {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-    } catch (err) {
-      failedInvalidPlatform = true;
-      const stderr = String((err as { stderr?: unknown }).stderr ?? "");
-      expect(stderr).toContain("--platform must be one of");
+    // Invalid and unreleased ios-device --platform values fail non-zero
+    for (const badPlatform of ["bogus", "ios-device"]) {
+      let failedInvalidPlatform = false;
+      try {
+        execFileSync(process.execPath, [scriptPath, `--platform=${badPlatform}`], {
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+      } catch (err) {
+        failedInvalidPlatform = true;
+        const stderr = String((err as { stderr?: unknown }).stderr ?? "");
+        expect(stderr).toContain("--platform must be one of: android, ios-simulator");
+      }
+      expect(failedInvalidPlatform).toBe(true);
     }
-    expect(failedInvalidPlatform).toBe(true);
 
     // Explicit invalid --mcp-dist fails fast without silently falling back to repo dist
     let failedBadDist = false;

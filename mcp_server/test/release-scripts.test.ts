@@ -60,7 +60,7 @@ describe("release-utils.mjs release invariants", () => {
       const apkPath = path.join(tmp, "app-release.apk");
       fs.writeFileSync(apkPath, "fake-signed-apk-bytes");
 
-      const { apkOut, skillsZipOut, checksumsOut } = buildReleaseBundle({
+      const { apkOut, iosSimulatorZipOut, skillsZipOut, checksumsOut } = buildReleaseBundle({
         repoRoot: repoDir,
         version: "0.1.0",
         apkPath,
@@ -68,6 +68,7 @@ describe("release-utils.mjs release invariants", () => {
       });
 
       expect(path.basename(apkOut)).toBe("tea-android-helper-v0.1.0.apk");
+      expect(iosSimulatorZipOut).toBeUndefined();
       expect(path.basename(skillsZipOut)).toBe("tea-skills-v0.1.0.zip");
       expect(path.basename(checksumsOut)).toBe("SHA256SUMS.txt");
 
@@ -89,8 +90,85 @@ describe("release-utils.mjs release invariants", () => {
       const apkSha = createHash("sha256").update(fs.readFileSync(apkOut)).digest("hex");
       const zipSha = createHash("sha256").update(fs.readFileSync(skillsZipOut)).digest("hex");
       const checksums = fs.readFileSync(checksumsOut, "utf8");
+      const checksumLines = checksums.trim().split("\n");
+      expect(checksumLines).toHaveLength(2);
       expect(checksums).toContain(`${apkSha}  tea-android-helper-v0.1.0.apk`);
       expect(checksums).toContain(`${zipSha}  tea-skills-v0.1.0.zip`);
+      expect(checksums).not.toContain("tea-ios-helper-simulator-");
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("buildReleaseBundle copies iosSimulatorZipPath and records its SHA-256 in SHA256SUMS.txt", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-release-ios-bundle-"));
+    try {
+      const repoDir = path.join(tmp, "repo");
+      const outDir = path.join(tmp, "out");
+      fs.mkdirSync(path.join(repoDir, "skills", "tea"), { recursive: true });
+      fs.mkdirSync(path.join(repoDir, "skills", "tea-archive"), { recursive: true });
+      fs.writeFileSync(path.join(repoDir, "skills", "tea", "SKILL.md"), "# tea\n");
+      fs.writeFileSync(path.join(repoDir, "skills", "tea-archive", "SKILL.md"), "# archive\n");
+
+      const apkPath = path.join(tmp, "app-release.apk");
+      const iosZipSrc = path.join(tmp, "built-ios-sim.zip");
+      const iosZipBytes = Buffer.from("PK\x03\x04fake-ios-simulator-helper-zip-payload");
+      fs.writeFileSync(apkPath, "fake-signed-apk-bytes");
+      fs.writeFileSync(iosZipSrc, iosZipBytes);
+
+      const res = buildReleaseBundle({
+        repoRoot: repoDir,
+        version: "0.1.2",
+        apkPath,
+        iosSimulatorZipPath: iosZipSrc,
+        outDir,
+      });
+
+      expect(path.basename(res.apkOut)).toBe("tea-android-helper-v0.1.2.apk");
+      expect(res.iosSimulatorZipOut).toBeDefined();
+      expect(path.basename(res.iosSimulatorZipOut!)).toBe("tea-ios-helper-simulator-v0.1.2.zip");
+      expect(path.basename(res.skillsZipOut)).toBe("tea-skills-v0.1.2.zip");
+      expect(fs.readFileSync(res.iosSimulatorZipOut!).equals(iosZipBytes)).toBe(true);
+
+      const apkSha = createHash("sha256").update(fs.readFileSync(res.apkOut)).digest("hex");
+      const iosSha = createHash("sha256").update(iosZipBytes).digest("hex");
+      const skillsSha = createHash("sha256").update(fs.readFileSync(res.skillsZipOut)).digest("hex");
+      const checksums = fs.readFileSync(res.checksumsOut, "utf8");
+      const checksumLines = checksums.trim().split("\n");
+      expect(checksumLines).toHaveLength(3);
+      expect(checksums).toContain(`${apkSha}  tea-android-helper-v0.1.2.apk`);
+      expect(checksums).toContain(`${iosSha}  tea-ios-helper-simulator-v0.1.2.zip`);
+      expect(checksums).toContain(`${skillsSha}  tea-skills-v0.1.2.zip`);
+
+      // Re-running when iosSimulatorZipPath already points to the destination file preserves payload intact
+      const inPlace = buildReleaseBundle({
+        repoRoot: repoDir,
+        version: "0.1.2",
+        apkPath: res.apkOut,
+        iosSimulatorZipPath: res.iosSimulatorZipOut,
+        outDir,
+      });
+      expect(fs.readFileSync(inPlace.iosSimulatorZipOut!).equals(iosZipBytes)).toBe(true);
+
+      // Rejects missing or empty iosSimulatorZipPath
+      expect(() =>
+        buildReleaseBundle({
+          repoRoot: repoDir,
+          version: "0.1.2",
+          apkPath,
+          iosSimulatorZipPath: path.join(tmp, "missing-ios-sim.zip"),
+          outDir: path.join(tmp, "out-missing"),
+        }),
+      ).toThrow(/iOS Simulator Helper zip not found/i);
+      expect(() =>
+        buildReleaseBundle({
+          repoRoot: repoDir,
+          version: "0.1.2",
+          apkPath,
+          iosSimulatorZipPath: "",
+          outDir: path.join(tmp, "out-empty"),
+        }),
+      ).toThrow(/iOS Simulator Helper zip not found/i);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
@@ -118,7 +196,9 @@ describe("release-utils.mjs release invariants", () => {
 
       const apkPath = path.join(tmp, "app-release.apk");
       const metadataPath = path.join(tmp, "output-metadata.json");
+      const iosZipPath = path.join(tmp, "tea-ios-helper-simulator-v0.1.0.zip");
       fs.writeFileSync(apkPath, "apk-data");
+      fs.writeFileSync(iosZipPath, "PK\x03\x04ios-sim-zip-must-stay-out-of-npm");
       fs.writeFileSync(
         metadataPath,
         JSON.stringify({ elements: [{ versionCode: 100, versionName: "0.1.0" }] }),
@@ -134,6 +214,28 @@ describe("release-utils.mjs release invariants", () => {
       expect(fs.existsSync(res.stagedApk)).toBe(true);
       expect(fs.existsSync(res.stagedMetadata)).toBe(true);
       expect(fs.readFileSync(path.join(repoDir, "mcp_server", "LICENSE"), "utf8")).toBe("Apache-2.0\n");
+
+      // stageNpmPackageAssets must never copy any iOS .zip/.ipa artifacts into mcp_server/
+      const collectFiles = (dir: string, base = dir): string[] => {
+        const out: string[] = [];
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) {
+            out.push(...collectFiles(full, base));
+          } else {
+            out.push(path.relative(base, full).split(path.sep).join("/"));
+          }
+        }
+        return out.sort();
+      };
+      const stagedMcpFiles = collectFiles(path.join(repoDir, "mcp_server"));
+      expect(stagedMcpFiles).toEqual([
+        "LICENSE",
+        "README.md",
+        "apks/app-release.apk",
+        "apks/output-metadata.json",
+      ]);
+      expect(stagedMcpFiles.some((f) => f.endsWith(".zip") || f.endsWith(".ipa"))).toBe(false);
 
       // Staged npm README rewrites repo-relative assets/links to raw/blob GitHub URLs without mutating root README
       const stagedReadme = fs.readFileSync(path.join(repoDir, "mcp_server", "README.md"), "utf8");

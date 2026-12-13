@@ -78,6 +78,7 @@ sealed interface HelperCommand {
         val selector: ElementSelector,
         @SerialName("include_system_ui") val includeSystemUi: Boolean = false,
         val limit: Int? = null,
+        @SerialName("visible_only") val visibleOnly: Boolean = false,
     ) : HelperCommand
 
     /** Explicit two-point swipe in physical screen pixels. */
@@ -150,6 +151,11 @@ sealed interface HelperCommand {
         @SerialName("match_mode") val matchMode: MatchMode? = null,
         @SerialName("timeout_ms") val timeoutMs: Long? = null,
     ) : HelperCommand
+
+    /** Mark a host-dispatched action boundary so subsequent wait_transient ignores older events. */
+    @Serializable
+    @SerialName("action_boundary")
+    data object MarkActionBoundary : HelperCommand
 }
 
 /** Keys the helper can press; wire values are lowercase. */

@@ -31,6 +31,13 @@ data class CapturedImage(
     val format: String,
 )
 
+/** Physical display dimensions and rotation, matching the current orientation. */
+data class DisplayGeometry(
+    val width: Int,
+    val height: Int,
+    val rotation: Int,
+)
+
 /** Pure-Kotlin rectangle so pruning and compact serialization run identically on JVM tests. */
 internal data class NodeBounds(
     val left: Int,
@@ -63,8 +70,8 @@ internal data class WindowMeta(
 internal class UiNode(
     val packageName: String?,
     val fullClass: String,
-    var text: String?,
-    var contentDesc: String?,
+    val text: String?,
+    val contentDesc: String?,
     val resourceId: String?,
     val hint: String?,
     val inputType: Int,
@@ -77,7 +84,7 @@ internal class UiNode(
     val longClickable: Boolean,
     val password: Boolean,
     val selected: Boolean,
-    var bounds: NodeBounds,
+    val bounds: NodeBounds,
     val clipped: Boolean,
     val clippedEdges: List<String> = emptyList(),
     val offscreenDirection: String? = null,
@@ -102,15 +109,14 @@ object TreeDumper {
         }
 
     fun dump(service: AccessibilityService, includeSystem: Boolean = false): String {
-        val size = physicalDisplaySize(service)
-        val rotation = displayRotation(service)
+        val geometry = displayGeometry(service)
         val allWindows = try {
             service.windows
         } catch (_: Throwable) {
             emptyList()
         }
         val selectedWindows = selectWindowsForInspection(allWindows, includeSystem)
-        val screen = Rect(0, 0, size.x, size.y)
+        val screen = Rect(0, 0, geometry.width, geometry.height)
         val collected = mutableListOf<UiNode>()
         try {
             for (window in selectedWindows) {
@@ -152,38 +158,58 @@ object TreeDumper {
             }
         }.toMutableList()
         return renderPreparedTree(
-            width = size.x,
-            height = size.y,
-            rotation = rotation,
+            width = geometry.width,
+            height = geometry.height,
+            rotation = geometry.rotation,
             roots = roots,
             collapseOffscreen = true,
         )
     }
 
-    /** Match-only snapshot uses the same compact node lines; off-screen matches stay explicit. */
-    internal fun dumpMatches(service: AccessibilityService, matches: List<ElementMatch>): String {
-        val roots = matches.mapNotNull { match ->
+    /** Flat match-only snapshot using the same compact node lines; off-screen matches stay explicit. */
+    internal fun dumpMatches(
+        service: AccessibilityService,
+        matches: List<ElementMatch>,
+        width: Int,
+        height: Int,
+    ): String {
+        val nodes = matches.mapNotNull { match ->
             if (match.node.packageName == service.packageName) {
                 null
             } else {
-                collectNode(match.node, match.viewport)
+                toUiNode(match.node, match.viewport)
             }
         }
-        for (root in roots) {
-            val seen = HashSet<GhostNodeKey>()
-            ghostKeyOrNull(root)?.let(seen::add)
-            deduplicateChildren(root, seen)
-        }
-        val size = physicalDisplaySize(service)
-        val tags = computeTags(roots)
-        return formatCompactTree(
-            width = size.x,
-            height = size.y,
+        return formatMatches(
+            width = width,
+            height = height,
             rotation = displayRotation(service),
-            roots = roots,
-            tags = tags,
-            collapseOffscreen = false,
+            matches = nodes,
         )
+    }
+
+    internal fun formatMatches(
+        width: Int,
+        height: Int,
+        rotation: Int,
+        matches: List<UiNode>,
+    ): String {
+        val tags = computeTags(matches, includeChildren = false)
+        val out = StringBuilder(256)
+        out.append('[').append(width).append('x').append(height)
+            .append(" rotation=").append(rotation).append("]\n")
+        for (match in matches) {
+            writeCompactNode(
+                out = out,
+                node = match,
+                depth = 0,
+                tags = tags,
+                parentPackage = null,
+                collapseOffscreen = false,
+                includeChildren = false,
+            )
+        }
+        return out.toString().trimEnd('\n')
     }
 
     internal fun renderPreparedTree(
@@ -194,7 +220,6 @@ object TreeDumper {
         collapseOffscreen: Boolean,
     ): String {
         for (root in roots) {
-            mergeDecorativeSiblings(root)
             hoistSemanticEmpty(root)
         }
         deduplicateWindowRoots(roots)
@@ -230,7 +255,7 @@ object TreeDumper {
     ): UiNode = UiNode(
         packageName = node.packageName?.toString(),
         fullClass = node.className?.toString().orEmpty().ifBlank { "android.view.View" },
-        text = textValue(node).takeIf { it.isNotEmpty() },
+        text = textValue(node),
         contentDesc = node.contentDescription?.toString()?.takeIf { it.isNotEmpty() },
         resourceId = node.viewIdResourceName,
         hint = node.hintText?.toString()?.takeIf { it.isNotEmpty() },
@@ -272,38 +297,7 @@ object TreeDumper {
 
     // ----- pruning -----
 
-    /** Merges a clickable container that holds exactly one text child plus decorative ones. */
-    private fun mergeDecorativeSiblings(node: UiNode) {
-        for (child in node.children) mergeDecorativeSiblings(child)
-        if (!node.isInteractive || node.children.size < 2) return
-        if (node.clipped || node.children.any { it.clipped || it.children.isNotEmpty() }) return
-        val textual = node.children.filter { it.hasText }
-        if (textual.size != 1) return
-        val decorations = node.children.filter { !it.hasText && !it.isInteractive }
-        if (decorations.isEmpty() || textual.size + decorations.size != node.children.size) return
-        val target = textual.single()
-        val left = node.children.minOf { it.bounds.left }
-        val top = node.children.minOf { it.bounds.top }
-        val right = node.children.maxOf { it.bounds.right }
-        val bottom = node.children.maxOf { it.bounds.bottom }
-        val descParts = mutableListOf<String>()
-        val textParts = mutableListOf<String>()
-        for (child in node.children) {
-            child.text?.trim()?.takeIf { it.isNotEmpty() }?.let { textParts.add(it) }
-            child.contentDesc?.trim()?.takeIf { it.isNotEmpty() }?.let { descParts.add("[$it]") }
-            if (!child.hasText && child.fullClass.contains("Image", ignoreCase = true)) {
-                descParts.add("[Icon]")
-            }
-        }
-        target.bounds = if (left < right && top < bottom) NodeBounds(left, top, right, bottom) else NodeBounds.EMPTY
-        if (textParts.isNotEmpty()) target.text = textParts.joinToString(" ")
-        if (descParts.isNotEmpty()) target.contentDesc = descParts.joinToString(" ")
-        target.children.clear()
-        node.children.clear()
-        node.children.add(target)
-    }
-
-    /** A node with no text, no description, no interactivity and no image is pure wrapping. */
+    /** A structural wrapper with no semantic content, identifier, input hints, or state flags. */
     private fun hoistSemanticEmpty(node: UiNode) {
         val kept = mutableListOf<UiNode>()
         for (child in node.children) {
@@ -318,9 +312,14 @@ object TreeDumper {
         node.children.addAll(kept)
     }
 
-    private fun isSemanticEmpty(node: UiNode): Boolean {
+    internal fun isSemanticEmpty(node: UiNode): Boolean {
         if (node.hasText) return false
         if (node.isInteractive) return false
+        if (!node.resourceId.isNullOrBlank()) return false
+        if (!node.hint.isNullOrBlank()) return false
+        if (node.inputType != 0) return false
+        if (node.checkable || node.checked) return false
+        if (!node.enabled || node.focused || node.password || node.selected) return false
         val cls = node.fullClass.lowercase()
         if (cls.contains("image") || cls.contains("icon") || cls.contains("photo")) return false
         return true
@@ -383,11 +382,13 @@ object TreeDumper {
 
     // ----- tags -----
 
-    internal fun computeTags(roots: List<UiNode>): Map<String, String> {
+    internal fun computeTags(roots: List<UiNode>, includeChildren: Boolean = true): Map<String, String> {
         val fulls = mutableSetOf<String>()
         fun visit(node: UiNode) {
             fulls.add(node.fullClass)
-            node.children.forEach(::visit)
+            if (includeChildren) {
+                node.children.forEach(::visit)
+            }
         }
         roots.forEach(::visit)
         val byShort = mutableMapOf<String, MutableSet<String>>()
@@ -476,8 +477,7 @@ object TreeDumper {
         val caption = node.text?.trim()?.takeIf(String::isNotEmpty)
             ?: node.contentDesc?.trim()?.takeIf(String::isNotEmpty)
         if (caption != null && samples.size < MAX_OFFSCREEN_SAMPLES) {
-            val clipped = if (caption.length > 40) caption.take(39) + "…" else caption
-            samples.add(escapeQuoted(clipped))
+            samples.add(escapeQuoted(caption))
         }
         for (child in node.children) {
             count += collectOffscreenStats(child, samples)
@@ -527,6 +527,7 @@ object TreeDumper {
         tags: Map<String, String>,
         parentPackage: String?,
         collapseOffscreen: Boolean,
+        includeChildren: Boolean = true,
     ) {
         repeat(depth) { out.append("  ") }
         out.append("- ")
@@ -558,7 +559,7 @@ object TreeDumper {
         }
         out.append(' ').append(node.bounds).append('\n')
 
-        if (node.children.isNotEmpty()) {
+        if (includeChildren && node.children.isNotEmpty()) {
             writeSiblingGroup(
                 out = out,
                 nodes = node.children,
@@ -603,9 +604,19 @@ object TreeDumper {
         return sb.toString()
     }
 
-    private fun textValue(node: AccessibilityNodeInfo): String {
-        val range = node.rangeInfo
-        return range?.current?.toString() ?: node.text?.toString().orEmpty()
+    internal fun resolveNodeText(rawText: CharSequence?, rangeCurrent: Float?): String? =
+        (rangeCurrent?.toString() ?: rawText?.toString())?.takeIf { it.isNotEmpty() }
+
+    internal fun textValue(node: AccessibilityNodeInfo): String? =
+        resolveNodeText(node.text, node.rangeInfo?.current)
+
+    internal fun displayGeometry(service: AccessibilityService): DisplayGeometry {
+        val size = physicalDisplaySize(service)
+        return DisplayGeometry(
+            width = size.x,
+            height = size.y,
+            rotation = displayRotation(service),
+        )
     }
 
     internal fun physicalDisplaySize(service: AccessibilityService): Point {

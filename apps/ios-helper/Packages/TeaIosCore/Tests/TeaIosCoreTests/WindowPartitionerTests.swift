@@ -2,24 +2,18 @@ import XCTest
 @testable import TeaIosCore
 
 final class WindowPartitionerTests: XCTestCase {
-    func testPartitionSpringBoardSplitsKeyboardAlertBannerAndChromeWithOffsetPropagation() {
-        let keyboard = IosUiNode(
-            elementType: "Keyboard",
-            frame: IosRectPt(x: 0, y: 0, width: 393, height: 291),
-            children: [
-                IosUiNode(elementType: "Key", label: "a", frame: IosRectPt(x: 10, y: 10, width: 30, height: 40)),
-            ]
-        )
-        let keyboardWindow = IosUiNode(
-            elementType: "Window",
-            frame: IosRectPt(x: 0, y: 0, width: 393, height: 291),
-            crossProcessWindowOffset: IosPointPt(x: 0, y: 561),
-            children: [keyboard]
-        )
+    private let screenRectPt = IosRectPt(x: 0, y: 0, width: 393, height: 852)
+
+    func testPartitionSpringBoardSplitsAlertBannerAndChromeWithOffsetPropagation() {
         let alert = IosUiNode(
             elementType: "Alert",
             label: "Allow Notifications",
             frame: IosRectPt(x: 60, y: 300, width: 273, height: 180)
+        )
+        let alertWindow = IosUiNode(
+            elementType: "Window",
+            frame: screenRectPt,
+            children: [alert]
         )
         let banner = IosUiNode(
             elementType: "Other",
@@ -36,8 +30,8 @@ final class WindowPartitionerTests: XCTestCase {
         )
         let root = IosUiNode(
             elementType: "Application",
-            frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
-            children: [keyboardWindow, alert, banner, statusBar]
+            frame: screenRectPt,
+            children: [alertWindow, banner, statusBar]
         )
 
         let partition = WindowPartitioner.partitionSpringBoardNode(
@@ -47,11 +41,6 @@ final class WindowPartitionerTests: XCTestCase {
             rootOffsetPt: IosPointPt(x: 2, y: 3)
         )
 
-        XCTAssertEqual(partition.keyboards.count, 1)
-        // Clipped strictly to the 393x852 screen viewport (x=2..393 => w=391, y=564..852 => h=288).
-        XCTAssertEqual(partition.keyboards[0].screenFramePt, IosRectPt(x: 2, y: 564, width: 391, height: 288))
-        XCTAssertEqual(partition.keyboards[0].node.crossProcessWindowOffset, IosPointPt(x: 2, y: 564))
-
         XCTAssertEqual(partition.blockingOverlays.count, 1)
         XCTAssertEqual(partition.blockingOverlays[0].node.elementType, "Alert")
         XCTAssertEqual(partition.blockingOverlays[0].screenFramePt, IosRectPt(x: 62, y: 303, width: 273, height: 180))
@@ -59,171 +48,270 @@ final class WindowPartitionerTests: XCTestCase {
         XCTAssertEqual(partition.banners.count, 1)
         XCTAssertEqual(WindowPartitioner.extractReadableText(from: partition.banners[0].node), "Messages Code 123456")
 
-        // Empty keyboard Window wrapper must be pruned; StatusBar remains in chromeRoot.
+        // Emptied alert Window wrapper must be pruned; StatusBar remains in chromeRoot.
         XCTAssertEqual(partition.chromeRoot?.children.map(\.elementType), ["StatusBar"])
     }
 
-    func testDeduplicateKeyboardsPrefersRicherLeafTreeWhenOverlapping() {
-        let sparseKb = ExtractedNode(
-            node: IosUiNode(
-                elementType: "Keyboard",
-                frame: IosRectPt(x: 0, y: 560, width: 393, height: 292),
-                children: [
-                    IosUiNode(elementType: "Key", label: "a", frame: IosRectPt(x: 0, y: 570, width: 30, height: 40)),
-                ]
-            ),
-            screenFramePt: IosRectPt(x: 0, y: 560, width: 393, height: 292)
-        )
-        let richKb = ExtractedNode(
-            node: IosUiNode(
-                elementType: "Keyboard",
-                frame: IosRectPt(x: 0, y: 562, width: 393, height: 290),
-                children: [
-                    IosUiNode(elementType: "Key", label: "a", frame: IosRectPt(x: 0, y: 570, width: 30, height: 40)),
-                    IosUiNode(elementType: "Key", label: "b", frame: IosRectPt(x: 35, y: 570, width: 30, height: 40)),
-                    IosUiNode(elementType: "Button", label: "return", frame: IosRectPt(x: 300, y: 780, width: 80, height: 40)),
-                ]
-            ),
-            screenFramePt: IosRectPt(x: 0, y: 562, width: 393, height: 290)
-        )
-        let separateAccessory = ExtractedNode(
-            node: IosUiNode(
-                elementType: "Keyboard",
-                frame: IosRectPt(x: 0, y: 480, width: 393, height: 44)
-            ),
-            screenFramePt: IosRectPt(x: 0, y: 480, width: 393, height: 44)
-        )
-
-        let deduped = WindowPartitioner.deduplicateKeyboards([sparseKb, richKb, separateAccessory])
-        XCTAssertEqual(deduped.count, 2)
-        XCTAssertEqual(deduped[0].node.children.count, 3)
-        XCTAssertEqual(deduped[1].screenFramePt, separateAccessory.screenFramePt)
-    }
-
-    func testExtractKeyboardsStripsKeyboardsAndPrunesEmptyWindow() {
-        let kb = IosUiNode(elementType: "Keyboard", frame: IosRectPt(x: 0, y: 550, width: 393, height: 302))
-        let kbWindow = IosUiNode(elementType: "Window", frame: IosRectPt(x: 0, y: 0, width: 393, height: 852), children: [kb])
-        let contentWindow = IosUiNode(
+    func testSplitApplicationWindowsOrdersMultiWindowTopToBottomAndPrunesEmptyHudShell() {
+        let homeWindow = IosUiNode(
             elementType: "Window",
-            frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
-            children: [IosUiNode(elementType: "Button", label: "Submit", frame: IosRectPt(x: 20, y: 200, width: 100, height: 44))]
-        )
-        let app = IosUiNode(
-            elementType: "Application",
-            frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
-            children: [contentWindow, kbWindow]
-        )
-
-        let (cleaned, keyboards) = WindowPartitioner.extractKeyboards(
-            from: app,
-            screenWidthPt: 393,
-            screenHeightPt: 852
-        )
-        XCTAssertEqual(keyboards.count, 1)
-        XCTAssertEqual(cleaned?.children.count, 1)
-        XCTAssertEqual(cleaned?.children[0].children.first?.label, "Submit")
-    }
-
-    func testExtractKeyboardsIgnoresOffscreenHardwareKeyboardAndFullScreenWrapper() {
-        // Case 1: Hardware keyboard attached — Keyboard container is full-screen (or below screen)
-        // while all Key descendants lie off-screen below the 402x874 viewport.
-        let offscreenKeys = [
-            IosUiNode(elementType: "Key", label: "q", frame: IosRectPt(x: 4, y: 880, width: 36, height: 42)),
-            IosUiNode(elementType: "Key", label: "w", frame: IosRectPt(x: 44, y: 880, width: 36, height: 42)),
-            IosUiNode(elementType: "Button", label: "return", frame: IosRectPt(x: 310, y: 1050, width: 88, height: 42)),
-        ]
-        let fullScreenHiddenKb = IosUiNode(
-            elementType: "Keyboard",
-            frame: IosRectPt(x: 0, y: 0, width: 402, height: 874),
-            children: offscreenKeys
-        )
-        let belowViewportHiddenKb = IosUiNode(
-            elementType: "Keyboard",
-            frame: IosRectPt(x: 0, y: 874, width: 402, height: 291),
-            children: offscreenKeys
-        )
-        let app = IosUiNode(
-            elementType: "Application",
-            frame: IosRectPt(x: 0, y: 0, width: 402, height: 874),
+            frame: screenRectPt,
+            uid: "uid-win-home",
+            ownerPid: 420,
+            windowContextID: 1001,
+            isMainWindow: false,
             children: [
                 IosUiNode(
-                    elementType: "Window",
-                    frame: IosRectPt(x: 0, y: 0, width: 402, height: 874),
+                    elementType: "Button",
+                    label: "Join",
+                    frame: IosRectPt(x: 20, y: 700, width: 100, height: 44),
+                    uid: "uid-home-join",
+                    ownerPid: 420,
+                    windowContextID: 1001
+                ),
+            ]
+        )
+        let emptyHudWindow = IosUiNode(
+            elementType: "Window",
+            frame: screenRectPt,
+            uid: "uid-win-hud",
+            ownerPid: 420,
+            windowContextID: 1002,
+            children: []
+        )
+        let voiceRoomWindow = IosUiNode(
+            elementType: "Window",
+            frame: screenRectPt,
+            uid: "uid-win-voice",
+            ownerPid: 420,
+            windowContextID: 1003,
+            isMainWindow: true,
+            children: [
+                IosUiNode(
+                    elementType: "Button",
+                    label: "Join",
+                    frame: IosRectPt(x: 200, y: 300, width: 120, height: 44),
+                    uid: "uid-voice-join",
+                    ownerPid: 420,
+                    windowContextID: 1003
+                ),
+            ]
+        )
+        let appRoot = IosUiNode(
+            elementType: "Application",
+            frame: screenRectPt,
+            ownerPid: 420,
+            children: [homeWindow, emptyHudWindow, voiceRoomWindow]
+        )
+
+        let windows = WindowPartitioner.splitApplicationWindows(
+            from: appRoot,
+            appId: "com.demo.app",
+            ownerPid: 420,
+            screenRectPt: screenRectPt,
+            hasBlockingAlert: false
+        )
+
+        // Empty HUD shell is pruned; 2 real windows remain with ascending Z layers.
+        XCTAssertEqual(windows.count, 2)
+        XCTAssertEqual(windows[0].layer, 1)
+        XCTAssertEqual(windows[0].windowContextID, 1001)
+        XCTAssertEqual(windows[0].ownerPid, 420)
+        XCTAssertFalse(windows[0].focused)
+
+        XCTAssertEqual(windows[1].layer, 2)
+        XCTAssertEqual(windows[1].windowContextID, 1003)
+        XCTAssertEqual(windows[1].ownerPid, 420)
+        XCTAssertTrue(windows[1].focused)
+
+        // CompactTreeFormatter emits layer=2 (Voice Room) ABOVE layer=1 (Home).
+        let tree = CompactTreeFormatter.format(
+            windows: windows,
+            screenWidthPt: 393,
+            screenHeightPt: 852,
+            scale: 3,
+            rotation: 0,
+            collapseOffscreen: true
+        )
+        let voiceIdx = tree.range(of: "[window type=app layer=2")?.lowerBound
+        let homeIdx = tree.range(of: "[window type=app layer=1")?.lowerBound
+        XCTAssertNotNil(voiceIdx)
+        XCTAssertNotNil(homeIdx)
+        XCTAssertLessThan(voiceIdx!, homeIdx!)
+        XCTAssertFalse(tree.contains("type=ime"))
+
+        // SelectorMatcher defaults matchIndex=0 to Voice Room (top window), NOT buried Home!
+        let outcome = SelectorMatcher.match(
+            selector: ElementSelector(text: "Join"),
+            windows: windows,
+            scale: 3,
+            screenWidthPx: 1179,
+            screenHeightPx: 2556
+        )
+        guard case .ambiguous(let matches, _) = outcome else {
+            return XCTFail("Expected ambiguous matches across 2 windows, got \(outcome)")
+        }
+        XCTAssertEqual(matches.count, 2)
+        XCTAssertEqual(matches[0].node.uid, "uid-voice-join")
+        XCTAssertEqual(matches[0].windowContextID, 1003)
+        XCTAssertEqual(matches[0].ownerPid, 420)
+        XCTAssertEqual(matches[1].node.uid, "uid-home-join")
+        XCTAssertEqual(matches[1].windowContextID, 1001)
+    }
+
+    func testSplitApplicationWindowsKeepsSingleWindowWithoutExtraHeaderAndPrunesOffscreenHardwareKeyboard() {
+        let mainWindow = IosUiNode(
+            elementType: "Window",
+            frame: screenRectPt,
+            ownerPid: 500,
+            windowContextID: 2001,
+            isMainWindow: true,
+            children: [
+                IosUiNode(elementType: "TextField", label: "Message", frame: IosRectPt(x: 16, y: 400, width: 361, height: 44), hasFocus: true),
+            ]
+        )
+        let offscreenHardwareKbWindow = IosUiNode(
+            elementType: "Window",
+            identifier: "UIRemoteKeyboardWindow",
+            frame: screenRectPt,
+            ownerPid: 500,
+            windowContextID: 2002,
+            children: [
+                IosUiNode(
+                    elementType: "Keyboard",
+                    frame: screenRectPt,
                     children: [
-                        IosUiNode(elementType: "TextField", frame: IosRectPt(x: 20, y: 200, width: 362, height: 44), hasFocus: true),
+                        IosUiNode(elementType: "Key", label: "q", frame: IosRectPt(x: 4, y: 880, width: 36, height: 42)),
+                        IosUiNode(elementType: "Key", label: "w", frame: IosRectPt(x: 44, y: 880, width: 36, height: 42)),
                     ]
                 ),
+            ]
+        )
+        let appRoot = IosUiNode(
+            elementType: "Application",
+            frame: screenRectPt,
+            ownerPid: 500,
+            children: [mainWindow, offscreenHardwareKbWindow]
+        )
+
+        let windows = WindowPartitioner.splitApplicationWindows(
+            from: appRoot,
+            appId: "com.demo.chat",
+            ownerPid: 500,
+            screenRectPt: screenRectPt
+        )
+
+        // Off-screen hardware keyboard window is pruned -> single window -> no extra [window] header.
+        XCTAssertEqual(windows.count, 1)
+        XCTAssertEqual(windows[0].windowContextID, 2001)
+        let tree = CompactTreeFormatter.format(
+            windows: windows,
+            screenWidthPt: 393,
+            screenHeightPt: 852,
+            scale: 3,
+            rotation: 0,
+            collapseOffscreen: true
+        )
+        XCTAssertFalse(tree.contains("[window "))
+        XCTAssertFalse(WindowPartitioner.hasVisibleKeyboard(in: windows, screenWidthPt: 393, screenHeightPt: 852))
+    }
+
+    func testVisibleSoftwareKeyboardWindowNeverGetsClippedTopAndReportsKeyboardVisible() {
+        let mainWindow = IosUiNode(
+            elementType: "Window",
+            frame: screenRectPt,
+            ownerPid: 600,
+            windowContextID: 3001,
+            isMainWindow: true,
+            children: [
+                IosUiNode(elementType: "TextField", label: "Search", frame: IosRectPt(x: 16, y: 120, width: 361, height: 44), hasFocus: true),
+            ]
+        )
+        let remoteKeyboardWindow = IosUiNode(
+            elementType: "Window",
+            identifier: "UIRemoteKeyboardWindow",
+            frame: screenRectPt,
+            uid: "uid-kb-win",
+            ownerPid: 600,
+            windowContextID: 3002,
+            isMainWindow: false,
+            children: [
                 IosUiNode(
-                    elementType: "Window",
-                    frame: IosRectPt(x: 0, y: 0, width: 402, height: 874),
-                    children: [fullScreenHiddenKb]
-                ),
-                IosUiNode(
-                    elementType: "Window",
-                    frame: IosRectPt(x: 0, y: 874, width: 402, height: 291),
-                    children: [belowViewportHiddenKb]
+                    elementType: "Keyboard",
+                    frame: IosRectPt(x: 0, y: 560, width: 393, height: 292),
+                    children: [
+                        IosUiNode(elementType: "Key", label: "a", frame: IosRectPt(x: 10, y: 570, width: 36, height: 42), uid: "uid-key-a", ownerPid: 601, windowContextID: 9001),
+                        IosUiNode(elementType: "Button", label: "return", frame: IosRectPt(x: 300, y: 780, width: 80, height: 42), uid: "uid-key-ret", ownerPid: 601, windowContextID: 9001),
+                    ]
                 ),
             ]
         )
-
-        let (cleaned, keyboards) = WindowPartitioner.extractKeyboards(
-            from: app,
-            screenWidthPt: 402,
-            screenHeightPt: 874
+        let appRoot = IosUiNode(
+            elementType: "Application",
+            frame: screenRectPt,
+            ownerPid: 600,
+            children: [mainWindow, remoteKeyboardWindow]
         )
-        XCTAssertTrue(keyboards.isEmpty, "Off-screen hardware keyboard must not be reported as visible IME")
-        // Emptied keyboard windows must still be stripped from app window.
-        XCTAssertEqual(cleaned?.children.count, 1)
-        XCTAssertEqual(cleaned?.children[0].children.first?.elementType, "TextField")
 
-        // Case 2: Visible software keyboard inside a full-screen container — IME bounds must be computed
-        // from visible on-screen keys/content, NOT the full-screen container.
-        let visibleSoftwareKb = IosUiNode(
+        let windows = WindowPartitioner.splitApplicationWindows(
+            from: appRoot,
+            appId: "com.demo.chat",
+            ownerPid: 600,
+            screenRectPt: screenRectPt
+        )
+
+        XCTAssertEqual(windows.count, 2)
+        XCTAssertEqual(windows[1].boundsPt, screenRectPt)
+        XCTAssertTrue(WindowPartitioner.hasVisibleKeyboard(in: windows, screenWidthPt: 393, screenHeightPt: 852))
+
+        let tree = CompactTreeFormatter.format(
+            windows: windows,
+            screenWidthPt: 393,
+            screenHeightPt: 852,
+            scale: 3,
+            rotation: 0,
+            collapseOffscreen: true
+        )
+        // Real full-screen UIRemoteKeyboardWindow frame must NEVER produce artificial clipped=top!
+        XCTAssertFalse(tree.contains("clipped=top"), "UIRemoteKeyboardWindow must not be artificially clipped: \(tree)")
+        XCTAssertFalse(tree.contains("type=ime"))
+        XCTAssertTrue(tree.contains("[window type=app layer=2 bounds=[0,0][1179,2556]]"))
+        XCTAssertTrue(tree.contains("[window type=app layer=1 bounds=[0,0][1179,2556] focused]"))
+    }
+
+    func testHasVisibleKeyboardMirrorsWdaOnScreenKeyCheck() {
+        let offscreenKb = IosUiNode(
             elementType: "Keyboard",
-            frame: IosRectPt(x: 0, y: 0, width: 402, height: 874),
+            frame: IosRectPt(x: 0, y: 852, width: 393, height: 292),
             children: [
-                IosUiNode(elementType: "Other", frame: IosRectPt(x: 0, y: 0, width: 402, height: 874)),
-                IosUiNode(elementType: "Key", label: "q", frame: IosRectPt(x: 4, y: 580, width: 36, height: 42)),
-                IosUiNode(elementType: "Button", label: "return", frame: IosRectPt(x: 310, y: 780, width: 88, height: 42)),
+                IosUiNode(elementType: "Key", label: "a", frame: IosRectPt(x: 10, y: 860, width: 36, height: 42)),
             ]
         )
-        let appWithSoftKb = IosUiNode(
-            elementType: "Application",
-            frame: IosRectPt(x: 0, y: 0, width: 402, height: 874),
-            children: [
-                IosUiNode(
-                    elementType: "Window",
-                    frame: IosRectPt(x: 0, y: 0, width: 402, height: 874),
-                    children: [visibleSoftwareKb]
-                ),
-            ]
-        )
-        let (_, softKeyboards) = WindowPartitioner.extractKeyboards(
-            from: appWithSoftKb,
-            screenWidthPt: 402,
-            screenHeightPt: 874
-        )
-        XCTAssertEqual(softKeyboards.count, 1)
-        XCTAssertEqual(softKeyboards[0].screenFramePt, IosRectPt(x: 4, y: 580, width: 394, height: 242))
+        XCTAssertFalse(WindowPartitioner.hasVisibleKeyboard(in: offscreenKb, screenWidthPt: 393, screenHeightPt: 852))
 
-        // Case 3: SpringBoard also rejects off-screen keyboards.
-        let sbWithHiddenKb = IosUiNode(
-            elementType: "Application",
-            frame: IosRectPt(x: 0, y: 0, width: 402, height: 874),
-            children: [belowViewportHiddenKb]
+        let blankLabelKeyKb = IosUiNode(
+            elementType: "Keyboard",
+            frame: IosRectPt(x: 0, y: 560, width: 393, height: 292),
+            children: [
+                IosUiNode(elementType: "Key", label: "   ", frame: IosRectPt(x: 10, y: 570, width: 36, height: 42)),
+            ]
         )
-        let sbPartition = WindowPartitioner.partitionSpringBoardNode(
-            sbWithHiddenKb,
-            screenWidthPt: 402,
-            screenHeightPt: 874
+        XCTAssertFalse(WindowPartitioner.hasVisibleKeyboard(in: blankLabelKeyKb, screenWidthPt: 393, screenHeightPt: 852))
+
+        let visibleKb = IosUiNode(
+            elementType: "Keyboard",
+            frame: IosRectPt(x: 0, y: 560, width: 393, height: 292),
+            children: [
+                IosUiNode(elementType: "Key", label: "q", frame: IosRectPt(x: 10, y: 570, width: 36, height: 42)),
+            ]
         )
-        XCTAssertTrue(sbPartition.keyboards.isEmpty)
+        XCTAssertTrue(WindowPartitioner.hasVisibleKeyboard(in: visibleKb, screenWidthPt: 393, screenHeightPt: 852))
     }
 
     func testContainsLockScreenMarkerDetectsCoverSheetAndDateViewAndIgnoresHiddenOrHome() {
         let lockedWithDateView = IosUiNode(
             elementType: "Application",
-            frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+            frame: screenRectPt,
             children: [
                 IosUiNode(
                     elementType: "Other",
@@ -236,12 +324,12 @@ final class WindowPartitionerTests: XCTestCase {
 
         let lockedWithCoverSheet = IosUiNode(
             elementType: "Application",
-            frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+            frame: screenRectPt,
             children: [
                 IosUiNode(
                     elementType: "Window",
                     identifier: "CSCoverSheetView",
-                    frame: IosRectPt(x: 0, y: 0, width: 393, height: 852)
+                    frame: screenRectPt
                 ),
             ]
         )
@@ -249,7 +337,7 @@ final class WindowPartitionerTests: XCTestCase {
 
         let hiddenCoverSheet = IosUiNode(
             elementType: "Application",
-            frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+            frame: screenRectPt,
             children: [
                 IosUiNode(
                     elementType: "Other",
@@ -263,17 +351,16 @@ final class WindowPartitionerTests: XCTestCase {
 
         let unlockedHome = IosUiNode(
             elementType: "Application",
-            frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+            frame: screenRectPt,
             children: [
                 IosUiNode(elementType: "Icon", label: "Settings", frame: IosRectPt(x: 30, y: 120, width: 60, height: 60)),
             ]
         )
         XCTAssertFalse(WindowPartitioner.containsLockScreenMarker(in: unlockedHome))
 
-        // Zero-frame CoverSheet wrapper whose descendants are all invisible (0x0) must NOT false-positive.
         let collapsedCoverSheet = IosUiNode(
             elementType: "Application",
-            frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+            frame: screenRectPt,
             children: [
                 IosUiNode(
                     elementType: "Other",
@@ -281,12 +368,7 @@ final class WindowPartitionerTests: XCTestCase {
                     frame: .zero,
                     isVisible: true,
                     children: [
-                        IosUiNode(
-                            elementType: "StaticText",
-                            label: "09:41",
-                            frame: .zero,
-                            isVisible: false
-                        ),
+                        IosUiNode(elementType: "StaticText", label: "09:41", frame: .zero, isVisible: false),
                     ]
                 ),
             ]
@@ -296,25 +378,11 @@ final class WindowPartitionerTests: XCTestCase {
         // Banner geometry/text rejection: bottom-half, narrow, or empty-text banner nodes are ignored.
         let rejectedBannersRoot = IosUiNode(
             elementType: "Application",
-            frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+            frame: screenRectPt,
             children: [
-                IosUiNode(
-                    elementType: "Other",
-                    label: "Too low",
-                    identifier: "NCNotificationShortLookView",
-                    frame: IosRectPt(x: 10, y: 500, width: 373, height: 80)
-                ),
-                IosUiNode(
-                    elementType: "Other",
-                    label: "Too narrow",
-                    identifier: "NCNotificationShortLookView",
-                    frame: IosRectPt(x: 10, y: 50, width: 100, height: 80)
-                ),
-                IosUiNode(
-                    elementType: "Other",
-                    identifier: "NCNotificationShortLookView",
-                    frame: IosRectPt(x: 10, y: 50, width: 373, height: 80)
-                ),
+                IosUiNode(elementType: "Other", label: "Too low", identifier: "NCNotificationShortLookView", frame: IosRectPt(x: 10, y: 500, width: 373, height: 80)),
+                IosUiNode(elementType: "Other", label: "Too narrow", identifier: "NCNotificationShortLookView", frame: IosRectPt(x: 10, y: 50, width: 100, height: 80)),
+                IosUiNode(elementType: "Other", identifier: "NCNotificationShortLookView", frame: IosRectPt(x: 10, y: 50, width: 373, height: 80)),
             ]
         )
         let part = WindowPartitioner.partitionSpringBoardNode(
@@ -325,15 +393,93 @@ final class WindowPartitionerTests: XCTestCase {
         XCTAssertTrue(part.banners.isEmpty)
     }
 
-    func testUtilityHelpersCenterAndUnionRect() {
+    func testClampedCenterAndHasMeaningfulContent() {
         let center = WindowPartitioner.clampedCenterPx(of: PixelBounds(left: 10, top: 20, right: 11, bottom: 21))
         XCTAssertEqual(center.0, 10)
         XCTAssertEqual(center.1, 20)
 
-        let union = WindowPartitioner.unionRectPt(
-            IosRectPt(x: 10, y: 20, width: 100, height: 50),
-            IosRectPt(x: 50, y: 10, width: 100, height: 80)
+        let emptyShell = IosUiNode(
+            elementType: "Application",
+            appId: "com.apple.springboard",
+            frame: screenRectPt,
+            children: [IosUiNode(elementType: "Window", frame: screenRectPt, children: [])]
         )
-        XCTAssertEqual(union, IosRectPt(x: 10, y: 10, width: 140, height: 80))
+        XCTAssertFalse(WindowPartitioner.hasMeaningfulContent(in: emptyShell))
+
+        let homeScreen = IosUiNode(
+            elementType: "Application",
+            appId: "com.apple.springboard",
+            frame: screenRectPt,
+            children: [
+                IosUiNode(
+                    elementType: "Window",
+                    frame: screenRectPt,
+                    children: [
+                        IosUiNode(elementType: "Icon", label: "Safari", frame: IosRectPt(x: 20, y: 100, width: 60, height: 60)),
+                    ]
+                ),
+            ]
+        )
+        XCTAssertTrue(WindowPartitioner.hasMeaningfulContent(in: homeScreen))
+    }
+
+    func testSplitApplicationWindowsNeverFabricatesFocusedWhenNoMainWindowReported() {
+        let lowerWindow = IosUiNode(
+            elementType: "Window",
+            frame: screenRectPt,
+            ownerPid: 700,
+            windowContextID: 4001,
+            isMainWindow: false,
+            children: [
+                IosUiNode(elementType: "StaticText", label: "Home", frame: IosRectPt(x: 20, y: 100, width: 100, height: 30)),
+            ]
+        )
+        let floatingBubble = IosUiNode(
+            elementType: "Window",
+            frame: IosRectPt(x: 300, y: 600, width: 88, height: 88),
+            ownerPid: 700,
+            windowContextID: 4002,
+            isMainWindow: false,
+            children: [
+                IosUiNode(elementType: "Image", identifier: "mini_room", frame: IosRectPt(x: 304, y: 604, width: 80, height: 80)),
+            ]
+        )
+        let appRoot = IosUiNode(
+            elementType: "Application",
+            frame: screenRectPt,
+            ownerPid: 700,
+            children: [lowerWindow, floatingBubble]
+        )
+
+        let windows = WindowPartitioner.splitApplicationWindows(
+            from: appRoot,
+            appId: "com.demo.app",
+            ownerPid: 700,
+            screenRectPt: screenRectPt,
+            hasBlockingAlert: false
+        )
+        XCTAssertEqual(windows.count, 2)
+        XCTAssertFalse(windows[0].focused)
+        XCTAssertFalse(windows[1].focused, "Must not fabricate focused=true on top window when OS reported no isMainWindow")
+
+        // When a blocking system alert is present, even a true isMainWindow yields focused=false.
+        let mainWindow = IosUiNode(
+            elementType: "Window",
+            frame: screenRectPt,
+            ownerPid: 700,
+            windowContextID: 4001,
+            isMainWindow: true,
+            children: lowerWindow.children
+        )
+        let alertBlocked = WindowPartitioner.splitApplicationWindows(
+            from: IosUiNode(elementType: "Application", frame: screenRectPt, ownerPid: 700, children: [mainWindow, floatingBubble]),
+            appId: "com.demo.app",
+            ownerPid: 700,
+            screenRectPt: screenRectPt,
+            hasBlockingAlert: true
+        )
+        XCTAssertEqual(alertBlocked.count, 2)
+        XCTAssertFalse(alertBlocked[0].focused)
+        XCTAssertFalse(alertBlocked[1].focused)
     }
 }

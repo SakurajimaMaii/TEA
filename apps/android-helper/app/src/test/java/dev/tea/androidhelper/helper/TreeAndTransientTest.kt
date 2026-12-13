@@ -23,10 +23,16 @@ class TreeAndTransientTest {
         desc: String? = null,
         id: String? = null,
         hint: String? = null,
+        inputType: Int = 0,
+        checkable: Boolean = false,
+        checked: Boolean = false,
         clickable: Boolean = false,
         enabled: Boolean = true,
         focused: Boolean = false,
         focusable: Boolean = focused,
+        longClickable: Boolean = false,
+        password: Boolean = false,
+        selected: Boolean = false,
         clipped: Boolean = false,
         clippedEdges: List<String> = emptyList(),
         offscreenDirection: String? = null,
@@ -40,16 +46,16 @@ class TreeAndTransientTest {
         contentDesc = desc,
         resourceId = id,
         hint = hint,
-        inputType = 0,
-        checkable = false,
-        checked = false,
+        inputType = inputType,
+        checkable = checkable,
+        checked = checked,
         clickable = clickable,
         enabled = enabled,
         focusable = focusable,
         focused = focused,
-        longClickable = false,
-        password = false,
-        selected = false,
+        longClickable = longClickable,
+        password = password,
+        selected = selected,
         bounds = bounds,
         clipped = clipped,
         clippedEdges = clippedEdges,
@@ -709,5 +715,195 @@ class TreeAndTransientTest {
         assertTrue(rendered.contains("""- Button text="登录" id="com.example.app:id/login" clickable [100,500][980,620]"""))
         // Off-screen empty-bounds nodes keep full count of 2.
         assertTrue(rendered.contains("""... off-screen below (2): "更多""""))
+    }
+
+    @Test
+    fun `preserves long transient text, window title, and off-screen caption verbatim without truncation`() {
+        val longToast = "t".repeat(250)
+        val buffer = TransientBuffer()
+        buffer.record(TransientBuffer.KIND_TOAST, longToast, nowUptimeMs = 1_000L, epochMs = 10_000L, pkg = "com.demo")
+        val drained = buffer.drainUnseen(nowUptimeMs = 1_100L)
+        assertEquals(1, drained.size)
+        assertEquals(longToast, drained.single().text)
+        assertFalse(drained.single().text.endsWith("…"))
+
+        val longTitle = "DialogTitle-" + "x".repeat(80)
+        val formattedWindow = TransientBuffer.formatWindowChangeLabel(
+            "com.demo",
+            "com.demo.ConfirmDialog",
+            longTitle,
+        )
+        assertEquals("""com.demo.ConfirmDialog ("$longTitle")""", formattedWindow)
+        assertFalse(formattedWindow!!.contains("…"))
+
+        val longCaption = "OffscreenRow-" + "y".repeat(70)
+        val list = node(
+            fullClass = "androidx.recyclerview.widget.RecyclerView",
+            bounds = NodeBounds(0, 100, 1080, 2200),
+            children = listOf(
+                node(text = "Visible", bounds = NodeBounds(0, 120, 1080, 240)),
+                node(text = longCaption, bounds = NodeBounds.EMPTY, offscreenDirection = "below"),
+            ),
+        )
+        val rendered = TreeDumper.renderPreparedTree(
+            width = 1080,
+            height = 2400,
+            rotation = 0,
+            roots = mutableListOf(list),
+            collapseOffscreen = true,
+        )
+        assertTrue(rendered.contains("""... off-screen below (1): "$longCaption""""))
+        assertFalse(rendered.contains("…"))
+    }
+
+    @Test
+    fun `compact tree preserves clickable container children without synthetic Icon merging`() {
+        val buttonContainer = node(
+            fullClass = "android.widget.LinearLayout",
+            clickable = true,
+            bounds = NodeBounds(40, 200, 440, 320),
+            children = listOf(
+                node(
+                    fullClass = "android.widget.ImageView",
+                    bounds = NodeBounds(60, 220, 120, 280),
+                ),
+                node(
+                    fullClass = "android.widget.TextView",
+                    text = "Settings",
+                    bounds = NodeBounds(140, 220, 400, 280),
+                ),
+            ),
+        )
+        val rendered = TreeDumper.renderPreparedTree(
+            width = 1080,
+            height = 2400,
+            rotation = 0,
+            roots = mutableListOf(buttonContainer),
+            collapseOffscreen = true,
+        )
+        assertFalse(rendered.contains("[Icon]"))
+        assertTrue(rendered.contains("- ImageView [60,220][120,280]"))
+        assertTrue(rendered.contains("""- TextView text="Settings" [140,220][400,280]"""))
+    }
+
+    @Test
+    fun `isSemanticEmpty preserves containers carrying resourceId, hint, inputType, or state flags while hoisting blank wrappers`() {
+        val blankWrapper = node(fullClass = "android.widget.FrameLayout", bounds = NodeBounds(0, 0, 1080, 2400))
+        assertTrue(TreeDumper.isSemanticEmpty(blankWrapper))
+
+        val semanticNodes = listOf(
+            node(fullClass = "androidx.recyclerview.widget.RecyclerView", id = "com.example.app:id/feed"),
+            node(fullClass = "android.widget.FrameLayout", hint = "Search"),
+            node(fullClass = "android.widget.FrameLayout", inputType = 1),
+            node(fullClass = "android.widget.FrameLayout", checkable = true),
+            node(fullClass = "android.widget.FrameLayout", checked = true),
+            node(fullClass = "android.widget.FrameLayout", enabled = false),
+            node(fullClass = "android.widget.FrameLayout", focused = true, focusable = false),
+            node(fullClass = "android.widget.FrameLayout", password = true),
+            node(fullClass = "android.widget.FrameLayout", selected = true),
+        )
+        for (semantic in semanticNodes) {
+            assertFalse("Expected semantic node to be preserved: ${semantic.fullClass}", TreeDumper.isSemanticEmpty(semantic))
+        }
+
+        val root = node(
+            fullClass = "android.view.ViewGroup",
+            bounds = NodeBounds(0, 0, 1080, 2400),
+            children = listOf(
+                node(
+                    fullClass = "android.widget.LinearLayout",
+                    bounds = NodeBounds(0, 100, 1080, 2200),
+                    children = listOf(
+                        node(
+                            fullClass = "androidx.recyclerview.widget.RecyclerView",
+                            id = "com.example.app:id/feed",
+                            bounds = NodeBounds(0, 100, 1080, 2200),
+                            children = listOf(
+                                node(
+                                    fullClass = "android.widget.FrameLayout",
+                                    selected = true,
+                                    bounds = NodeBounds(0, 120, 1080, 260),
+                                    children = listOf(
+                                        node(text = "Item 1", bounds = NodeBounds(20, 140, 400, 240)),
+                                    ),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val rendered = TreeDumper.renderPreparedTree(
+            width = 1080,
+            height = 2400,
+            rotation = 0,
+            roots = mutableListOf(root),
+            collapseOffscreen = true,
+        )
+        assertFalse(rendered.contains("LinearLayout"))
+        assertTrue(rendered.contains("""  - RecyclerView id="com.example.app:id/feed" [0,100][1080,2200]"""))
+        assertTrue(rendered.contains("""    - FrameLayout selected [0,120][1080,260]"""))
+        assertTrue(rendered.contains("""      - TextView text="Item 1" [20,140][400,240]"""))
+    }
+
+    @Test
+    fun `formatMatches emits flat single-line matches without descendants and keeps off-screen bounds explicit`() {
+        val visibleContainer = node(
+            fullClass = "android.widget.LinearLayout",
+            id = "com.example.app:id/card",
+            clickable = true,
+            windowMeta = WindowMeta("app", 1, NodeBounds(0, 0, 1080, 2400), focused = true),
+            bounds = NodeBounds(20, 200, 1060, 420),
+            children = listOf(
+                node(
+                    fullClass = "com.custom.LinearLayout",
+                    text = "Nested child that must not be emitted",
+                    bounds = NodeBounds(40, 220, 600, 300),
+                ),
+            ),
+        )
+        val offscreenMatch = node(
+            fullClass = "android.widget.TextView",
+            text = "退出登录",
+            clickable = true,
+            bounds = NodeBounds.EMPTY,
+            offscreenDirection = "below",
+        )
+        val rendered = TreeDumper.formatMatches(
+            width = 1080,
+            height = 2400,
+            rotation = 90,
+            matches = listOf(visibleContainer, offscreenMatch),
+        )
+        assertEquals(
+            listOf(
+                "[1080x2400 rotation=90]",
+                """- LinearLayout app-id="com.example.app" id="com.example.app:id/card" clickable [20,200][1060,420]""",
+                """- TextView app-id="com.example.app" text="退出登录" clickable [0,0][0,0]""",
+            ).joinToString("\n"),
+            rendered,
+        )
+    }
+
+    @Test
+    fun `compact tree preserves overlapping anonymous ImageView siblings with identical bounds`() {
+        val shared = NodeBounds(40, 40, 120, 120)
+        val root = node(
+            fullClass = "android.widget.FrameLayout",
+            clickable = true,
+            bounds = NodeBounds(0, 0, 1080, 2400),
+            children = listOf(
+                node(fullClass = "android.widget.ImageView", bounds = shared),
+                node(fullClass = "android.widget.ImageView", bounds = shared),
+            ),
+        )
+        val rendered = TreeDumper.renderPreparedTree(
+            width = 1080,
+            height = 2400,
+            rotation = 0,
+            roots = mutableListOf(root),
+            collapseOffscreen = true,
+        )
+        assertEquals(2, rendered.lines().count { it.trim() == "- ImageView [40,40][120,120]" })
     }
 }

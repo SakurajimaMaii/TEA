@@ -1,120 +1,118 @@
 import Foundation
 
-/// Pure-Swift cross-window occlusion guard rejecting taps covered by keyboards or focused upper overlays.
-public enum OcclusionChecker {
-    /// Checks whether tapping the clamped center of `targetBoundsPt` in `targetWindow` is occluded by any higher Z-layer window.
-    public static func checkCrossWindowOcclusion(
-        targetWindow: IosWindowSnapshot,
-        targetBoundsPt: IosRectPt,
-        targetDescription: String = "element",
-        allWindows: [IosWindowSnapshot],
-        screenWidthPt: Double = 0,
-        screenHeightPt: Double = 0,
-        scale: Double = 1.0
-    ) throws {
-        let safeScale = (scale.isFinite && scale > 0) ? scale : 1.0
-        let targetBoundsPx = PixelBounds.fromPt(targetBoundsPt, scale: safeScale)
-        guard !targetBoundsPx.isEmpty else { return }
-        let (tapPxX, tapPxY) = WindowPartitioner.clampedCenterPx(of: targetBoundsPx)
-        let screenWidthPx = screenWidthPt > 0 ? CompactTreeFormatter.safeNonNegativeScaledPx(screenWidthPt, scale: safeScale) : 0
-        let screenHeightPx = screenHeightPt > 0 ? CompactTreeFormatter.safeNonNegativeScaledPx(screenHeightPt, scale: safeScale) : 0
+/// Owning process and CoreAnimation window identity for hit-test occlusion matching.
+public struct WindowIdentity: Hashable, Sendable {
+    public let pid: Int32
+    public let windowContextID: Int64
 
-        try checkCrossWindowOcclusion(
-            targetLayer: targetWindow.layer,
-            targetType: targetWindow.type,
-            targetAppId: targetWindow.appId,
-            targetDescription: targetDescription,
-            tapPxX: tapPxX,
-            tapPxY: tapPxY,
-            allWindows: allWindows,
-            screenWidthPx: screenWidthPx,
-            screenHeightPx: screenHeightPx,
-            scale: safeScale
-        )
+    public init(pid: Int32, windowContextID: Int64) {
+        self.pid = pid
+        self.windowContextID = windowContextID
     }
+}
 
-    /// Checks whether tapping `(tapPxX, tapPxY)` on a matched selector node is occluded by any higher Z-layer window.
-    public static func checkCrossWindowOcclusion(
+/// Click-time OS hit-test observation returned by `_XCT_requestElementAtPoint:`.
+public struct HitTestObservation: Equatable, Sendable {
+    public let pid: Int32
+    public let windowContextID: Int64
+    public let bundleId: String?
+
+    public init(pid: Int32, windowContextID: Int64 = 0, bundleId: String? = nil) {
+        self.pid = pid
+        self.windowContextID = windowContextID
+        self.bundleId = bundleId
+    }
+}
+
+/// Pure-Swift click-time hit-test occlusion guard comparing the OS-resolved element at the tap point
+/// against the target element's `(ownerPid, windowContextID)`.
+public enum OcclusionChecker {
+    /// Evaluates a live OS hit-test result for a matched element at `(tapPxX, tapPxY)`.
+    public static func evaluateHitTest(
         match: MatchedNode,
         tapPxX: Int,
         tapPxY: Int,
-        allWindows: [IosWindowSnapshot],
-        screenWidthPx: Int,
-        screenHeightPx: Int,
-        scale: Double
+        hitTest: HitTestObservation?
     ) throws {
-        try checkCrossWindowOcclusion(
-            targetLayer: match.windowLayer,
-            targetType: match.windowType,
-            targetAppId: match.appId,
+        var allowedDescendants: Set<WindowIdentity> = []
+        if match.normalizedType != "Application" && match.normalizedType != "Window" {
+            collectDescendantIdentities(in: match.node, into: &allowedDescendants)
+        }
+        try evaluateHitTest(
+            targetOwnerPid: match.ownerPid,
+            targetWindowContextID: match.windowContextID,
             targetDescription: match.description,
             tapPxX: tapPxX,
             tapPxY: tapPxY,
-            allWindows: allWindows,
-            screenWidthPx: screenWidthPx,
-            screenHeightPx: screenHeightPx,
-            scale: scale
+            hitTest: hitTest,
+            allowedDescendantContexts: allowedDescendants
         )
     }
 
-    private static func checkCrossWindowOcclusion(
-        targetLayer: Int,
-        targetType: IosWindowType,
-        targetAppId: String?,
+    /// Evaluates whether the element hit by iOS at `(tapPxX, tapPxY)` occludes the target element.
+    ///
+    /// - Fails open when `hitTest` is unavailable (`nil` or `pid <= 0`) or target PID is unknown.
+    /// - Rejects with `.targetOccluded` (pure objective facts) when a different process intercepts the point
+    ///   (e.g. SpringBoard alert, `ContactsUI.LimitedAccessPromptView`, `com.apple.InputUI` keyboard).
+    /// - Rejects with `.targetOccluded` (pure objective facts) when the same process intercepts the point
+    ///   in a different `UIWindow` (`windowContextID` both `> 0` and unequal, e.g. Voice Room `UIWindow`
+    ///   covering Home `UIWindow`, or in-process `UIRemoteKeyboardWindow` covering a bottom TabBar).
+    /// - Allows taps when `(pid, windowContextID)` matches (zero false positives on same-window subviews
+    ///   and zero false positives on transparent pass-through floating `UIWindow`s).
+    public static func evaluateHitTest(
+        targetOwnerPid: Int32?,
+        targetWindowContextID: Int64?,
         targetDescription: String,
         tapPxX: Int,
         tapPxY: Int,
-        allWindows: [IosWindowSnapshot],
-        screenWidthPx: Int,
-        screenHeightPx: Int,
-        scale: Double
+        hitTest: HitTestObservation?,
+        allowedDescendantContexts: Set<WindowIdentity> = []
     ) throws {
-        let hasScreenClip = screenWidthPx > 0 && screenHeightPx > 0
-        let screenBounds = PixelBounds(left: 0, top: 0, right: max(0, screenWidthPx), bottom: max(0, screenHeightPx))
+        guard let hit = hitTest, hit.pid > 0 else { return }
+        guard let targetPid = targetOwnerPid, targetPid > 0 else { return }
+        let targetCtx = targetWindowContextID ?? 0
 
-        let sortedWindows = CompactTreeFormatter.sortWindowsDescending(allWindows)
-        for win in sortedWindows {
-            if win.layer == targetLayer && win.type == targetType && win.appId == targetAppId {
-                continue
+        if hit.pid == targetPid {
+            if hit.windowContextID <= 0 || targetCtx <= 0 || hit.windowContextID == targetCtx {
+                return
             }
-            guard let rectPt = win.boundsPt, !rectPt.isEmpty else {
-                continue
+            if allowedDescendantContexts.contains(WindowIdentity(pid: hit.pid, windowContextID: hit.windowContextID)) {
+                return
             }
-            let rawWinBoundsPx = PixelBounds.fromPt(rectPt, scale: scale)
-            let winBoundsPx = hasScreenClip ? rawWinBoundsPx.intersected(with: screenBounds) : rawWinBoundsPx
-            guard !winBoundsPx.isEmpty else { continue }
-            guard tapPxX >= winBoundsPx.left, tapPxX < winBoundsPx.right,
-                  tapPxY >= winBoundsPx.top, tapPxY < winBoundsPx.bottom else {
-                continue
-            }
+            throw HelperCommandError(
+                code: .targetOccluded,
+                message: "Target [\(targetDescription)] at (\(tapPxX),\(tapPxY)) is occluded by an upper window (windowContextID=\(hit.windowContextID), targetWindowContextID=\(targetCtx))."
+            )
+        }
 
-            if win.type == .ime {
-                if targetType != .ime && win.layer > targetLayer {
-                    throw HelperCommandError(
-                        code: .targetOccluded,
-                        message: "Target [\(targetDescription)] is covered by the active soft keyboard (\(winBoundsPx.formatted)). Dismiss the keyboard or scroll the target into view before tapping."
-                    )
-                }
-                continue
-            }
+        if allowedDescendantContexts.contains(where: { identity in
+            identity.pid == hit.pid && (hit.windowContextID <= 0 || identity.windowContextID <= 0 || identity.windowContextID == hit.windowContextID)
+        }) {
+            return
+        }
 
-            if win.type == .system && !win.focused {
-                continue
-            }
+        let trimmedBundleId = hit.bundleId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let occluderBundle = trimmedBundleId, !occluderBundle.isEmpty {
+            throw HelperCommandError(
+                code: .targetOccluded,
+                message: "Target [\(targetDescription)] at (\(tapPxX),\(tapPxY)) is occluded by \(occluderBundle) (pid=\(hit.pid))."
+            )
+        }
+        throw HelperCommandError(
+            code: .targetOccluded,
+            message: "Target [\(targetDescription)] at (\(tapPxX),\(tapPxY)) is occluded by another process (pid=\(hit.pid))."
+        )
+    }
 
-            if win.layer > targetLayer {
-                let isFullScreen = hasScreenClip &&
-                    Double(winBoundsPx.width) >= Double(screenWidthPx) * 0.95 &&
-                    Double(winBoundsPx.height) >= Double(screenHeightPx) * 0.95
-                if isFullScreen && !win.focused {
-                    continue
-                }
-                let occluderName = win.appId ?? "system overlay"
-                throw HelperCommandError(
-                    code: .targetOccluded,
-                    message: "Target [\(targetDescription)] is covered by upper window \(occluderName) (\(winBoundsPx.formatted)). Handle or dismiss the overlay before tapping."
-                )
+    private static func collectDescendantIdentities(
+        in node: IosUiNode,
+        into out: inout Set<WindowIdentity>
+    ) {
+        for child in node.children {
+            if let pid = child.ownerPid, pid > 0 {
+                out.insert(WindowIdentity(pid: pid, windowContextID: child.windowContextID ?? 0))
             }
+            collectDescendantIdentities(in: child, into: &out)
         }
     }
 }

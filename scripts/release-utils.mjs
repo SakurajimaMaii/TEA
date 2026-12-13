@@ -151,13 +151,20 @@ export function stageNpmPackageAssets({
 /**
  * Builds GitHub Release assets in `outDir`:
  *   - tea-android-helper-v<version>.apk
+ *   - tea-ios-helper-simulator-v<version>.zip (when `iosSimulatorZipPath` is provided)
  *   - tea-skills-v<version>.zip (cleanly containing tea/ and tea-archive/ without __pycache__/.DS_Store/*.pyc)
  *   - SHA256SUMS.txt
  */
-export function buildReleaseBundle({ repoRoot, version, apkPath, outDir }) {
+export function buildReleaseBundle({ repoRoot, version, apkPath, iosSimulatorZipPath, outDir }) {
   computeAndroidVersionCode(version);
   if (!existsSync(apkPath)) {
     throw new Error(`APK not found: ${apkPath}`);
+  }
+  const hasIosSimulatorZip = iosSimulatorZipPath !== undefined && iosSimulatorZipPath !== null;
+  if (hasIosSimulatorZip) {
+    if (typeof iosSimulatorZipPath !== "string" || !iosSimulatorZipPath.trim() || !existsSync(iosSimulatorZipPath)) {
+      throw new Error(`iOS Simulator Helper zip not found: ${iosSimulatorZipPath}`);
+    }
   }
   const skillsDir = path.join(repoRoot, "skills");
   for (const name of ["tea", "tea-archive"]) {
@@ -168,12 +175,19 @@ export function buildReleaseBundle({ repoRoot, version, apkPath, outDir }) {
 
   mkdirSync(outDir, { recursive: true });
   const apkName = `tea-android-helper-v${version}.apk`;
+  const iosSimulatorZipName = `tea-ios-helper-simulator-v${version}.zip`;
   const skillsZipName = `tea-skills-v${version}.zip`;
   const apkOut = path.join(outDir, apkName);
+  const iosSimulatorZipOut = hasIosSimulatorZip ? path.join(outDir, iosSimulatorZipName) : undefined;
   const skillsZipOut = path.join(outDir, skillsZipName);
   const checksumsOut = path.join(outDir, "SHA256SUMS.txt");
 
-  copyFileSync(apkPath, apkOut);
+  if (path.resolve(apkPath) !== path.resolve(apkOut)) {
+    copyFileSync(apkPath, apkOut);
+  }
+  if (iosSimulatorZipOut && path.resolve(iosSimulatorZipPath) !== path.resolve(iosSimulatorZipOut)) {
+    copyFileSync(iosSimulatorZipPath, iosSimulatorZipOut);
+  }
 
   const pyScript = `
 import os, pathlib, sys, zipfile
@@ -195,11 +209,17 @@ with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
 `;
   execFileSync("python3", ["-B", "-c", pyScript, skillsDir, skillsZipOut], { stdio: "pipe" });
 
-  const lines = [
-    `${sha256File(apkOut)}  ${apkName}`,
-    `${sha256File(skillsZipOut)}  ${skillsZipName}`,
-  ];
+  const lines = [`${sha256File(apkOut)}  ${apkName}`];
+  if (iosSimulatorZipOut) {
+    lines.push(`${sha256File(iosSimulatorZipOut)}  ${iosSimulatorZipName}`);
+  }
+  lines.push(`${sha256File(skillsZipOut)}  ${skillsZipName}`);
   writeFileSync(checksumsOut, `${lines.join("\n")}\n`, "utf8");
 
-  return { apkOut, skillsZipOut, checksumsOut };
+  return {
+    apkOut,
+    ...(iosSimulatorZipOut ? { iosSimulatorZipOut } : {}),
+    skillsZipOut,
+    checksumsOut,
+  };
 }

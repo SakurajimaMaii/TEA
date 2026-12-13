@@ -1,12 +1,7 @@
 import XCTest
 @testable import TeaIosCore
 
-final class SafeAreaGeometryTests: XCTestCase {
-    func testPxToPtConversion() {
-        XCTAssertEqual(SafeAreaGeometry.pxToPt(1179, scale: 3.0), 393.0, accuracy: 0.0001)
-        XCTAssertEqual(SafeAreaGeometry.pxToPt(786, scale: 2.0), 393.0, accuracy: 0.0001)
-    }
-
+final class ProtocolModelsTests: XCTestCase {
     func testProtocolModelsCodableRoundTrip() throws {
         let jsonData = Data(#"{"text":"Save","match_mode":"exact"}"#.utf8)
         let selector = try JSONDecoder().decode(ElementSelector.self, from: jsonData)
@@ -42,25 +37,20 @@ final class SafeAreaGeometryTests: XCTestCase {
             .badRequest, .invalidArgument, .setTextFailed, .keyFailed, .unsupportedKey,
             .displayMetricsUnavailable, .screenGeometryChanged,
             .internalError, .invalidSelector,
-            .elementNotFound, .elementIndexOutOfRange, .targetOccluded,
+            .elementNotFound, .elementIndexOutOfRange, .staleElement, .targetOccluded,
             .screenshotFailed, .clipboardFailed, .deviceLocked, .appNotReady, .timeout,
         ]
-        XCTAssertEqual(errorCodes.count, 17)
-        XCTAssertEqual(HelperErrorCode.allCases.count, 17)
+        XCTAssertEqual(errorCodes.count, 18)
+        XCTAssertEqual(HelperErrorCode.allCases.count, 18)
         XCTAssertEqual(HelperErrorCode.invalidArgument.rawValue, "invalid_argument")
         XCTAssertEqual(HelperErrorCode.setTextFailed.rawValue, "set_text_failed")
+        XCTAssertEqual(HelperErrorCode.staleElement.rawValue, "stale_element")
         XCTAssertEqual(HelperErrorCode.timeout.rawValue, "timeout")
     }
 
     func testNewRealDeviceProtocolModelsRoundTrip() throws {
         let encoder = JSONEncoder()
         let decoder = JSONDecoder()
-
-        XCTAssertEqual(HelperErrorCode.setTextFailed.rawValue, "set_text_failed")
-        XCTAssertEqual(HelperErrorCode.screenshotFailed.rawValue, "screenshot_failed")
-        XCTAssertEqual(HelperErrorCode.clipboardFailed.rawValue, "clipboard_failed")
-        XCTAssertEqual(HelperErrorCode.deviceLocked.rawValue, "device_locked")
-        XCTAssertEqual(HelperErrorCode.appNotReady.rawValue, "app_not_ready")
 
         for code in [HelperErrorCode.setTextFailed, .screenshotFailed, .clipboardFailed, .deviceLocked, .appNotReady] {
             let err = HelperErrorResponse(ok: false, error: HelperErrorInfo(code: code, message: "msg"))
@@ -143,18 +133,25 @@ final class SafeAreaGeometryTests: XCTestCase {
         XCTAssertEqual(findDefault.selector.text, "Settings")
         XCTAssertFalse(findDefault.include_system_ui)
         XCTAssertNil(findDefault.limit)
+        XCTAssertNil(findDefault.visible_only)
 
         let findFull = FindElementsRequest(
             selector: ElementSelector(text: "Wi-Fi", element_type: "Switch", anchor_text: "Network", index: 0, match_mode: .contains, include_system_ui: true),
             include_system_ui: true,
-            limit: 10
+            limit: 10,
+            visible_only: true
         )
         XCTAssertEqual(try decoder.decode(FindElementsRequest.self, from: try encoder.encode(findFull)), findFull)
+
+        let findVisibleFalse = try decoder.decode(
+            FindElementsRequest.self,
+            from: Data(#"{"selector":{"text":"Settings"},"visible_only":false}"#.utf8)
+        )
+        XCTAssertEqual(findVisibleFalse.visible_only, false)
 
         let setText = SetTextRequest(text: "hello@example.com")
         XCTAssertEqual(try decoder.decode(SetTextRequest.self, from: try encoder.encode(setText)), setText)
 
-        // SimpleResponse omits nil warning and emits non-nil warning cleanly.
         let cleanResp = SimpleResponse(ok: true, detail: "clicked")
         let cleanJson = String(data: try encoder.encode(cleanResp), encoding: .utf8) ?? ""
         XCTAssertFalse(cleanJson.contains("warning"), "nil warning must be omitted from JSON: \(cleanJson)")
@@ -204,7 +201,7 @@ final class SafeAreaGeometryTests: XCTestCase {
 
         let errResp = HelperErrorResponse(
             ok: false,
-            error: HelperErrorInfo(code: .targetOccluded, message: "Covered by keyboard")
+            error: HelperErrorInfo(code: .targetOccluded, message: "Target occluded")
         )
         XCTAssertEqual(try decoder.decode(HelperErrorResponse.self, from: try encoder.encode(errResp)), errResp)
 
@@ -215,7 +212,7 @@ final class SafeAreaGeometryTests: XCTestCase {
         XCTAssertEqual(try decoder.decode(SwipeRequest.self, from: try encoder.encode(swipeReq)), swipeReq)
     }
 
-    func testAccessibilityReadinessAndTargetAppDtosCodableRoundTrip() throws {
+    func testAccessibilityReadinessAndTargetAppRejection() throws {
         let encoder = JSONEncoder()
         let decoder = JSONDecoder()
 
@@ -245,29 +242,45 @@ final class SafeAreaGeometryTests: XCTestCase {
         XCTAssertTrue(notReadyJson.contains("\"detail\":\"Waiting for com.example.demo"), "Expected detail: \(notReadyJson)")
         XCTAssertEqual(try decoder.decode(AccessibilityReadinessResponse.self, from: notReadyData), notReadyNilApp)
 
-        let findWithTarget = try decoder.decode(
-            FindElementsRequest.self,
-            from: Data(#"{"selector":{"text":"Login"},"target_app":"com.example.demo"}"#.utf8)
-        )
-        XCTAssertEqual(findWithTarget.target_app, "com.example.demo")
-        XCTAssertEqual(try decoder.decode(FindElementsRequest.self, from: try encoder.encode(findWithTarget)), findWithTarget)
-
-        let clickWithTarget = ClickElementRequest(
+        let clickValid = ClickElementRequest(
             selector: ElementSelector(text: "Login"),
-            timeout_ms: 500,
-            target_app: "com.example.demo"
+            timeout_ms: 500
         )
-        XCTAssertEqual(try decoder.decode(ClickElementRequest.self, from: try encoder.encode(clickWithTarget)), clickWithTarget)
+        XCTAssertEqual(try decoder.decode(ClickElementRequest.self, from: try encoder.encode(clickValid)), clickValid)
 
-        let longPressWithTarget = LongPressElementRequest(
+        let longPressValid = LongPressElementRequest(
             selector: ElementSelector(text: "Search"),
             duration_ms: 700,
-            timeout_ms: 500,
-            target_app: "com.example.demo"
+            timeout_ms: 500
         )
-        XCTAssertEqual(try decoder.decode(LongPressElementRequest.self, from: try encoder.encode(longPressWithTarget)), longPressWithTarget)
+        XCTAssertEqual(try decoder.decode(LongPressElementRequest.self, from: try encoder.encode(longPressValid)), longPressValid)
 
-        // POST /text strictly accepts { "text": string } only and rejects legacy fields with invalid_argument.
+        // Action & ref-resolution routes must reject legacy target_app with .invalidArgument.
+        XCTAssertThrowsError(
+            try decoder.decode(
+                ClickElementRequest.self,
+                from: Data(#"{"selector":{"text":"Login"},"target_app":"com.example.demo"}"#.utf8)
+            )
+        ) { error in
+            XCTAssertEqual((error as? HelperCommandError)?.code, .invalidArgument)
+        }
+        XCTAssertThrowsError(
+            try decoder.decode(
+                LongPressElementRequest.self,
+                from: Data(#"{"selector":{"text":"Search"},"duration_ms":700,"target_app":"com.example.demo"}"#.utf8)
+            )
+        ) { error in
+            XCTAssertEqual((error as? HelperCommandError)?.code, .invalidArgument)
+        }
+        XCTAssertThrowsError(
+            try decoder.decode(
+                ResolveRefRequest.self,
+                from: Data(#"{"ref":"@e1","target_app":"com.example.demo"}"#.utf8)
+            )
+        ) { error in
+            XCTAssertEqual((error as? HelperCommandError)?.code, .invalidArgument)
+        }
+
         let textOnly = SetTextRequest(text: "1234")
         XCTAssertEqual(try decoder.decode(SetTextRequest.self, from: try encoder.encode(textOnly)), textOnly)
 

@@ -2,15 +2,57 @@ import XCTest
 @testable import TeaIosCore
 
 final class OrientationGeometryTests: XCTestCase {
+    func testPxToPtConversion() {
+        XCTAssertEqual(OrientationGeometry.pxToPt(1179, scale: 3.0), 393.0, accuracy: 0.0001)
+        XCTAssertEqual(OrientationGeometry.pxToPt(786, scale: 2.0), 393.0, accuracy: 0.0001)
+        XCTAssertEqual(OrientationGeometry.pxToPt(500, scale: 0.0), 500.0, accuracy: 0.0001)
+    }
+
     func testClockwiseRotationMatchesUIInterfaceOrientationAndReturnsNilWhenUnknown() {
-        XCTAssertEqual(OrientationGeometry.clockwiseRotationDegrees(deviceOrientationRaw: 1), 0)
-        XCTAssertEqual(OrientationGeometry.clockwiseRotationDegrees(deviceOrientationRaw: 3), 90)
-        XCTAssertEqual(OrientationGeometry.clockwiseRotationDegrees(deviceOrientationRaw: 2), 180)
-        XCTAssertEqual(OrientationGeometry.clockwiseRotationDegrees(deviceOrientationRaw: 4), 270)
-        // Unknown (0), faceUp (5), faceDown (6) must never fabricate 0° or 90°.
-        XCTAssertNil(OrientationGeometry.clockwiseRotationDegrees(deviceOrientationRaw: 0))
-        XCTAssertNil(OrientationGeometry.clockwiseRotationDegrees(deviceOrientationRaw: 5))
-        XCTAssertNil(OrientationGeometry.clockwiseRotationDegrees(deviceOrientationRaw: 6))
+        XCTAssertEqual(OrientationGeometry.clockwiseRotationDegrees(interfaceOrientationRaw: 1), 0)
+        XCTAssertEqual(OrientationGeometry.clockwiseRotationDegrees(interfaceOrientationRaw: 2), 180)
+        XCTAssertEqual(OrientationGeometry.clockwiseRotationDegrees(interfaceOrientationRaw: 3), 90)
+        XCTAssertEqual(OrientationGeometry.clockwiseRotationDegrees(interfaceOrientationRaw: 4), 270)
+        // Unknown (0) or out-of-range raw values must never fabricate an orientation.
+        XCTAssertNil(OrientationGeometry.clockwiseRotationDegrees(interfaceOrientationRaw: 0))
+        XCTAssertNil(OrientationGeometry.clockwiseRotationDegrees(interfaceOrientationRaw: 5))
+        XCTAssertNil(OrientationGeometry.clockwiseRotationDegrees(interfaceOrientationRaw: 6))
+        XCTAssertNil(OrientationGeometry.clockwiseRotationDegrees(interfaceOrientationRaw: -1))
+    }
+
+    func testInterfaceOrientationRoundTripMatchesWdaFBRectFromPortraitCoordinatesInverse() throws {
+        // Portrait screen: W_p = 393, H_p = 852; sample portrait point (120, 260).
+        let portraitW = 393.0
+        let portraitH = 852.0
+        let portraitPt = IosPointPt(x: 120, y: 260)
+
+        // UIInterfaceOrientationLandscapeRight (raw 3 -> 90° CW):
+        // WDA FBRectFromPortraitCoordinates forward: (p.y, W_p - p.x) in (H_p x W_p) app space.
+        let rotRight = try XCTUnwrap(OrientationGeometry.clockwiseRotationDegrees(interfaceOrientationRaw: 3))
+        XCTAssertEqual(rotRight, 90)
+        let appPtRight = IosPointPt(x: portraitPt.y, y: portraitW - portraitPt.x)
+        let roundTripRight = OrientationGeometry.toSpringboardPortraitPt(
+            pointPt: appPtRight,
+            appWidthPt: portraitH,
+            appHeightPt: portraitW,
+            rotationDegrees: rotRight
+        )
+        XCTAssertEqual(roundTripRight.x, portraitPt.x, accuracy: 0.001)
+        XCTAssertEqual(roundTripRight.y, portraitPt.y, accuracy: 0.001)
+
+        // UIInterfaceOrientationLandscapeLeft (raw 4 -> 270° CW):
+        // WDA FBRectFromPortraitCoordinates forward: (H_p - p.y, p.x) in (H_p x W_p) app space.
+        let rotLeft = try XCTUnwrap(OrientationGeometry.clockwiseRotationDegrees(interfaceOrientationRaw: 4))
+        XCTAssertEqual(rotLeft, 270)
+        let appPtLeft = IosPointPt(x: portraitH - portraitPt.y, y: portraitPt.x)
+        let roundTripLeft = OrientationGeometry.toSpringboardPortraitPt(
+            pointPt: appPtLeft,
+            appWidthPt: portraitH,
+            appHeightPt: portraitW,
+            rotationDegrees: rotLeft
+        )
+        XCTAssertEqual(roundTripLeft.x, portraitPt.x, accuracy: 0.001)
+        XCTAssertEqual(roundTripLeft.y, portraitPt.y, accuracy: 0.001)
     }
 
     func testLandscapePointInvertsToPortraitSpringboardSpace() {

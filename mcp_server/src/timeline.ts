@@ -384,11 +384,16 @@ export function formatRunTimelineEntry(
       const warningPart = entry.warning ? `  [warning: ${entry.warning}]` : "";
       return `  ${paddedTs}  >>> ${entry.label}  ${outcome}${warningPart}`;
     }
-    case "call":
+    case "call": {
       if (entry.collapsedCount !== undefined && entry.collapsedCount > 1) {
         return `  ${paddedTs}  ${entry.op} x${entry.collapsedCount} ${entry.detail}`;
       }
-      return `  ${paddedTs}  ${entry.op.padEnd(20, " ")}  ${entry.detail}`;
+      const durationPart =
+        entry.durationMs !== undefined && !entry.detail.startsWith("error ")
+          ? `  ${formatDurationSec(entry.durationMs)}`
+          : "";
+      return `  ${paddedTs}  ${entry.op.padEnd(20, " ")}  ${entry.detail}${durationPart}`;
+    }
     case "inspect": {
       const lines = entry.text.split(/\r?\n/);
       const first = lines[0] ?? "";

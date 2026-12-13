@@ -16,9 +16,13 @@ export interface ParsedUiWindow {
   layer: number | null;
   bounds: ParsedBounds | null;
   focused: boolean;
+  roots: ParsedUiNode[];
+  find(predicate: (node: ParsedUiNode) => unknown): ParsedUiNode | null;
+  filter(predicate: (node: ParsedUiNode) => unknown): ParsedUiNode[];
 }
 
 export interface ParsedUiNode {
+  ref?: string;
   tag: string;
   depth: number;
   appId?: string;
@@ -43,6 +47,7 @@ export interface ParsedUiNode {
   visible: boolean;
   children: ParsedUiNode[];
   readonly parent: ParsedUiNode | null;
+  readonly window: ParsedUiWindow | null;
   find(predicate: (node: ParsedUiNode) => unknown): ParsedUiNode | null;
   filter(predicate: (node: ParsedUiNode) => unknown): ParsedUiNode[];
 }
@@ -171,6 +176,31 @@ const parseCompactTree = (function () {
     return out;
   }
 
+  function findInRoots(roots, predicate) {
+    if (typeof predicate !== "function") {
+      throw new TypeError("predicate must be a function");
+    }
+    for (let i = 0; i < roots.length; i += 1) {
+      const hit = findInNode(roots[i], predicate);
+      if (hit !== null) return hit;
+    }
+    return null;
+  }
+
+  function filterInRoots(roots, predicate) {
+    if (typeof predicate !== "function") {
+      throw new TypeError("predicate must be a function");
+    }
+    const out = [];
+    for (let i = 0; i < roots.length; i += 1) {
+      const hits = filterInNode(roots[i], predicate);
+      for (let j = 0; j < hits.length; j += 1) {
+        out.push(hits[j]);
+      }
+    }
+    return out;
+  }
+
   function UiNode() {}
   UiNode.prototype.find = function find(predicate) {
     return findInNode(this, predicate);
@@ -179,29 +209,20 @@ const parseCompactTree = (function () {
     return filterInNode(this, predicate);
   };
 
+  function UiWindow() {}
+  UiWindow.prototype.find = function find(predicate) {
+    return findInRoots(this.roots, predicate);
+  };
+  UiWindow.prototype.filter = function filter(predicate) {
+    return filterInRoots(this.roots, predicate);
+  };
+
   function UiTree() {}
   UiTree.prototype.find = function find(predicate) {
-    if (typeof predicate !== "function") {
-      throw new TypeError("predicate must be a function");
-    }
-    for (let i = 0; i < this.roots.length; i += 1) {
-      const hit = findInNode(this.roots[i], predicate);
-      if (hit !== null) return hit;
-    }
-    return null;
+    return findInRoots(this.roots, predicate);
   };
   UiTree.prototype.filter = function filter(predicate) {
-    if (typeof predicate !== "function") {
-      throw new TypeError("predicate must be a function");
-    }
-    const out = [];
-    for (let i = 0; i < this.roots.length; i += 1) {
-      const hits = filterInNode(this.roots[i], predicate);
-      for (let j = 0; j < hits.length; j += 1) {
-        out.push(hits[j]);
-      }
-    }
-    return out;
+    return filterInRoots(this.roots, predicate);
   };
 
   function makeBounds(left, top, right, bottom) {
@@ -241,19 +262,20 @@ const parseCompactTree = (function () {
     const typeMatch = /(?:^|\s)type=([A-Za-z0-9_-]+)/.exec(inner);
     const layerMatch = /(?:^|\s)layer=(-?\d+)/.exec(inner);
     const boundsMatch = /(?:^|\s)bounds=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]/.exec(inner);
-    return {
-      type: typeMatch ? typeMatch[1] : "other",
-      layer: layerMatch ? Number.parseInt(layerMatch[1], 10) : null,
-      bounds: boundsMatch
-        ? makeBounds(
-            Number.parseInt(boundsMatch[1], 10),
-            Number.parseInt(boundsMatch[2], 10),
-            Number.parseInt(boundsMatch[3], 10),
-            Number.parseInt(boundsMatch[4], 10)
-          )
-        : null,
-      focused: /(?:^|\s)focused(?:\s|$)/.test(inner),
-    };
+    const win = new UiWindow();
+    win.type = typeMatch ? typeMatch[1] : "other";
+    win.layer = layerMatch ? Number.parseInt(layerMatch[1], 10) : null;
+    win.bounds = boundsMatch
+      ? makeBounds(
+          Number.parseInt(boundsMatch[1], 10),
+          Number.parseInt(boundsMatch[2], 10),
+          Number.parseInt(boundsMatch[3], 10),
+          Number.parseInt(boundsMatch[4], 10)
+        )
+      : null;
+    win.focused = /(?:^|\s)focused(?:\s|$)/.test(inner);
+    win.roots = [];
+    return win;
   }
 
   function parseCompactTree(input, opts) {
@@ -295,6 +317,7 @@ const parseCompactTree = (function () {
     tree.roots = [];
 
     const stack = [];
+    let currentWindow = null;
     const lines = rawTree.split(/\r?\n/);
 
     for (let li = 0; li < lines.length; li += 1) {
@@ -306,6 +329,7 @@ const parseCompactTree = (function () {
         const win = parseWindowHeader(trimmed);
         if (win) {
           tree.windows.push(win);
+          currentWindow = win;
           stack.length = 0;
         }
         continue;
@@ -329,12 +353,13 @@ const parseCompactTree = (function () {
         continue;
       }
 
-      const nodeMatch = /^( *)-\s+(\S+)(?:\s+(.*))?$/.exec(line);
+      const nodeMatch = /^( *)-\s+(?:(@e[1-9]\d*)\s+)?(\S+)(?:\s+(.*))?$/.exec(line);
       if (!nodeMatch) continue;
 
       const depth = Math.floor(nodeMatch[1].length / 2);
-      const tag = nodeMatch[2];
-      const rest = nodeMatch[3] || "";
+      const ref = nodeMatch[2];
+      const tag = nodeMatch[3];
+      const rest = nodeMatch[4] || "";
 
       const scanned = scanCompactTokens(rest);
       const attrs = scanned.attrs;
@@ -377,6 +402,7 @@ const parseCompactTree = (function () {
       const parentNode = stack.length > 0 ? stack[stack.length - 1] : null;
 
       const node = new UiNode();
+      if (ref !== undefined) node.ref = ref;
       node.tag = tag;
       node.depth = depth;
       if (attrs["app-id"] !== undefined) node.appId = attrs["app-id"];
@@ -403,9 +429,14 @@ const parseCompactTree = (function () {
       node.visible = bounds !== null && bounds.width > 0 && bounds.height > 0;
       node.children = [];
 
-      // Keep parent non-enumerable so JSON.stringify / inspect() never recurse circularly.
+      // Keep parent and window non-enumerable so JSON.stringify / inspect() never recurse circularly.
       Object.defineProperty(node, "parent", {
         value: parentNode,
+        enumerable: false,
+        configurable: true,
+      });
+      Object.defineProperty(node, "window", {
+        value: currentWindow,
         enumerable: false,
         configurable: true,
       });
@@ -414,6 +445,9 @@ const parseCompactTree = (function () {
         parentNode.children.push(node);
       } else {
         tree.roots.push(node);
+        if (currentWindow !== null) {
+          currentWindow.roots.push(node);
+        }
       }
       stack.push(node);
     }

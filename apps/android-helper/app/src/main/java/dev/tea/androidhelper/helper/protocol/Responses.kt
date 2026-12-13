@@ -15,8 +15,12 @@ data class SimpleResponse(
     val warning: String? = null,
 ) : CommandResult
 
-/** Plain-text payload (accessibility tree dump). */
-data class TreeText(val text: String) : CommandResult
+/** Plain-text payload (accessibility tree dump or selector matches), with optional display geometry headers. */
+data class TreeText(
+    val text: String,
+    val width: Int? = null,
+    val height: Int? = null,
+) : CommandResult
 
 /** Binary payload (JPEG screenshot) plus pixel geometry. */
 class ImageBytes(
@@ -26,13 +30,16 @@ class ImageBytes(
     val format: String = "jpeg",
 ) : CommandResult
 
-/** `/ping` (no auth): `{"ok":true,"service":"tea-helper","tokenSet":false,"sdk_int":34}`. */
+/** `/ping` (no auth): `{"ok":true,"service":"tea-helper","tokenSet":false,"sdk_int":34}` (with optional display geometry). */
 @Serializable
 data class PingResponse(
     val ok: Boolean = true,
     val service: String = "tea-helper",
     val tokenSet: Boolean,
     @SerialName("sdk_int") val sdkInt: Int = Build.VERSION.SDK_INT,
+    val width: Int? = null,
+    val height: Int? = null,
+    val rotation: Int? = null,
 )
 
 /** One installed application as the platform reports it. */

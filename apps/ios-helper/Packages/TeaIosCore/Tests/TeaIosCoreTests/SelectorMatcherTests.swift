@@ -766,4 +766,97 @@ final class SelectorMatcherTests: XCTestCase {
             return XCTFail("Expected retryableIndexOutOfRange for index=5")
         }
     }
+
+    func testMatchIdExactContainsRegexParityWithBundlePathIdentifiers() {
+        let simImage = IosUiNode(
+            elementType: "Image",
+            label: "Shopping Bag",
+            identifier: "/Users/alice/Library/Developer/CoreSimulator/Devices/123/DemoApp.app/shop_bag_icon@3x.png",
+            frame: IosRectPt(x: 16, y: 120, width: 40, height: 40)
+        )
+        let deviceImage = IosUiNode(
+            elementType: "Image",
+            label: "Plugin Badge",
+            identifier: "/private/var/containers/Bundle/Application/UUID-123/MyApp.app/Frameworks/Foo.framework/bar.png",
+            frame: IosRectPt(x: 80, y: 120, width: 40, height: 40)
+        )
+        let win = IosWindowSnapshot(
+            appId: "com.demo.mall",
+            type: .app,
+            layer: 1,
+            boundsPt: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+            focused: true,
+            root: IosUiNode(
+                elementType: "Application",
+                frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+                children: [simImage, deviceImage]
+            )
+        )
+
+        // Exact match against stripped Simulator filename.
+        let exactSim = SelectorMatcher.match(
+            selector: ElementSelector(id: "shop_bag_icon@3x.png", match_mode: .exact),
+            windows: [win],
+            scale: 3,
+            screenWidthPx: 1179,
+            screenHeightPx: 2556
+        )
+        guard case .matched(let matchedSim) = exactSim else {
+            return XCTFail("Expected exact match on stripped identifier, got \(exactSim)")
+        }
+        XCTAssertTrue(matchedSim.description.contains("id=shop_bag_icon@3x.png"))
+        XCTAssertFalse(matchedSim.description.contains("/Users/alice"))
+
+        // Exact & contains match against nested device subpath after .app/.
+        let exactDevice = SelectorMatcher.match(
+            selector: ElementSelector(id: "Frameworks/Foo.framework/bar.png", match_mode: .exact),
+            windows: [win],
+            scale: 3,
+            screenWidthPx: 1179,
+            screenHeightPx: 2556
+        )
+        XCTAssertNotNil(exactDevice.selectedMatch)
+
+        let containsDevice = SelectorMatcher.match(
+            selector: ElementSelector(id: "Foo.framework/bar", match_mode: .contains),
+            windows: [win],
+            scale: 3,
+            screenWidthPx: 1179,
+            screenHeightPx: 2556
+        )
+        XCTAssertNotNil(containsDevice.selectedMatch)
+
+        // Regex match against normalized identifier.
+        let regexSim = SelectorMatcher.match(
+            selector: ElementSelector(id: "^shop_bag_.*@3x\\.png$", match_mode: .regex),
+            windows: [win],
+            scale: 3,
+            screenWidthPx: 1179,
+            screenHeightPx: 2556
+        )
+        XCTAssertNotNil(regexSim.selectedMatch)
+
+        // Stripped host prefix must NOT match contains or leak into Closest suggestions.
+        let hostPrefixMiss = SelectorMatcher.match(
+            selector: ElementSelector(id: "CoreSimulator", match_mode: .contains),
+            windows: [win],
+            scale: 3,
+            screenWidthPx: 1179,
+            screenHeightPx: 2556
+        )
+        XCTAssertEqual(hostPrefixMiss.errorCode, .elementNotFound)
+
+        let typoMiss = SelectorMatcher.match(
+            selector: ElementSelector(label: "Shopping Bg"),
+            windows: [win],
+            scale: 3,
+            screenWidthPx: 1179,
+            screenHeightPx: 2556
+        )
+        guard case .notFound(_, let closest, _) = typoMiss else {
+            return XCTFail("Expected notFound with closest suggestions")
+        }
+        XCTAssertTrue(closest.contains(where: { $0.contains("shop_bag_icon@3x.png") }))
+        XCTAssertFalse(closest.contains(where: { $0.contains("/Users/alice") }))
+    }
 }

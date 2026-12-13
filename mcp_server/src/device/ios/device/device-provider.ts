@@ -19,9 +19,12 @@ import {
   DeviceEventBatch,
   DeviceOp,
   DeviceProvider,
+  DisplayMetrics,
   EnvBaseline,
+  FindElementsCaptureResult,
   PlatformCapabilities,
   PrepareResult,
+  redactHomePath,
   TransientWaitResult,
   TreeCaptureResult,
   UiSignals,
@@ -232,7 +235,10 @@ export async function locateUnsignedDeviceIpa(opts: {
     isDirectory(): boolean;
     mtimeMs: number;
   }>;
-}): Promise<{ ipaPath: string; source: string } | { ipaPath: null; searched: string[]; explicitMissing?: string }> {
+}): Promise<
+  | { ipaPath: string; source: string }
+  | { ipaPath: null; searched: string[]; searchedSources: string[]; explicitMissing?: string }
+> {
   const isRegularFile = async (filePath: string): Promise<boolean> => {
     try {
       const st = opts.stat ? await opts.stat(filePath) : await fsp.stat(filePath);
@@ -247,7 +253,12 @@ export async function locateUnsignedDeviceIpa(opts: {
     if (await isRegularFile(explicit)) {
       return { ipaPath: explicit, source: "explicit (TEA_IOS_HELPER_IPA)" };
     }
-    return { ipaPath: null, searched: [explicit], explicitMissing: explicit };
+    return {
+      ipaPath: null,
+      searched: [explicit],
+      searchedSources: ["explicit (TEA_IOS_HELPER_IPA)"],
+      explicitMissing: explicit,
+    };
   }
 
   const candidates: Array<{ filePath: string; source: string }> = [];
@@ -325,7 +336,11 @@ export async function locateUnsignedDeviceIpa(opts: {
     }
   }
 
-  return { ipaPath: null, searched: candidates.map((c) => c.filePath) };
+  return {
+    ipaPath: null,
+    searched: candidates.map((c) => c.filePath),
+    searchedSources: candidates.map((c) => c.source),
+  };
 }
 
 export class IosDeviceProvider implements DeviceProvider {
@@ -354,6 +369,13 @@ export class IosDeviceProvider implements DeviceProvider {
       expectedPlatformCode: 2,
       fallbackCrashSummary: "iOS Device crash",
       resolveReportsDir: (c) => this.requireDeviceConnection(c).crashStagingDir,
+      excludedApps: (c) => {
+        const conn = this.requireDeviceConnection(c);
+        if (!conn.runnerBundleId || conn.helperBundleIds.has(conn.runnerBundleId)) {
+          return conn.helperBundleIds;
+        }
+        return new Set([...conn.helperBundleIds, conn.runnerBundleId]);
+      },
       readDir: this.deps.readDir,
       readFile: this.deps.readFile,
       stat: this.deps.stat,
@@ -397,13 +419,13 @@ export class IosDeviceProvider implements DeviceProvider {
     if (found.explicitMissing) {
       throw helperSetupRequiredError(
         "ios-device",
-        `TEA_IOS_HELPER_IPA points to "${found.explicitMissing}", which does not exist or is not a file.`,
+        `TEA_IOS_HELPER_IPA points to "${redactHomePath(found.explicitMissing, homeDir)}", which does not exist or is not a file.`,
         deviceUdid,
       );
     }
     throw helperSetupRequiredError(
       "ios-device",
-      `Prebuilt unsigned iOS Device helper .ipa (${UNSIGNED_IPA_FILENAME}) not found (searched: ${found.searched.join(", ")}).`,
+      `Prebuilt unsigned iOS Device helper .ipa (${UNSIGNED_IPA_FILENAME}) not found (searched: ${found.searchedSources.join(", ")}).`,
       deviceUdid,
     );
   }
@@ -475,15 +497,13 @@ export class IosDeviceProvider implements DeviceProvider {
     if (selected.pairingState.toLowerCase() !== "paired") {
       throw DeviceError.failure(
         "device_not_paired",
-        `iOS device "${selected.name}" (${selected.udid}) is not paired (pairingState=${selected.pairingState}). ` +
-          `Unlock the device and tap "Trust This Computer".`,
+        `iOS device "${selected.name}" (${selected.udid}) is not paired (pairingState=${selected.pairingState}).`,
       );
     }
     if (selected.developerModeStatus.toLowerCase() !== "enabled") {
       throw DeviceError.failure(
         "developer_mode_disabled",
-        `Developer Mode is not enabled on "${selected.name}" (${selected.udid}) (developerModeStatus=${selected.developerModeStatus}). ` +
-          `Enable Settings -> Privacy & Security -> Developer Mode on the device and reboot.`,
+        `Developer Mode is not enabled on "${selected.name}" (${selected.udid}) (developerModeStatus=${selected.developerModeStatus}).`,
       );
     }
     if (selected.tunnelState.toLowerCase() !== "connected") {
@@ -499,8 +519,7 @@ export class IosDeviceProvider implements DeviceProvider {
       throw DeviceError.failure(
         "device_locked",
         `iOS device "${selected.name}" (${selected.udid}) is locked ` +
-          `(passcodeRequired=${lockState.passcodeRequired}, unlockedSinceBoot=${lockState.unlockedSinceBoot}). ` +
-          `Unlock the device screen before running preflight.`,
+          `(passcodeRequired=${lockState.passcodeRequired}, unlockedSinceBoot=${lockState.unlockedSinceBoot}).`,
       );
     }
 
@@ -788,12 +807,19 @@ export class IosDeviceProvider implements DeviceProvider {
     return this.helperClient.isAccessibilityReady(c, targetAppId);
   }
 
-  tree(
+  displayMetrics(c: Connection): Promise<DisplayMetrics | null> {
+    return this.helperClient.displayMetrics(c);
+  }
+
+  tree(c: Connection, system = false): Promise<TreeCaptureResult> {
+    return this.helperClient.tree(c, system);
+  }
+
+  findElements(
     c: Connection,
-    system = false,
-    targetAppId?: string | null,
-  ): Promise<TreeCaptureResult> {
-    return this.helperClient.tree(c, system, targetAppId);
+    body: Record<string, unknown>,
+  ): Promise<FindElementsCaptureResult> {
+    return this.helperClient.findElements(c, body);
   }
 
   shot(c: Connection): Promise<Frame> {
@@ -846,6 +872,7 @@ export class IosDeviceProvider implements DeviceProvider {
       );
     }
     const conn = this.requireDeviceConnection(c);
+    await this.helperClient.markActionBoundary(conn);
     await this.deps.devicectl.launchProcess(conn.coreDeviceId, trimmed, { activate: true });
     return trimmed;
   }
@@ -967,7 +994,7 @@ export class IosDeviceProvider implements DeviceProvider {
   async pollSystemEvents(
     c: Connection,
     sinceEpochMs: number,
-    trackedPackages: ReadonlySet<string>,
+    _trackedPackages: ReadonlySet<string>,
     _lastKnownPage: string | null,
     envBaseline: EnvBaseline,
   ): Promise<DeviceEventBatch> {
@@ -976,7 +1003,6 @@ export class IosDeviceProvider implements DeviceProvider {
     const { reports: watchdogs, maxEpochMs } = await this.ipsScanner.pollWatchdogs(
       conn,
       sinceEpochMs,
-      trackedPackages,
     );
     return {
       events: [],

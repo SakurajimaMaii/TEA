@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import type { McpServer, ServerContext } from "@modelcontextprotocol/server";
+import { raceWithAbort, runWithAbortSignal } from "./abort.js";
 import { DeviceError, TargetPlatform, platformOsFamily } from "./device/types.js";
 import { foregroundField, foregroundHeader } from "./execution.js";
 import { errorDetail } from "./failure.js";
@@ -22,7 +23,10 @@ import { formatLocalIsoTimestamp } from "./run-dir.js";
 import { TeaServer } from "./server.js";
 
 const VISION_UNAVAILABLE_REMINDER =
-  "未发现可用的视觉定位服务完整配置，当前会话请勿调用 tea.fastFindByImage()";
+  "Visual localization is not configured for this session; do not call tea.fastFindByImage().";
+
+const IOS_SIMULATOR_HARDWARE_KEYBOARD_REMINDER =
+  'iOS Simulator has "Connect Hardware Keyboard" enabled (hardwareKeyboardConnected=true). STOP before operating the device and inform the user: while enabled, tapping input fields suppresses the on-screen software keyboard, so keyboard-driven floating inputs, accessory toolbars, and layout-avoidance behaviors may never appear—risking false App bug reports. Ask the user to disable it in Simulator via Shift+Cmd+K (I/O -> Keyboard -> Connect Hardware Keyboard) before proceeding, or confirm if they want to continue with it enabled.';
 
 export async function executePreflight(
   server: TeaServer,
@@ -33,7 +37,11 @@ export async function executePreflight(
     return errorReply(errorDetail(DeviceError.timeout("preflight cancelled."), "preflight"));
   }
   try {
-    const { session, replacedRunDir } = await server.sessions.start(params, signal);
+    const { session, replacedRunDir } = await server.sessions.start(params, signal, {
+      onReplaced: async (_replacedRunDir, sig) => {
+        await server.repl.reset(sig);
+      },
+    });
     if (signal?.aborted) {
       if (server.sessions.getActive() === session) {
         await server.sessions.stopAsync();
@@ -50,6 +58,20 @@ export async function executePreflight(
       }
     }
 
+    const runtimeInfo = session.provider.runtimeInfo
+      ? await raceWithAbort(
+          runWithAbortSignal(signal, () => session.provider.runtimeInfo!(session.connection)),
+          signal,
+          () => DeviceError.timeout("preflight cancelled."),
+        ).catch(() => null)
+      : null;
+    if (signal?.aborted) {
+      if (server.sessions.getActive() === session) {
+        await server.sessions.stopAsync();
+      }
+      return errorReply(errorDetail(DeviceError.timeout("preflight cancelled."), "preflight"));
+    }
+
     const visionConfigStatus = server.getJevConfigStatus();
     const preflightWarnings = [...session.warnings];
     const preflightReminders: string[] = [];
@@ -61,6 +83,10 @@ export async function executePreflight(
     if (visionConfigStatus.status !== "configured") {
       preflightWarnings.push(VISION_UNAVAILABLE_REMINDER);
       preflightReminders.push(VISION_UNAVAILABLE_REMINDER);
+    }
+    if (runtimeInfo?.hardwareKeyboardConnected === true) {
+      preflightWarnings.push(IOS_SIMULATOR_HARDWARE_KEYBOARD_REMINDER);
+      preflightReminders.push(IOS_SIMULATOR_HARDWARE_KEYBOARD_REMINDER);
     }
 
     session.runDir.appendTrace({
@@ -76,6 +102,9 @@ export async function executePreflight(
             vision_config_missing: visionConfigStatus.missing,
             vision_config_invalid: visionConfigStatus.invalid,
           }
+        : {}),
+      ...(runtimeInfo?.hardwareKeyboardConnected !== undefined
+        ? { hardware_keyboard_connected: runtimeInfo.hardwareKeyboardConnected }
         : {}),
       ...(replacedRunDir !== null ? { replaced_run_dir: replacedRunDir } : {}),
       ...(preflightWarnings.length > 0 ? { warnings: preflightWarnings } : {}),
@@ -122,11 +151,6 @@ export async function executeLanding(
     return errorReply(errorDetail(err as DeviceError, "landing"));
   }
 
-  const truncatedNote =
-    params.note.length > 500
-      ? `${params.note.slice(0, 500)}...(truncated, total ${params.note.length} chars)`
-      : params.note;
-
   try {
     await session.serialize(async () => {
       if (!signal?.aborted && !session.closed) {
@@ -156,7 +180,7 @@ export async function executeLanding(
   session.runDir.appendTrace({
     type: "session_end",
     reason: params.reason,
-    note: truncatedNote,
+    note: params.note,
   });
 
   await server.sessions.stopAsync();
@@ -182,6 +206,7 @@ export async function executeLanding(
   const lines = [
     "status: closed",
     `run_id: ${session.runDir.runId}`,
+    `device: ${session.connection.serial}`,
     `started_at: ${session.runDir.startedAt}`,
     `ended_at: ${endedAt}`,
     `duration_s: ${durationS}`,
@@ -236,7 +261,7 @@ export async function executeGetApiReference(
       errorDetail(
         DeviceError.failure(
           "invalid_argument",
-          "tea_get_api_reference requires `platform` when no device session is active (or call `preflight` first).",
+          "tea_get_api_reference requires `platform` when no device session is active (call `preflight` first, then call `tea_get_api_reference({})`; offline `tea.map.*` queries do not require `tea_get_api_reference`).",
         ),
         "tea_get_api_reference",
       ),
@@ -323,7 +348,7 @@ export function registerTeaTools(
     {
       title: "End Test Session",
       description:
-        "Close the active device testing session once testing or exploration is completed or blocked. Preserves `runs/<run_id>/` (`trace.jsonl`, `shots/`, `trees/`, `logs/`), ends the session, resets REPL memory, and returns `run_id`, timestamps (`started_at`, `ended_at`, `duration_s`), `goal`, run paths, and a closing `<system-reminder>`.",
+        "Close the active device testing session once testing or exploration is completed or blocked. Preserves `runs/<run_id>/` (`trace.jsonl`, `shots/`, `trees/`, `logs/`), ends the session, resets REPL memory, and returns `run_id`, `device`, timestamps (`started_at`, `ended_at`, `duration_s`), `goal`, run paths, and a closing `<system-reminder>`.",
       inputSchema: toPortableMcpSchema(LandingParamsSchema),
       annotations: {
         title: "End Test Session",
@@ -341,7 +366,7 @@ export function registerTeaTools(
     {
       title: "Get TEA Runtime API Reference",
       description:
-        "Return the complete `tea.*` runtime API reference for `tea_run_code`: signatures, return types, parameter bounds, runtime invariants (auto-waiting, `waitTransient`, `parseTree`, visual localization, `inspect`), idiomatic orchestration patterns, and error-code recovery rules for the active session's platform (or the requested `platform` when offline). Call before your first `tea_run_code` program and whenever it is no longer in context.",
+        "Return the complete `tea.*` runtime API reference for `tea_run_code`: signatures, return types, parameter bounds, runtime invariants (timing and wait rules, `waitTransient`, `parseTree`, visual localization, `inspect`), idiomatic orchestration patterns, and error-code recovery rules for the active session's platform (or the requested `platform` when offline). Offline `tea.map.*` queries do not require calling this first; call `tea_get_api_reference({})` after `preflight` before your first device-driving `tea_run_code` program, after switching platforms, and whenever it is no longer in context.",
       inputSchema: toPortableMcpSchema(TeaGetApiReferenceParamsSchema),
       annotations: {
         title: "Get TEA Runtime API Reference",
@@ -359,7 +384,7 @@ export function registerTeaTools(
     {
       title: "Run TEA Orchestration Code",
       description:
-        "Execute persistent async TypeScript/JavaScript orchestration code using pre-injected `tea.*`, synchronous `parseTree(...)`, `setTimeout`, and `inspect(...values)`. Use `inspect(...values)` to display selected text and images. Call `tea_get_api_reference` before your first program for exact signatures, return types, and runtime rules. Top-level bindings persist across calls; `tea.map.*` and `tea.getCapabilities()` also work before `preflight`.",
+        "Execute persistent async TS/JS using pre-injected `tea.*`, sync `parseTree(...)`, `setTimeout`, and `inspect(...values)` (for selected text/images). Top-level bindings persist across calls. Offline `tea.map.*` and `tea.getCapabilities()` work before `preflight` without calling `tea_get_api_reference` first; call `tea_get_api_reference({})` after `preflight` (and on platform switch) before device-driving code for exact signatures, return types, and runtime rules.",
       inputSchema: toPortableMcpSchema(TeaRunCodeParamsSchema),
       annotations: {
         title: "Run TEA Orchestration Code",

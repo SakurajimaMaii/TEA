@@ -6,9 +6,6 @@
     <marker id="b_ov_zhd" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
       <path d="M 0 1 L 10 5 L 0 9 z" fill="#38BDF8"/>
     </marker>
-    <marker id="a_ov_zhd" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M 0 1 L 10 5 L 0 9 z" fill="#F59E0B"/>
-    </marker>
   </defs>
 
   <rect x="0.75" y="0.75" width="1078.5" height="516.5" rx="14" fill="#0D1117" stroke="#30363D" stroke-width="1.5"/>
@@ -73,7 +70,7 @@
 
   <!-- Connectors -->
   <path d="M 264 362 L 264 406" fill="none" stroke="#34D399" stroke-width="1.8" marker-end="url(#g_ov_zhd)"/>
-  <path d="M 328 386 L 798 386 L 798 406" fill="none" stroke="#F59E0B" stroke-width="1.8" stroke-dasharray="5,4" marker-end="url(#a_ov_zhd)"/>
+  <path d="M 328 386 L 798 386 L 798 406" fill="none" stroke="#34D399" stroke-width="1.8" marker-end="url(#g_ov_zhd)"/>
   <rect x="200" y="375" width="128" height="22" rx="11" fill="#0D1117" stroke="#30363D"/>
   <text x="264" y="389.5" text-anchor="middle" fill="#9CA3AF" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="600">DeviceProvider</text>
 
@@ -83,14 +80,14 @@
     <rect x="404" y="12" width="76" height="24" rx="6" fill="#064E3B"/>
     <text x="442" y="28" text-anchor="middle" fill="#6EE7B7" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700">已可用</text>
     <text x="18" y="28" fill="#34D399" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700">Android · 设备端 Helper APK</text>
-    <text x="18" y="52" fill="#E6EDF3" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5">• preflight 阶段自动检测版本并安装到设备</text>
+    <text x="18" y="52" fill="#E6EDF3" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5">• 首次测试由 Agent 自动完成安装与版本升级</text>
     <text x="18" y="72" fill="#9CA3AF" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5">• 提供界面树、手势操作、截图、提示监听与崩溃日志</text>
 
-    <rect x="518" y="0" width="494" height="84" rx="10" fill="#19160E" stroke="#F59E0B" stroke-width="1.5" stroke-dasharray="6,4"/>
-    <rect x="876" y="12" width="122" height="24" rx="6" fill="#451A03" stroke="#F59E0B"/>
-    <text x="937" y="28" text-anchor="middle" fill="#FCD34D" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700">开发中</text>
-    <text x="536" y="28" fill="#FCD34D" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700">iOS · 设备端 Helper</text>
-    <text x="536" y="52" fill="#E6EDF3" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5">• 开发中（apps/ios-helper/）</text>
-    <text x="536" y="72" fill="#9CA3AF" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5">• 暂未在 MCP 开放</text>
+    <rect x="518" y="0" width="494" height="84" rx="10" fill="#0A1B19" stroke="#34D399" stroke-width="1.5"/>
+    <rect x="872" y="12" width="126" height="24" rx="6" fill="#064E3B"/>
+    <text x="935" y="28" text-anchor="middle" fill="#6EE7B7" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700">已可用（模拟器）</text>
+    <text x="536" y="28" fill="#34D399" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700">iOS · 设备端 Helper</text>
+    <text x="536" y="52" fill="#E6EDF3" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5">• 支持 macOS Xcode 模拟器（真机开发中）</text>
+    <text x="536" y="72" fill="#9CA3AF" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5">• 首次测试由 Agent 自动拉取预编译包并安装</text>
   </g>
 </svg>

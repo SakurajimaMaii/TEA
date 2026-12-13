@@ -17,9 +17,11 @@ export function buildReleaseBundle(opts: {
   repoRoot: string;
   version: string;
   apkPath: string;
+  iosSimulatorZipPath?: string;
   outDir: string;
 }): {
   apkOut: string;
+  iosSimulatorZipOut?: string;
   skillsZipOut: string;
   checksumsOut: string;
 };

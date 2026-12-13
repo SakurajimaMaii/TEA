@@ -17,4 +17,8 @@ export class ObservationState {
       this.geometry = { width, height };
     }
   }
+
+  clearGeometry(): void {
+    this.geometry = null;
+  }
 }

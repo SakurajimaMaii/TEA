@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { DeviceError } from "../../types.js";
+import { DeviceError, redactHomePath } from "../../types.js";
 import {
   type ExecFileOptions,
   type ExecFileResult,
@@ -352,12 +352,13 @@ export interface ParsedProvisioningProfile {
 export function parseProvisioningProfilePlist(
   xml: string,
   filePath: string,
+  displayPath: string = filePath,
 ): ParsedProvisioningProfile {
   const root = parsePlistXml(xml);
   if (!isPlistDict(root)) {
     throw DeviceError.failure(
       "signing_profile_invalid",
-      `Provisioning profile ${filePath} root plist must be a dictionary.`,
+      `Provisioning profile ${displayPath} root plist must be a dictionary.`,
     );
   }
 
@@ -365,7 +366,7 @@ export function parseProvisioningProfilePlist(
   if (!uuid) {
     throw DeviceError.failure(
       "signing_profile_invalid",
-      `Provisioning profile ${filePath} is missing UUID.`,
+      `Provisioning profile ${displayPath} is missing UUID.`,
     );
   }
 
@@ -698,22 +699,27 @@ export async function resolveProvisioningProfileAndIdentity(
   let explicitFailureReason: string | null = null;
 
   for (const candidate of candidateFiles) {
+    const safeCandidatePath = redactHomePath(candidate.filePath, homeDir);
     const cmsRes = await execFile("security", ["cms", "-D", "-i", candidate.filePath], {
       timeout: 15_000,
     });
     if (!cmsRes.success) {
       skipped.parseFailed++;
-      explicitFailureReason = `Failed to decode provisioning profile "${candidate.filePath}": ${execFailureDetail(cmsRes, "security cms failed")}`;
+      explicitFailureReason = `Failed to decode provisioning profile "${safeCandidatePath}": ${execFailureDetail(cmsRes, "security cms failed")}`;
       continue;
     }
 
     let profile: ParsedProvisioningProfile;
     try {
-      profile = parseProvisioningProfilePlist(asTextOutput(cmsRes.stdout), candidate.filePath);
+      profile = parseProvisioningProfilePlist(
+        asTextOutput(cmsRes.stdout),
+        candidate.filePath,
+        safeCandidatePath,
+      );
     } catch (err) {
       skipped.parseFailed++;
       explicitFailureReason =
-        err instanceof Error ? err.message : `Failed to parse provisioning profile "${candidate.filePath}".`;
+        err instanceof Error ? err.message : `Failed to parse provisioning profile "${safeCandidatePath}".`;
       continue;
     }
 
@@ -762,15 +768,17 @@ export async function resolveProvisioningProfileAndIdentity(
 
   if (matches.length === 0) {
     if (discoverySource === "explicit") {
+      const safeExplicitPath = explicitPath ? redactHomePath(explicitPath, homeDir) : "";
       throw DeviceError.failure(
         "signing_profile_invalid",
-        explicitFailureReason ?? `Explicit provisioning profile "${explicitPath}" is not usable.`,
+        explicitFailureReason ?? `Explicit provisioning profile "${safeExplicitPath}" is not usable.`,
       );
     }
+    const safeScannedDirs = scannedDirectories.map((dir) => redactHomePath(dir, homeDir));
     throw DeviceError.failure(
       "signing_profile_missing",
       `No matching provisioning profile found for device UDID ${opts.udid} ` +
-        `(scanned ${candidateFiles.length} file(s) in ${scannedDirectories.join(", ")}; ` +
+        `(scanned ${candidateFiles.length} file(s) in ${safeScannedDirs.join(", ")}; ` +
         `skipped: expired=${skipped.expired}, udidMismatch=${skipped.udidMismatch}, ` +
         `noMatchingCert=${skipped.noMatchingCert}, appStoreOrNoDevices=${skipped.appStoreOrNoDevices}, ` +
         `parseFailed=${skipped.parseFailed}, duplicateUuid=${skipped.duplicateUuid}). ` +

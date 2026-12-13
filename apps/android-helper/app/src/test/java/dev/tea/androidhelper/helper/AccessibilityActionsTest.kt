@@ -542,4 +542,118 @@ class AccessibilityActionsTest {
         assertFalse(warning.contains("[4]"))
         assertTrue(warning.contains("; +2 more)"))
     }
+
+    @Test
+    fun `hasMatchableGeometry enforces visible bounds when visibleOnly is true and raw bounds otherwise`() {
+        val visible = BoundsBox(10, 20, 200, 100)
+        val offscreenRaw = BoundsBox(10, 2500, 200, 2600)
+        val empty = BoundsBox(0, 0, 0, 0)
+
+        // Visible node (both clipped and raw non-empty): matchable in both modes.
+        assertTrue(hasMatchableGeometry(bounds = visible, rawBounds = visible, visibleOnly = true))
+        assertTrue(hasMatchableGeometry(bounds = visible, rawBounds = visible, visibleOnly = false))
+
+        // Clipped off-screen node (empty clipped bounds, non-empty raw bounds): excluded only when visibleOnly=true.
+        assertFalse(hasMatchableGeometry(bounds = empty, rawBounds = offscreenRaw, visibleOnly = true))
+        assertTrue(hasMatchableGeometry(bounds = empty, rawBounds = offscreenRaw, visibleOnly = false))
+
+        // Unmeasured 0x0 node (both clipped and raw empty): excluded in both modes.
+        assertFalse(hasMatchableGeometry(bounds = empty, rawBounds = empty, visibleOnly = true))
+        assertFalse(hasMatchableGeometry(bounds = empty, rawBounds = empty, visibleOnly = false))
+    }
+
+    @Test
+    fun `awaitSelected retries past off-screen candidates until a visible match appears`() = runBlocking {
+        val offscreen = FakeMatch("offscreen", 1, "android.widget.Button", "Submit", null, null, BoundsBox(0, 0, 0, 0))
+        val visible = FakeMatch("visible", 1, "android.widget.Button", "Submit", null, null, BoundsBox(100, 800, 400, 900))
+        val offscreenRaw = BoundsBox(100, 2500, 400, 2600)
+
+        var clock = 0L
+        val snapshots = ArrayDeque(
+            listOf(
+                listOf(offscreen to offscreenRaw),
+                listOf(offscreen to offscreenRaw, visible to visible.bounds),
+            ),
+        )
+        val selected = AccessibilityActions.awaitSelected(
+            selector = ElementSelector(text = "Submit"),
+            timeoutMs = 300L,
+            pollIntervalMs = 100L,
+            nowMs = { clock },
+            sleepMs = { clock += it },
+            find = {
+                val rawCandidates = snapshots.removeFirstOrNull().orEmpty()
+                val visibleMatches = rawCandidates
+                    .filter { (match, raw) -> hasMatchableGeometry(match.bounds, raw, visibleOnly = true) }
+                    .map { it.first }
+                visibleMatches to null
+            },
+            describeMatch = FakeMatch::describe,
+            buildNotFound = { _, _ -> "not found" },
+        )
+        assertEquals(visible, selected.match)
+        assertNull(selected.warning)
+        assertEquals(100L, clock)
+    }
+
+    @Test
+    fun `resolveNodeText prioritizes rangeInfo current and aligns with FieldMatcher`() {
+        assertEquals("50.0", TreeDumper.resolveNodeText(rawText = "Volume", rangeCurrent = 50f))
+        assertEquals("50.0", TreeDumper.resolveNodeText(rawText = null, rangeCurrent = 50f))
+        assertEquals("0.0", TreeDumper.resolveNodeText(rawText = "", rangeCurrent = 0f))
+        assertEquals("Save", TreeDumper.resolveNodeText(rawText = "Save", rangeCurrent = null))
+        assertNull(TreeDumper.resolveNodeText(rawText = "", rangeCurrent = null))
+        assertNull(TreeDumper.resolveNodeText(rawText = null, rangeCurrent = null))
+
+        val sliderText = TreeDumper.resolveNodeText(rawText = null, rangeCurrent = 50f)
+        assertTrue(FieldMatcher("50.0", MatchMode.EXACT, "text").matches(sliderText))
+        assertTrue(FieldMatcher("50", MatchMode.CONTAINS, "text").matches(sliderText))
+        assertTrue(FieldMatcher("^50\\.0$", MatchMode.REGEX, "text").matches(sliderText))
+
+        // Empty rawText resolves to null so regex "^$" does not falsely match an empty text node.
+        val emptyText = TreeDumper.resolveNodeText(rawText = "", rangeCurrent = null)
+        assertFalse(FieldMatcher("^$", MatchMode.REGEX, "text").matches(emptyText))
+    }
+
+    @Test
+    fun `GhostNodeKey requires at least one non-empty semantic attribute and preserves overlapping anonymous nodes`() {
+        val exact = BoundsBox(100, 500, 200, 600)
+        assertNull(
+            GhostNodeKey.from(
+                windowId = 1,
+                className = "android.widget.ImageView",
+                text = null,
+                label = null,
+                resourceId = null,
+                left = exact.left,
+                top = exact.top,
+                right = exact.right,
+                bottom = exact.bottom,
+            ),
+        )
+        assertNull(
+            GhostNodeKey.from(
+                windowId = 1,
+                className = "android.view.View",
+                text = "   ",
+                label = "\t",
+                resourceId = "",
+                left = exact.left,
+                top = exact.top,
+                right = exact.right,
+                bottom = exact.bottom,
+            ),
+        )
+
+        val anon1 = FakeMatch("anon1", 1, "android.widget.ImageView", null, null, null, exact)
+        val anon2 = FakeMatch("anon2", 1, "android.widget.ImageView", "  ", "", null, exact)
+        val disposed = mutableListOf<String>()
+        val deduped = deduplicateByGhostKey(
+            items = listOf(anon1, anon2),
+            keyOf = FakeMatch::key,
+            dispose = { disposed += it.tag },
+        )
+        assertEquals(listOf("anon1", "anon2"), deduped.map { it.tag })
+        assertTrue(disposed.isEmpty())
+    }
 }

@@ -14,7 +14,7 @@
   <img src="https://img.shields.io/badge/Node.js-%3E%3D22-339933?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js >= 22" />
   <img src="https://img.shields.io/badge/MCP_SDK-v2-0EA5E9?style=flat-square" alt="MCP SDK v2" />
   <img src="https://img.shields.io/badge/Android-Ready-10B981?style=flat-square&logo=android&logoColor=white" alt="Android Ready" />
-  <img src="https://img.shields.io/badge/iOS-Ready_(macOS)-10B981?style=flat-square&logo=apple&logoColor=white" alt="iOS Ready (macOS)" />
+  <img src="https://img.shields.io/badge/iOS_Simulator-Ready_(macOS)-10B981?style=flat-square&logo=apple&logoColor=white" alt="iOS Simulator Ready (macOS)" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue?style=flat-square" alt="License: Apache-2.0" /></a>
 </p>
 
@@ -64,7 +64,7 @@
 
 ```ts
 await tea.openApp("com.example.shop");
-await tea.click({ matchText: "Save", timeoutMs: 2500 });
+await tea.click({ matchText: "Save" });
 const toast = await tea.waitTransient({ matchText: "Saved" });
 
 const snap = await tea.uiTree();
@@ -118,10 +118,14 @@ Every App Map is stored as plain Markdown and Wikilinks that open directly in Ob
 
 ## Quick Start
 
-**Prerequisites**: Node.js `>= 22` · Android requires `adb` (no JDK or Android SDK needed); iOS (Simulator and physical devices) requires macOS + Xcode (first-time iOS Helper builds automatically fetch and cache pinned `appium/WebDriverAgent`, or use `TEA_WDA_DIR` offline; real devices also require a local signing certificate and `.mobileprovision`; optional: Python 3 for archive validation)
+**Prerequisites**:
+
+- **Common**: Node.js `>= 22` (optional: Python 3 for App Map format validation)
+- **Android**: `adb` (Android Platform Tools); a physical Android device with USB Debugging enabled, or a running Android emulator (no JDK or full Android SDK required)
+- **iOS Simulator**: macOS + Xcode &amp; iOS Simulator runtime, with a simulator running *(iOS physical device support is currently in development)*
 
 > [!NOTE]
-> `tea-mcp` bundles the signed Android Helper APK. Run `node <tea_skill_dir>/scripts/setup-helper.mjs --platform <platform>` (`skills/tea/scripts/setup-helper.mjs` in a repo checkout) whenever installing, building, re-signing, or upgrading the helper with live progress; `preflight` stays lightweight and only verifies readiness and attaches.
+> On-device helper download and installation are handled automatically by the Agent on first run — no manual app installation, source checkout, or extra background service is required.
 
 **1. Register the MCP server** (Cursor / Antigravity / standard MCP clients):
 
@@ -130,51 +134,51 @@ Every App Map is stored as plain Markdown and Wikilinks that open directly in Ob
   "mcpServers": {
     "tea": {
       "command": "npx",
-      "args": ["-y", "tea-mcp@0.1.1"],
-      "env": {
-        "TEA_ADB": "/path/to/adb",
-        "JEV_PROVIDER": "typesafe",
-        "JEV_API_KEY": "your-api-key",
-        "JEV_BASE_URL": "https://api.typesafe.ai",
-        "JEV_MODEL": "jev-latest"
-      }
+      "args": ["-y", "tea-mcp@0.1.2"]
     }
   }
 }
 ```
 
-| Variable | Required | Description |
-|---|---|---|
-| `TEA_ADB` | Android only | Path to local `adb` binary (e.g. macOS `/Users/<you>/Library/Android/sdk/platform-tools/adb`); omit for iOS-only setups |
-| `JEV_PROVIDER` | No | Visual locate provider (`typesafe` for System One format; `openrouter` also supported) — omit all 4 `JEV_*` keys if you don't need `tea.fastFindByImage` |
-| `JEV_API_KEY` | No | Visual locate API key (provide together with the other 3 `JEV_*` keys when enabling `tea.fastFindByImage`) |
-| `JEV_BASE_URL` | No | Endpoint URL (`https://api.typesafe.ai` for System One; `https://openrouter.ai` for OpenRouter) |
-| `JEV_MODEL` | No | Model name (`jev-latest` for System One; `typesafe/jev-latest` for OpenRouter) |
+When testing **Android**, if your MCP client does not auto-detect `adb` from `PATH` or default SDK paths (or you want to specify a path explicitly), add `"env"` under `"tea"`. To enable sub-second visual locate (`tea.fastFindByImage`), add the 4 optional `JEV_*` keys as well:
 
-*See [storage &amp; configuration](docs/development/storage.md) for optional iOS Simulator and real-device environment variables (`TEA_IOS_HELPER_CACHE_DIR`, `TEA_IOS_HELPER_DIR`, `TEA_WDA_CACHE_DIR`, `TEA_WDA_DIR`, `TEA_IOS_HELPER_IPA`, `TEA_IOS_PROVISIONING_PROFILE`, `TEA_IOS_DEVICE_LAUNCH_MODE`).*
+```json
+"env": {
+  "TEA_ADB": "/path/to/adb"
+}
+```
+
+| Variable | Scope | Description |
+|---|---|---|
+| `TEA_ADB` | Android only (optional) | Path to local `adb` binary (e.g. macOS `/Users/<you>/Library/Android/sdk/platform-tools/adb`); auto-detected from default SDK paths &amp; `PATH` if omitted; not needed for iOS Simulator |
+| `JEV_PROVIDER` | Optional | Visual locate provider (`typesafe` for System One format; `openrouter` also supported) — omit all 4 `JEV_*` keys if you don't need `tea.fastFindByImage` |
+| `JEV_API_KEY` | Optional | Visual locate API key (provide together with the other 3 `JEV_*` keys when enabling `tea.fastFindByImage`) |
+| `JEV_BASE_URL` | Optional | Endpoint URL (`https://api.typesafe.ai` for System One; `https://openrouter.ai` for OpenRouter) |
+| `JEV_MODEL` | Optional | Model name (`jev-latest` for System One; `typesafe/jev-latest` for OpenRouter) |
 
 <details>
 <summary>Other MCP clients (Claude Code, VS Code, Codex CLI, OpenCode)</summary>
 
 - **Claude Code**:
   ```bash
-  claude mcp add tea -e TEA_ADB=/path/to/adb -- npx -y tea-mcp@0.1.1
+  claude mcp add tea -- npx -y tea-mcp@0.1.2
   ```
-  *(Optional: to enable visual locate, append `-e JEV_PROVIDER=typesafe -e JEV_API_KEY=your-api-key -e JEV_BASE_URL=https://api.typesafe.ai -e JEV_MODEL=jev-latest`)*
+  *(Android with explicit `adb`: append `-e TEA_ADB=/path/to/adb`; optional visual locate: append `-e JEV_PROVIDER=typesafe -e JEV_API_KEY=your-api-key -e JEV_BASE_URL=https://api.typesafe.ai -e JEV_MODEL=jev-latest`)*
 - **VS Code**:
   ```bash
-  code --add-mcp '{"name":"tea","command":"npx","args":["-y","tea-mcp@0.1.1"],"env":{"TEA_ADB":"/path/to/adb"}}'
+  code --add-mcp '{"name":"tea","command":"npx","args":["-y","tea-mcp@0.1.2"]}'
   ```
+  *(Android with explicit `adb`: add `"env":{"TEA_ADB":"/path/to/adb"}` to the JSON object)*
 - **Codex CLI** (`~/.codex/config.toml`):
   ```toml
   [mcp_servers.tea]
   command = "npx"
-  args = ["-y", "tea-mcp@0.1.1"]
+  args = ["-y", "tea-mcp@0.1.2"]
 
-  [mcp_servers.tea.env]
-  TEA_ADB = "/path/to/adb"
-  # Optional visual locate (System One format):
-  # JEV_PROVIDER = "typesafe"
+  # Optional environment variables:
+  # [mcp_servers.tea.env]
+  # TEA_ADB = "/path/to/adb"          # Android only: explicit path to adb
+  # JEV_PROVIDER = "typesafe"         # Optional visual locate (System One format)
   # JEV_API_KEY = "your-api-key"
   # JEV_BASE_URL = "https://api.typesafe.ai"
   # JEV_MODEL = "jev-latest"
@@ -185,51 +189,33 @@ Every App Map is stored as plain Markdown and Wikilinks that open directly in Ob
     "mcp": {
       "tea": {
         "type": "local",
-        "command": ["npx", "-y", "tea-mcp@0.1.1"],
-        "environment": {
-          "TEA_ADB": "/path/to/adb"
-        }
+        "command": ["npx", "-y", "tea-mcp@0.1.2"]
       }
     }
   }
   ```
+  *(Android with explicit `adb`: add `"environment": { "TEA_ADB": "/path/to/adb" }` under `"tea"`)*
 
 </details>
 
 **2. Install the matching companion skills** (plan confirmation gate, blocker handoff, test reports &amp; App Map maintenance):
 
-Download the matching `tea-skills-v0.1.1.zip` from [GitHub Releases](https://github.com/cipherTing/TEA/releases) and extract `tea/` and `tea-archive/` into your agent's skills directory (for example `~/.claude/skills/`):
+Download the matching `tea-skills-v0.1.2.zip` from [GitHub Releases](https://github.com/cipherTing/TEA/releases) and extract it into your agent's skills directory (for example `~/.claude/skills/`):
 
 ```bash
-unzip tea-skills-v0.1.1.zip -d ~/.claude/skills/
+unzip tea-skills-v0.1.2.zip -d ~/.claude/skills/
 ```
 
-<details>
-<summary>Build from source (for contributors)</summary>
+**3. Try your first prompt** (with an Android device/emulator connected via `adb`, or an iOS Simulator running):
 
-Requires Node.js `>= 22`, JDK 17, and Android SDK (iOS requires macOS + Xcode; iOS build scripts automatically run `ensure-wda.sh` to fetch and cache pinned `appium/WebDriverAgent` `v16.15.3` under `~/.TEA/cache/WebDriverAgent/v16.15.3`, or set `TEA_WDA_DIR=/path/to/WebDriverAgent` for offline builds):
-
-```bash
-git clone https://github.com/cipherTing/TEA.git && cd TEA
-npm install && npm run build
-cd apps/android-helper && ./gradlew assembleRelease && cd ../..
-# Optional (macOS, for iOS Simulator): build the simulator Helper (runs ensure-wda.sh automatically)
-# bash apps/ios-helper/scripts/build-simulator.sh
-# Optional (macOS, for iOS real devices): build the unsigned arm64 Helper .ipa (runs ensure-wda.sh automatically)
-# bash apps/ios-helper/scripts/build-device-unsigned.sh
-npm link --workspace=tea-mcp
-cp -R skills/tea skills/tea-archive ~/.claude/skills/
-```
-
-Once linked, set `"command": "tea-mcp"` (and omit `"args"`) in your MCP config to run your local build.
-
-</details>
-
-**3. Try your first prompt** (with an Android device or emulator connected via `adb`):
-
-```text
-Test the Settings app on my Android phone: open "About phone" and verify that device information loads properly.
-```
+- **Android**:
+  ```text
+  Test the Settings app on my Android device: open "About phone" and verify that device information loads properly.
+  ```
+- **iOS Simulator**:
+  ```text
+  Test the Settings app on my iOS Simulator: open "General -> About" and verify that device information loads properly.
+  ```
 
 To audit or tidy an existing App Map directly, just ask in plain language:
 
@@ -237,16 +223,11 @@ To audit or tidy an existing App Map directly, just ask in plain language:
 Audit and organize the App Map in this workspace: fix misplaced routes, group notes by scope, and run validation.
 ```
 
+*Building from source or contributing? See the [development guide](docs/development/README.md).*
+
 ---
 
 ## Usage and Workspace
-
-### Companion Skills
-
-| Skill | Responsibility |
-|---|---|
-| [`skills/tea`](skills/tea/SKILL.md) | Drives devices for test execution, bug reproduction, and exploration: queries the App Map first, confirms a fixed 5-section plan, pauses to ask on blockers, captures zero-cost milestone shots, delivers factual reports, and triggers post-run archive updates |
-| [`skills/tea-archive`](skills/tea-archive/SKILL.md) | Builds and maintains the App Map: two-layer routing, visual HTML wireframes, per-page vs app-wide note scoping, atomic `--move` refactors, and `check_notes.py` validation |
 
 ### Workspace Outputs &amp; Credential Safety
 
@@ -263,26 +244,26 @@ Audit and organize the App Map in this workspace: fix misplaced routes, group no
 </td>
 <td width="50%" valign="top">
 
-**`projects/<app>-<platform>/`** — *Reusable App Map (OS family suffix `-android` / `-ios`; iOS Simulator &amp; Device share `-ios`)*
+**`projects/<app>-<platform>/`** — *Reusable App Map (OS family suffix `-android` / `-ios`)*
 - `index.md` — app identity &amp; real launch entry points
 - `pages/**` — route hierarchy, HTML wireframes &amp; per-page tips
 - `features/*.md` — attached local panels, sections &amp; overlays
-- `notes/general.md` &amp; `screenshots/` — app-wide rules &amp; masked shots
+- `notes/general.md` &amp; `screenshots/` — app-wide rules &amp; reference shots
 
 </td>
 </tr>
 </table>
 
 > [!NOTE]
-> Keep test accounts in workspace-root `credentials.yaml`. Archives, notes, and reports only cite field paths (`credentials.yaml#/...`), mask sensitive regions in reference shots, and are checked automatically by `check_notes.py` for accidental plaintext leaks.
+> Keep test accounts in workspace-root `credentials.yaml`. Archives, notes, and reports only cite field paths (`credentials.yaml#/...`), regular reference shots are kept as-is (mask only if plaintext passwords, API keys, or tokens appear on screen), and `check_notes.py` automatically scans for accidental plaintext leaks.
 
 ### Platform Support
 
 | Platform | Runtime `platform` | Status | Notes |
 |---|---|---|---|
-| **Android** | `android` | ![Ready](https://img.shields.io/badge/Ready-10B981?style=flat-square) | API 26+, bundled signed Helper APK installed/upgraded via `setup-helper.mjs` and attached by lightweight `preflight` |
-| **iOS Simulator** | `ios-simulator` | ![Ready](https://img.shields.io/badge/Ready-10B981?style=flat-square) | macOS + Xcode, built &amp; pre-installed via `setup-helper.mjs` (auto-fetches cached `WebDriverAgentLib`, source-hash cached) and launched by lightweight `preflight` (shares `-ios` App Maps with real devices) |
-| **iOS Device** | `ios-device` | ![Ready](https://img.shields.io/badge/Ready-10B981?style=flat-square) | macOS + Xcode, bottom-up in-place re-signed &amp; installed via `setup-helper.mjs` from unsigned `arm64` `.ipa` (embedding `WebDriverAgentLib`) + `.mobileprovision`, then attached by read-only `preflight` over pure Node.js `usbmuxd` and `xcrun devicectl` (shares `-ios` App Maps with simulators) |
+| **Android** | `android` | ![Ready](https://img.shields.io/badge/Ready-10B981?style=flat-square) | API 26+ physical devices &amp; emulators; requires `adb`; Agent auto-installs the helper on first run; uses `-android` App Maps |
+| **iOS Simulator** | `ios-simulator` | ![Ready](https://img.shields.io/badge/Ready-10B981?style=flat-square) | macOS + Xcode Simulator; Agent auto-downloads &amp; installs the prebuilt helper on first run; uses `-ios` App Maps |
+| **iOS Physical Device** | `—` | ![In Development](https://img.shields.io/badge/In_Development-F59E0B?style=flat-square) | Planned for a future release (will share `-ios` App Maps with Simulator) |
 
 <details>
 <summary>Reference: 5 MCP tools &amp; <code>tea.*</code> script APIs</summary>
@@ -316,6 +297,6 @@ Audit and organize the App Map in this workspace: fix misplaced routes, group no
 
 ---
 
-**Acknowledgments**: Special thanks to **DSH's CUA (Computer Use Agent)** for inspiring TEA's `run_code` script orchestration and selective `inspect(...)` workflow, and to **Appium [WebDriverAgent](https://github.com/appium/WebDriverAgent)**, whose `WebDriverAgentLib` is fetched at build time via `ensure-wda.sh` and embedded into the iOS Helper (not vendored in this repository; `FBWebServer` is not started).
+**Acknowledgments**: Special thanks to **DSH's CUA (Computer Use Agent)** for inspiring TEA's `run_code` script orchestration and selective `inspect(...)` workflow.
 
-**License**: [Apache License 2.0](LICENSE) (the third-party `WebDriverAgentLib` fetched and linked when building the iOS Helper is licensed under the [BSD-3-Clause License](https://github.com/appium/WebDriverAgent/blob/master/LICENSE), Copyright © 2015-present Facebook, Inc.)
+**License**: [Apache License 2.0](LICENSE) (the third-party `WebDriverAgentLib` embedded in the iOS Helper is licensed under the [BSD-3-Clause License](https://github.com/appium/WebDriverAgent/blob/master/LICENSE), Copyright © 2015-present Facebook, Inc.)

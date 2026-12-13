@@ -90,7 +90,7 @@ export function responseError(status: number, text: string): DeviceError | null 
       case "clipboard_failed":
         return "Could not write text to the device clipboard.";
       case "device_locked":
-        return "The device screen is locked; unlock it before continuing.";
+        return "The device screen is locked.";
       case "app_not_ready":
         return "The target application is still starting and its accessibility service is not ready yet.";
       case "no_focus":
@@ -99,6 +99,8 @@ export function responseError(status: number, text: string): DeviceError | null 
         return "The focused field is not editable.";
       case "target_occluded":
         return "The matched element is covered by the soft keyboard or an upper overlay window.";
+      case "stale_element":
+        return "The referenced element is no longer present or changed in the current UI.";
       default:
         return "The device reported a command failure.";
     }

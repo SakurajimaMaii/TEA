@@ -12,6 +12,8 @@ public struct MatchedNode: Equatable, Sendable {
     public let windowLayer: Int
     public let windowFocused: Bool
     public let appId: String?
+    public let ownerPid: Int32?
+    public let windowContextID: Int64?
     public let boundsPx: PixelBounds
     public let rawBoundsPx: PixelBounds
     public let clipped: Bool
@@ -30,6 +32,8 @@ public struct MatchedNode: Equatable, Sendable {
         windowLayer: Int,
         windowFocused: Bool,
         appId: String?,
+        ownerPid: Int32? = nil,
+        windowContextID: Int64? = nil,
         boundsPx: PixelBounds,
         rawBoundsPx: PixelBounds,
         clipped: Bool,
@@ -47,6 +51,8 @@ public struct MatchedNode: Equatable, Sendable {
         self.windowLayer = windowLayer
         self.windowFocused = windowFocused
         self.appId = appId
+        self.ownerPid = ownerPid ?? node.ownerPid
+        self.windowContextID = windowContextID ?? node.windowContextID
         self.boundsPx = boundsPx
         self.rawBoundsPx = rawBoundsPx
         self.clipped = clipped
@@ -58,7 +64,7 @@ public struct MatchedNode: Equatable, Sendable {
     /// Concise description matching TEA's ambiguity summary format.
     public var description: String {
         var bits: [String] = ["type=\(normalizedType)"]
-        if let id = CompactTreeFormatter.nonBlank(node.identifier) {
+        if let id = CompactTreeFormatter.normalizeIdentifier(node.identifier) {
             bits.append("id=\(id)")
         }
         if let text = semanticText, !text.isEmpty {
@@ -294,7 +300,7 @@ public enum SelectorMatcher {
                 normalizedType: match.normalizedType,
                 text: match.semanticText,
                 label: match.semanticLabel,
-                identifier: CompactTreeFormatter.nonBlank(match.node.identifier),
+                identifier: CompactTreeFormatter.normalizeIdentifier(match.node.identifier),
                 value: match.semanticValue,
                 bounds: dedupBounds
             )
@@ -334,6 +340,8 @@ public enum SelectorMatcher {
         let windowType: IosWindowType
         let windowLayer: Int
         let windowFocused: Bool
+        let windowOwnerPid: Int32?
+        let windowContextID: Int64?
         let isVisible: Bool
         let isAnchorMatch: Bool
         let isTargetMatch: Bool
@@ -354,6 +362,8 @@ public enum SelectorMatcher {
                 windowLayer: windowLayer,
                 windowFocused: windowFocused,
                 appId: resolved.effectiveAppId,
+                ownerPid: resolved.raw.ownerPid ?? windowOwnerPid,
+                windowContextID: resolved.raw.windowContextID ?? windowContextID,
                 boundsPx: resolved.boundsPx,
                 rawBoundsPx: resolved.rawBoundsPx,
                 clipped: resolved.clipped,
@@ -394,6 +404,8 @@ public enum SelectorMatcher {
                 windowType: window.type,
                 windowLayer: window.layer,
                 windowFocused: window.focused,
+                windowOwnerPid: window.ownerPid,
+                windowContextID: window.windowContextID,
                 isVisible: isVisible,
                 isAnchorMatch: isAnchor,
                 isTargetMatch: isTarget
@@ -594,7 +606,7 @@ public enum SelectorMatcher {
         }
 
         func matches(resolved: ResolvedTreeNode, effectiveLabel: String?) -> Bool {
-            id.matches(resolved.raw.identifier) &&
+            id.matches(CompactTreeFormatter.normalizeIdentifier(resolved.raw.identifier)) &&
                 text.matches(resolved.fields.text) &&
                 label.matches(effectiveLabel) &&
                 elementType.matches(resolved.fields.normalizedType)
@@ -670,7 +682,7 @@ public enum SelectorMatcher {
             let semanticLabel = item.resolved.fields.label.flatMap(CompactTreeFormatter.nonBlank)
             let candidateLabel = semanticLabel ?? rawLabel
             let labelVal = (candidateLabel != textVal) ? candidateLabel : nil
-            let id = CompactTreeFormatter.nonBlank(item.resolved.raw.identifier) ?? ""
+            let id = CompactTreeFormatter.normalizeIdentifier(item.resolved.raw.identifier) ?? ""
 
             for (field, value) in [("text", textVal), ("label", labelVal)] {
                 guard let value else { continue }
