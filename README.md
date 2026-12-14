@@ -14,11 +14,12 @@
   <img src="https://img.shields.io/badge/Node.js-%3E%3D22-339933?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js >= 22" />
   <img src="https://img.shields.io/badge/MCP_SDK-v2-0EA5E9?style=flat-square" alt="MCP SDK v2" />
   <img src="https://img.shields.io/badge/Android-已可用-10B981?style=flat-square&logo=android&logoColor=white" alt="Android 已可用" />
-  <img src="https://img.shields.io/badge/iOS_模拟器-已可用_(macOS)-10B981?style=flat-square&logo=apple&logoColor=white" alt="iOS 模拟器已可用 (macOS)" />
+  <img src="https://img.shields.io/badge/iOS_模拟器-开发者预览版_(macOS)-F59E0B?style=flat-square&logo=apple&logoColor=white" alt="iOS 模拟器 开发者预览版 (macOS)" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue?style=flat-square" alt="License: Apache-2.0" /></a>
 </p>
 
 <p align="center">
+  <a href="#平台支持">平台支持</a> ·
   <a href="#tea-如何工作">工作流程</a> ·
   <a href="#为什么-tea-这么快">为什么这么快</a> ·
   <a href="#越测越懂你的-app-档案">App 档案</a> ·
@@ -27,6 +28,18 @@
 </p>
 
 **TEA（Test Engineer Anything）** 让任意支持 MCP 的 AI Agent（Claude Code、Cursor、Codex、Antigravity、VS Code、OpenCode）像真实移动端测试工程师一样工作——开测前先查阅已有应用档案、与你对齐测试方案后再动手，执行中遇阻主动暂停沟通，测完后输出带实证的测试报告并把新认识持续沉淀成可视化 App 档案。
+
+---
+
+## 平台支持
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/platforms-zh-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/platforms-zh-light.svg" />
+    <img src="docs/assets/platforms-zh-light.svg" alt="TEA 平台支持矩阵：Android 已可用、iOS 模拟器（开发者预览版）、iOS 真机开发中" width="100%" />
+  </picture>
+</p>
 
 ---
 
@@ -122,7 +135,7 @@ App 档案以纯 Markdown 与 Wikilink 保存，可直接用 Obsidian 打开成�
 
 - **通用**：Node.js `>= 22`（可选：Python 3，用于运行 App 档案格式校验）
 - **Android**：已安装 `adb`（Android Platform Tools）；准备一台开启 USB 调试的 Android 真机，或启动一台 Android 模拟器（无需安装 JDK 或完整 Android SDK）
-- **iOS 模拟器**：macOS + Xcode 及 iOS Simulator 运行时，并保持目标模拟器处于运行状态*（iOS 真机支持目前正在开发中）*
+- **iOS 模拟器（开发者预览版）**：macOS + Xcode 及 iOS Simulator 运行时，并保持目标模拟器处于运行状态*（iOS 真机支持目前正在开发中）*
 
 > [!NOTE]
 > 设备端 Helper 的下载与安装会在首次测试时由 Agent 自动完成，无需手动安装 App、拉取源码或提前启动后台服务。
@@ -256,14 +269,6 @@ unzip tea-skills-v0.1.2.zip -d ~/.claude/skills/
 
 > [!NOTE]
 > 测试账号与密码统一存放在工作区根目录的 `credentials.yaml` 中；档案、笔记与报告里只写 `credentials.yaml#/...` 字段引用，常规截图原图复用（仅当画面暴露明文密码、密钥或 Token 时才遮盖对应区域），并由 `check_notes.py` 自动反查明文凭据防线。
-
-### 平台支持
-
-| 平台 | 运行时 `platform` | 状态 | 说明 |
-|---|---|---|---|
-| **Android** | `android` | ![已可用](https://img.shields.io/badge/已可用-10B981?style=flat-square) | API 26+ 真机与模拟器；需本机 `adb`；首次测试由 Agent 自动安装设备端 Helper；使用 `-android` 档案 |
-| **iOS 模拟器** | `ios-simulator` | ![已可用](https://img.shields.io/badge/已可用-10B981?style=flat-square) | macOS + Xcode Simulator；首次测试由 Agent 自动拉取预编译 Helper 并安装到目标模拟器；使用 `-ios` 档案 |
-| **iOS 真机** | `—` | ![开发中](https://img.shields.io/badge/开发中-F59E0B?style=flat-square) | 规划于后续版本推出（届时将与模拟器共享 `-ios` 档案） |
 
 <details>
 <summary>速查手册：5 个 MCP 工具与 <code>tea.*</code> 脚本 API</summary>

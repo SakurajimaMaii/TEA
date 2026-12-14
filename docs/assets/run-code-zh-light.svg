@@ -18,31 +18,31 @@
   <g transform="translate(34, 88)">
     <rect x="0" y="0" width="1012" height="106" rx="11" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
     <text x="18" y="26" fill="#B91C1C" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">传统单步工具 MCP（每走一步都要往返大模型）</text>
-    <text x="994" y="26" text-anchor="end" fill="#B91C1C" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">6 次大模型往返 · 约 20–35 秒</text>
+    <text x="994" y="26" text-anchor="end" fill="#B91C1C" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">6 次大模型思考 · 约 60 秒</text>
 
     <g transform="translate(18, 38)" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12" font-weight="600">
       <rect x="0" y="0" width="110" height="32" rx="6" fill="#FEF2F2" stroke="#FCA5A5"/>
-      <text x="55" y="20.5" text-anchor="middle" fill="#991B1B">第 1 轮</text>
+      <text x="55" y="20.5" text-anchor="middle" fill="#991B1B">思考第 1 轮</text>
       <rect x="116" y="0" width="44" height="32" rx="6" fill="#E2E8F0"/>
       <text x="138" y="20.5" text-anchor="middle" fill="#334155">打开</text>
       <rect x="166" y="0" width="110" height="32" rx="6" fill="#FEF2F2" stroke="#FCA5A5"/>
-      <text x="221" y="20.5" text-anchor="middle" fill="#991B1B">第 2 轮</text>
+      <text x="221" y="20.5" text-anchor="middle" fill="#991B1B">思考第 2 轮</text>
       <rect x="282" y="0" width="44" height="32" rx="6" fill="#E2E8F0"/>
       <text x="304" y="20.5" text-anchor="middle" fill="#334155">抓树</text>
       <rect x="332" y="0" width="110" height="32" rx="6" fill="#FEF2F2" stroke="#FCA5A5"/>
-      <text x="387" y="20.5" text-anchor="middle" fill="#991B1B">第 3 轮</text>
+      <text x="387" y="20.5" text-anchor="middle" fill="#991B1B">思考第 3 轮</text>
       <rect x="448" y="0" width="44" height="32" rx="6" fill="#E2E8F0"/>
       <text x="470" y="20.5" text-anchor="middle" fill="#334155">点击</text>
       <rect x="498" y="0" width="110" height="32" rx="6" fill="#FEF2F2" stroke="#FCA5A5"/>
-      <text x="553" y="20.5" text-anchor="middle" fill="#991B1B">第 4 轮</text>
+      <text x="553" y="20.5" text-anchor="middle" fill="#991B1B">思考第 4 轮</text>
       <rect x="614" y="0" width="44" height="32" rx="6" fill="#E2E8F0"/>
       <text x="636" y="20.5" text-anchor="middle" fill="#334155">等待</text>
       <rect x="664" y="0" width="110" height="32" rx="6" fill="#FEF2F2" stroke="#FCA5A5"/>
-      <text x="719" y="20.5" text-anchor="middle" fill="#991B1B">第 5 轮</text>
+      <text x="719" y="20.5" text-anchor="middle" fill="#991B1B">思考第 5 轮</text>
       <rect x="780" y="0" width="44" height="32" rx="6" fill="#E2E8F0"/>
       <text x="802" y="20.5" text-anchor="middle" fill="#334155">截图</text>
       <rect x="830" y="0" width="146" height="32" rx="6" fill="#FEF2F2" stroke="#FCA5A5"/>
-      <text x="903" y="20.5" text-anchor="middle" fill="#991B1B">第 6 轮 + 整树</text>
+      <text x="903" y="20.5" text-anchor="middle" fill="#991B1B">思考第 6 轮 + 整树</text>
     </g>
 
     <text x="18" y="92" fill="#475569" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5">每点一下都要等模型往返；庞大的原始界面树和整张截图不断塞满上下文。</text>
@@ -52,11 +52,11 @@
   <g transform="translate(34, 206)">
     <rect x="0" y="0" width="1012" height="100" rx="11" fill="#F0FDF4" stroke="#6EE7B7" stroke-width="1.5"/>
     <text x="18" y="26" fill="#059669" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">TEA · tea_run_code（多步连贯脚本批量执行）</text>
-    <text x="994" y="26" text-anchor="end" fill="#059669" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">连贯 5 步合并为 1 次调用 · 约 2–4 秒</text>
+    <text x="994" y="26" text-anchor="end" fill="#059669" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">1 次思考连跑 5 步 · 约 2–4 秒</text>
 
     <g transform="translate(18, 40)" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12" font-weight="600">
       <rect x="0" y="0" width="118" height="46" rx="7" fill="#FFFFFF" stroke="#059669" stroke-width="1.3"/>
-      <text x="59" y="20" text-anchor="middle" fill="#059669" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700">Agent 调用</text>
+      <text x="59" y="20" text-anchor="middle" fill="#059669" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700">Agent 思考</text>
       <text x="59" y="36" text-anchor="middle" fill="#64748B" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11">下发 TS 脚本</text>
 
       <line x1="122" y1="23" x2="144" y2="23" stroke="#059669" stroke-width="2" marker-end="url(#ar_rc_zhl)"/>

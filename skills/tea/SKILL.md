@@ -11,7 +11,7 @@ description: 使用 TEA 驱动移动设备执行应用自动化测试、问题�
 
 任何操作设备的任务，在调用 `preflight` 前必须依次完成三步：
 
-1. **查本地已有资料**：先通过 `tea_run_code` 执行 `inspect((await tea.map.overview({ workspaceRoot, includeAudit: true })).report)` 查清当前工作区已有项目与页面树（无需先 `preflight`；多项目时按返回清单补传 `project`）；页面较多或需规划跨页路径时，直接用 `tea.map.route({ from, to })` 获取实测最短路径与触发入口、用 `tea.map.inspect(...)` 查目标页邻域、`back_action` 与关联 `features/`，再按返回路径精读 `projects/<项目名>-<android|ios>/`（`index.md`、相关 `pages/`/`features/` 含 `## 测试注意`、`notes/general.md`）与工作区根目录的 `credentials.yaml`（若存在）键摘要——本地能查清的一律自查，不抛给用户，不盲翻目录树，不扫描上级或主目录。
+1. **查本地已有资料**：先通过 `tea_run_code` 执行 `inspect((await tea.map.overview({ workspaceRoot, includeAudit: true })).report)` 查清当前工作区已有项目与页面树（无需先 `preflight`；多项目时以下 `tea.map.*` 均按返回清单补传 `project`）；页面较多或需规划跨页路径时，直接用 `tea.map.route({ workspaceRoot, from, to })` 获取实测最短路径与触发入口、用 `tea.map.inspect({ workspaceRoot, node })`（或按 `query` / `route` / `kind` 检索）查目标页邻域、`back_action` 与关联 `features/`，再按返回路径精读 `projects/<项目名>-<android|ios>/`（`index.md`、相关 `pages/`/`features/` 含 `## 测试注意`、`notes/general.md`）与工作区根目录的 `credentials.yaml`（若存在）键摘要——本地能查清的一律自查，不抛给用户，不盲翻目录树，不扫描上级或主目录。
 2. **有歧义先问清**：若任务目标、账号、环境前提或操作禁区本身不明确，先简洁向用户提问确认；未定稿前**严禁提前调用 `preflight` 或任何设备工具**。
 3. **按严格固定格式输出确认方案并等待确认**：
    - **硬性格式契约**：`MUST` 原样保留下方二级标题、全部 5 个加粗字段名与顺序以及结尾确认句；**禁止改写成口语散文、无标题段落或自定义表格，禁止删减或合并任何字段**（即便目标简单，每个字段也须用 1～2 句简洁填齐）。

@@ -14,11 +14,12 @@
   <img src="https://img.shields.io/badge/Node.js-%3E%3D22-339933?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js >= 22" />
   <img src="https://img.shields.io/badge/MCP_SDK-v2-0EA5E9?style=flat-square" alt="MCP SDK v2" />
   <img src="https://img.shields.io/badge/Android-Ready-10B981?style=flat-square&logo=android&logoColor=white" alt="Android Ready" />
-  <img src="https://img.shields.io/badge/iOS_Simulator-Ready_(macOS)-10B981?style=flat-square&logo=apple&logoColor=white" alt="iOS Simulator Ready (macOS)" />
+  <img src="https://img.shields.io/badge/iOS_Simulator-Developer_Preview_(macOS)-F59E0B?style=flat-square&logo=apple&logoColor=white" alt="iOS Simulator Developer Preview (macOS)" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue?style=flat-square" alt="License: Apache-2.0" /></a>
 </p>
 
 <p align="center">
+  <a href="#platform-support">Platforms</a> ·
   <a href="#how-tea-works">How It Works</a> ·
   <a href="#why-tea-is-fast">Why TEA Is Fast</a> ·
   <a href="#living-app-map">App Map</a> ·
@@ -27,6 +28,18 @@
 </p>
 
 **TEA (Test Engineer Anything)** turns any MCP-compatible AI agent (Claude Code, Cursor, Codex, Antigravity, VS Code, OpenCode) into a disciplined mobile test engineer — consulting your existing App Map first, confirming a structured test plan before touching a device, pausing to ask when blocked, delivering evidence-backed reports, and compounding every run's discoveries into a living visual App Map.
+
+---
+
+## Platform Support
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/platforms-en-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/platforms-en-light.svg" />
+    <img src="docs/assets/platforms-en-light.svg" alt="TEA Platform Support: Android Ready, iOS Simulator (Developer Preview), iOS Physical Device In Development" width="100%" />
+  </picture>
+</p>
 
 ---
 
@@ -122,7 +135,7 @@ Every App Map is stored as plain Markdown and Wikilinks that open directly in Ob
 
 - **Common**: Node.js `>= 22` (optional: Python 3 for App Map format validation)
 - **Android**: `adb` (Android Platform Tools); a physical Android device with USB Debugging enabled, or a running Android emulator (no JDK or full Android SDK required)
-- **iOS Simulator**: macOS + Xcode &amp; iOS Simulator runtime, with a simulator running *(iOS physical device support is currently in development)*
+- **iOS Simulator (Developer Preview)**: macOS + Xcode &amp; iOS Simulator runtime, with a simulator running *(iOS physical device support is currently in development)*
 
 > [!NOTE]
 > On-device helper download and installation are handled automatically by the Agent on first run — no manual app installation, source checkout, or extra background service is required.
@@ -256,14 +269,6 @@ Audit and organize the App Map in this workspace: fix misplaced routes, group no
 
 > [!NOTE]
 > Keep test accounts in workspace-root `credentials.yaml`. Archives, notes, and reports only cite field paths (`credentials.yaml#/...`), regular reference shots are kept as-is (mask only if plaintext passwords, API keys, or tokens appear on screen), and `check_notes.py` automatically scans for accidental plaintext leaks.
-
-### Platform Support
-
-| Platform | Runtime `platform` | Status | Notes |
-|---|---|---|---|
-| **Android** | `android` | ![Ready](https://img.shields.io/badge/Ready-10B981?style=flat-square) | API 26+ physical devices &amp; emulators; requires `adb`; Agent auto-installs the helper on first run; uses `-android` App Maps |
-| **iOS Simulator** | `ios-simulator` | ![Ready](https://img.shields.io/badge/Ready-10B981?style=flat-square) | macOS + Xcode Simulator; Agent auto-downloads &amp; installs the prebuilt helper on first run; uses `-ios` App Maps |
-| **iOS Physical Device** | `—` | ![In Development](https://img.shields.io/badge/In_Development-F59E0B?style=flat-square) | Planned for a future release (will share `-ios` App Maps with Simulator) |
 
 <details>
 <summary>Reference: 5 MCP tools &amp; <code>tea.*</code> script APIs</summary>
