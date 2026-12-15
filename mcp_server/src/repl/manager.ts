@@ -94,8 +94,6 @@ function isScreenshotWire(
 ): val is {
   __teaImageId: string;
   __teaRelPath?: string;
-  page?: string | null;
-  app?: string | null;
   width: number;
   height: number;
   format: string;

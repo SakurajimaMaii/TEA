@@ -299,4 +299,36 @@ final class ProtocolModelsTests: XCTestCase {
             }
         }
     }
+
+    func testHelperErrorCodeHttpStatusCodeMappingIsExhaustiveAndNon200Non404() {
+        let expected: [HelperErrorCode: Int] = [
+            .badRequest: 400,
+            .invalidArgument: 400,
+            .invalidSelector: 400,
+            .unsupportedKey: 400,
+            .elementIndexOutOfRange: 400,
+            .timeout: 408,
+            .appNotReady: 409,
+            .staleElement: 409,
+            .deviceLocked: 409,
+            .elementNotFound: 409,
+            .targetOccluded: 409,
+            .setTextFailed: 409,
+            .keyFailed: 409,
+            .screenGeometryChanged: 409,
+            .internalError: 500,
+            .screenshotFailed: 500,
+            .displayMetricsUnavailable: 500,
+            .clipboardFailed: 500,
+        ]
+
+        XCTAssertEqual(expected.count, HelperErrorCode.allCases.count)
+        for code in HelperErrorCode.allCases {
+            let status = code.httpStatusCode
+            XCTAssertTrue((400...599).contains(status), "Expected 4xx/5xx for \(code), got \(status)")
+            XCTAssertNotEqual(status, 200, "\(code) must never map to HTTP 200")
+            XCTAssertNotEqual(status, 404, "\(code) must never map to HTTP 404 (reserved for unreachable/unknown route)")
+            XCTAssertEqual(status, expected[code], "Unexpected HTTP status for \(code)")
+        }
+    }
 }

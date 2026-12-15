@@ -205,4 +205,94 @@ final class TransientEventBufferTests: XCTestCase {
         XCTAssertEqual(afterClear[0].pkg, "com.demo.delta")
         XCTAssertEqual(afterClear[0].text, "com.demo.gamma -> com.demo.delta")
     }
+
+    func testTreeWithoutSpringBoardNilBannersDoesNotCauseWaitTransientDuplicateMatch() throws {
+        let buffer = TransientEventBuffer(ttlSec: 30, dedupeSec: 6, maxEvents: 80, lookbackSec: 2)
+
+        // 1. First wait_transient samples SpringBoard and hits a pushed notification banner.
+        let poll1Seq = buffer.currentSeq
+        buffer.recordObservations(
+            activeBundleId: "com.example.app",
+            keyboardVisible: nil,
+            banners: ["Verification code: 123456"],
+            nowUptime: 10.0,
+            nowEpochMs: 1000
+        )
+        let firstHit = try buffer.findMatchingEvent(
+            kind: TransientWaitResponse.transientKindNotification,
+            mode: .contains,
+            pattern: "123456",
+            nowUptime: 10.0,
+            afterSeq: poll1Seq,
+            enforceLookback: false
+        )
+        XCTAssertEqual(firstHit?.text, "Verification code: 123456")
+
+        // 2. Subsequent GET /tree on a regular foreground app skips SpringBoard (banners: nil).
+        //    This must NOT wipe activeBannerTexts.
+        buffer.recordObservations(
+            activeBundleId: "com.example.app",
+            keyboardVisible: false,
+            banners: nil,
+            nowUptime: 17.0,
+            nowEpochMs: 8000
+        )
+
+        // 3. Second wait_transient past both lookbackSec (2s) and dedupeSec (6s):
+        //    immediate lookback returns nil, and polling SpringBoard while the same banner still
+        //    lingers must NOT re-emit or match immediately.
+        XCTAssertNil(
+            try buffer.findMatchingEvent(
+                kind: TransientWaitResponse.transientKindNotification,
+                mode: .contains,
+                pattern: "123456",
+                nowUptime: 17.5
+            )
+        )
+        let poll2Seq = buffer.currentSeq
+        buffer.recordObservations(
+            activeBundleId: "com.example.app",
+            keyboardVisible: nil,
+            banners: ["Verification code: 123456"],
+            nowUptime: 17.5,
+            nowEpochMs: 8500
+        )
+        XCTAssertNil(
+            try buffer.findMatchingEvent(
+                kind: TransientWaitResponse.transientKindNotification,
+                mode: .contains,
+                pattern: "123456",
+                nowUptime: 17.5,
+                afterSeq: poll2Seq,
+                enforceLookback: false
+            )
+        )
+
+        // 4. Once SpringBoard IS sampled and reports banners: [] (banner genuinely dismissed),
+        //    a later re-appearance of the same text emits cleanly again.
+        buffer.recordObservations(
+            activeBundleId: "com.example.app",
+            keyboardVisible: false,
+            banners: [],
+            nowUptime: 18.0,
+            nowEpochMs: 9000
+        )
+        let poll3Seq = buffer.currentSeq
+        buffer.recordObservations(
+            activeBundleId: "com.example.app",
+            keyboardVisible: nil,
+            banners: ["Verification code: 123456"],
+            nowUptime: 18.5,
+            nowEpochMs: 9500
+        )
+        let freshHit = try buffer.findMatchingEvent(
+            kind: TransientWaitResponse.transientKindNotification,
+            mode: .contains,
+            pattern: "123456",
+            nowUptime: 18.5,
+            afterSeq: poll3Seq,
+            enforceLookback: false
+        )
+        XCTAssertEqual(freshHit?.text, "Verification code: 123456")
+    }
 }

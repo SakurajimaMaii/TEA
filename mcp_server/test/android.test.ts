@@ -10,6 +10,7 @@ import {
   AndroidConnection,
   AndroidProvider,
   AndroidUserInputMonitor,
+  DEVICE_HELPER_PORT,
   type SpawnedInputProcess,
   hasAppListPermission,
   hasXiaomiAppListPermission,
@@ -20,6 +21,7 @@ import {
   parseEventLogcat,
   parseExitInfo,
   parseFocusedActivity,
+  parseForwardedPort,
   parseGeteventLine,
   parsePngDimensions,
   parseQueriedLaunchers,
@@ -536,7 +538,7 @@ describe("Android adapter parsers and guards", () => {
 
   it("openUrl_validates_schemes_escapes_posix_single_quotes_and_checks_errors", async () => {
     const provider = new AndroidProvider("adb");
-    const conn: AndroidConnection = { serial: "SER1", token: "TOK", sdkInt: 33 };
+    const conn: AndroidConnection = { serial: "SER1", token: "TOK", port: 41888, sdkInt: 33 };
     const calls: string[] = [];
     const boundarySpy = vi.spyOn(provider, "markActionBoundary").mockResolvedValue();
     vi.spyOn(provider as unknown as { adbShell: (s: string, c: string) => Promise<string> }, "adbShell")
@@ -565,7 +567,7 @@ describe("Android adapter parsers and guards", () => {
 
   it("perform_propagates_set_text_rejected_without_adb_fallback", async () => {
     const provider = new AndroidProvider("adb");
-    const conn33: AndroidConnection = { serial: "S33", token: "T", sdkInt: 33 };
+    const conn33: AndroidConnection = { serial: "S33", token: "T", port: 41888, sdkInt: 33 };
     vi.spyOn(
       provider as unknown as { requestText: () => Promise<string> },
       "requestText",
@@ -585,7 +587,7 @@ describe("Android adapter parsers and guards", () => {
 
   it("setClipboard_stages_clipboard_only_and_pressKey_paste_sends_adb_keyevent_279", async () => {
     const provider = new AndroidProvider("adb");
-    const conn33: AndroidConnection = { serial: "S33", token: "T", sdkInt: 33 };
+    const conn33: AndroidConnection = { serial: "S33", token: "T", port: 41888, sdkInt: 33 };
     const boundarySpy = vi.spyOn(provider, "markActionBoundary").mockResolvedValue();
     const reqSpy = vi
       .spyOn(
@@ -620,7 +622,7 @@ describe("Android adapter parsers and guards", () => {
 
   it("pressKey_routes_explicitly_by_key_without_cross_channel_fallback", async () => {
     const provider = new AndroidProvider("adb");
-    const conn33: AndroidConnection = { serial: "S33", token: "T", sdkInt: 33 };
+    const conn33: AndroidConnection = { serial: "S33", token: "T", port: 41888, sdkInt: 33 };
     const boundarySpy = vi.spyOn(provider, "markActionBoundary").mockResolvedValue();
     const performSpy = vi.spyOn(provider, "perform").mockResolvedValue('{"ok":true}');
     const shellCalls: string[] = [];
@@ -672,7 +674,7 @@ describe("Android adapter parsers and guards", () => {
     );
 
     // API < 30 uses adbScreencap directly without calling helper
-    const shot28 = await provider.shot({ serial: "S28", token: "T", sdkInt: 28 });
+    const shot28 = await provider.shot({ serial: "S28", token: "T", port: 41888, sdkInt: 28 });
     expect(shot28).toEqual(pngFrame);
     expect(respSpy).not.toHaveBeenCalled();
     expect(screencapSpy).toHaveBeenCalledTimes(1);
@@ -684,7 +686,7 @@ describe("Android adapter parsers and guards", () => {
         { status: 501 },
       ),
     );
-    await expect(provider.shot({ serial: "S33", token: "T", sdkInt: 33 })).rejects.toMatchObject({
+    await expect(provider.shot({ serial: "S33", token: "T", port: 41888, sdkInt: 33 })).rejects.toMatchObject({
       code: "screenshot_unsupported",
     });
     expect(respSpy).toHaveBeenCalledTimes(1);
@@ -701,7 +703,7 @@ describe("Android adapter parsers and guards", () => {
         }
         return "";
       });
-    expect(await provider.page({ serial: "S28", token: "T", sdkInt: 28 })).toBe(
+    expect(await provider.page({ serial: "S28", token: "T", port: 41888, sdkInt: 28 })).toBe(
       "com.demo/com.demo.Main",
     );
     expect(pageShellCalls).toEqual([
@@ -709,13 +711,13 @@ describe("Android adapter parsers and guards", () => {
     ]);
 
     pageShellCalls.length = 0;
-    expect(await provider.page({ serial: "S33", token: "T", sdkInt: 33 })).toBeNull();
+    expect(await provider.page({ serial: "S33", token: "T", port: 41888, sdkInt: 33 })).toBeNull();
     expect(pageShellCalls).toEqual([
       "dumpsys window displays | grep -E 'mFocusedApp|mCurrentFocus' || true",
     ]);
 
     pageShellSpy.mockRejectedValueOnce(new Error("device offline"));
-    await expect(provider.page({ serial: "S33", token: "T", sdkInt: 33 })).rejects.toThrow(
+    await expect(provider.page({ serial: "S33", token: "T", port: 41888, sdkInt: 33 })).rejects.toThrow(
       DeviceError,
     );
   });
@@ -730,7 +732,7 @@ describe("Android adapter parsers and guards", () => {
       vi.spyOn(
         provider as unknown as { adbCmd: (args: string[]) => Promise<{ success: boolean; stdout: string; stderr: string }> },
         "adbCmd",
-      ).mockResolvedValue({ success: true, stdout: "", stderr: "" });
+      ).mockResolvedValue({ success: true, stdout: "41888\n", stderr: "" });
       vi.spyOn(
         provider as unknown as { installedVersion: () => Promise<ApkVersionInfo | null> },
         "installedVersion",
@@ -875,7 +877,7 @@ describe("Android adapter parsers and guards", () => {
           adbCmd: (args: string[]) => Promise<{ success: boolean; stdout: string; stderr: string }>;
         },
         "adbCmd",
-      ).mockResolvedValue({ success: true, stdout: "", stderr: "" });
+      ).mockResolvedValue({ success: true, stdout: "41889\n", stderr: "" });
       vi.spyOn(
         provider as unknown as { installedVersion: () => Promise<ApkVersionInfo | null> },
         "installedVersion",
@@ -992,7 +994,7 @@ describe("Android adapter parsers and guards", () => {
           adbCmd: (args: string[]) => Promise<{ success: boolean; stdout: string; stderr: string }>;
         },
         "adbCmd",
-      ).mockResolvedValue({ success: true, stdout: "", stderr: "" });
+      ).mockResolvedValue({ success: true, stdout: "41890\n", stderr: "" });
       vi.spyOn(
         provider as unknown as { installedVersion: () => Promise<ApkVersionInfo | null> },
         "installedVersion",
@@ -1104,7 +1106,7 @@ describe("Android adapter parsers and guards", () => {
           adbCmd: (args: string[]) => Promise<{ success: boolean; stdout: string; stderr: string }>;
         },
         "adbCmd",
-      ).mockResolvedValue({ success: true, stdout: "", stderr: "" });
+      ).mockResolvedValue({ success: true, stdout: "41891\n", stderr: "" });
       vi.spyOn(
         provider as unknown as { installedVersion: () => Promise<ApkVersionInfo | null> },
         "installedVersion",
@@ -1153,7 +1155,7 @@ describe("Android adapter parsers and guards", () => {
 
     // apps() degrades launcherCmd internal timeout to "" instead of failing listApps
     const appsProvider = new AndroidProvider("adb");
-    const conn: AndroidConnection = { serial: "SER1", token: "TOK", sdkInt: 34 };
+    const conn: AndroidConnection = { serial: "SER1", token: "TOK", port: 41888, sdkInt: 34 };
     vi.spyOn(appsProvider, "getText").mockResolvedValue(
       JSON.stringify({ ok: true, apps: [{ package: "com.demo.app", label: "Demo" }] }),
     );
@@ -1210,7 +1212,7 @@ describe("Android adapter parsers and guards", () => {
     expect(validAppId(".com.demo")).toBe(false);
 
     const provider = new AndroidProvider("adb");
-    const conn: AndroidConnection = { serial: "SER1", token: "TOK", sdkInt: 34 };
+    const conn: AndroidConnection = { serial: "SER1", token: "TOK", port: 41888, sdkInt: 34 };
     const boundarySpy = vi.spyOn(provider, "markActionBoundary").mockResolvedValue();
     const shellCalls: string[] = [];
     const shellSpy = vi
@@ -1260,7 +1262,7 @@ describe("Android adapter parsers and guards", () => {
       .mockResolvedValue();
 
     // 1. Single 401 -> refreshes token once -> retries with new token -> succeeds
-    const conn1: AndroidConnection = { serial: "SER1", token: "oldtoken1111" };
+    const conn1: AndroidConnection = { serial: "SER1", token: "oldtoken1111", port: 41888 };
     const seenTokens1: string[] = [];
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
       const headers = (init?.headers ?? {}) as Record<string, string>;
@@ -1284,7 +1286,7 @@ describe("Android adapter parsers and guards", () => {
 
       // 2. Concurrent 401s coalesce onto a single setToken() refresh
       setTokenSpy.mockClear();
-      const conn2: AndroidConnection = { serial: "SER1", token: "stale2222" };
+      const conn2: AndroidConnection = { serial: "SER1", token: "stale2222", port: 41888 };
       fetchSpy.mockImplementation(async (_url, init) => {
         const headers = (init?.headers ?? {}) as Record<string, string>;
         if (headers["X-Tea-Token"] === "stale2222") {
@@ -1304,7 +1306,7 @@ describe("Android adapter parsers and guards", () => {
 
       // 3. Persistent 401 -> bounded to 1 refresh + 2 fetches total, surfaces authentication error
       setTokenSpy.mockClear();
-      const conn3: AndroidConnection = { serial: "SER1", token: "stale3333" };
+      const conn3: AndroidConnection = { serial: "SER1", token: "stale3333", port: 41888 };
       let persistentFetches = 0;
       fetchSpy.mockImplementation(async () => {
         persistentFetches += 1;
@@ -1375,7 +1377,7 @@ describe("Android adapter parsers and guards", () => {
             },
             "adbCmd",
           )
-          .mockResolvedValue({ success: true, stdout: "", stderr: "" });
+          .mockResolvedValue({ success: true, stdout: "41892\n", stderr: "" });
         vi.spyOn(
           provider as unknown as { adbShell: (s: string, c: string) => Promise<string> },
           "adbShell",
@@ -1545,6 +1547,11 @@ describe("Android adapter parsers and guards", () => {
     stdout.write("/dev/input/event0: EV_KEY KEY_POWER DOWN\n");
 
     const provider = new AndroidProvider("adb");
+    const order: string[] = [];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      order.push(`fetch:${String(input)}`);
+      return new Response(JSON.stringify({ ok: true, detail: "landed" }), { status: 200 });
+    });
     const adbCmdSpy = vi
       .spyOn(
         provider as unknown as {
@@ -1552,50 +1559,62 @@ describe("Android adapter parsers and guards", () => {
         },
         "adbCmdWithTimeout",
       )
-      .mockResolvedValue({ success: true, stdout: "", stderr: "" });
-    const conn: AndroidConnection = { serial: "SER1", token: "TOK", inputMonitor: monitor };
-    const drained = provider.drainBufferedEvents(conn, (hostMs) => hostMs + 5000);
-    expect(drained).toEqual([
-      {
-        epochMs: 15_300,
-        kind: "user_interaction",
-        pkg: null,
-        component: null,
-        pid: null,
-        detail: "key (back)",
-      },
-      {
-        epochMs: 17_000,
-        kind: "user_interaction",
-        pkg: null,
-        component: null,
-        pid: null,
-        detail: "touch",
-      },
-      {
-        epochMs: 18_500,
-        kind: "user_interaction",
-        pkg: null,
-        component: null,
-        pid: null,
-        detail: "key (power)",
-      },
-    ]);
-    // Second drain is empty
-    expect(provider.drainBufferedEvents(conn, (hostMs) => hostMs + 5000)).toEqual([]);
+      .mockImplementation(async (args) => {
+        order.push(`adb:${args.join(" ")}`);
+        return { success: true, stdout: "", stderr: "" };
+      });
+    const conn: AndroidConnection = { serial: "SER1", token: "TOK", port: 43210, inputMonitor: monitor };
+    try {
+      const drained = provider.drainBufferedEvents(conn, (hostMs) => hostMs + 5000);
+      expect(drained).toEqual([
+        {
+          epochMs: 15_300,
+          kind: "user_interaction",
+          pkg: null,
+          component: null,
+          pid: null,
+          detail: "key (back)",
+        },
+        {
+          epochMs: 17_000,
+          kind: "user_interaction",
+          pkg: null,
+          component: null,
+          pid: null,
+          detail: "touch",
+        },
+        {
+          epochMs: 18_500,
+          kind: "user_interaction",
+          pkg: null,
+          component: null,
+          pid: null,
+          detail: "key (power)",
+        },
+      ]);
+      // Second drain is empty
+      expect(provider.drainBufferedEvents(conn, (hostMs) => hostMs + 5000)).toEqual([]);
 
-    // Dispose terminates process idempotently, removes adb forward once, and ignores subsequent chunks
-    await provider.dispose(conn);
-    expect(killFn).toHaveBeenCalledTimes(1);
-    expect(killFn).toHaveBeenCalledWith("SIGTERM");
-    expect(conn.inputMonitor).toBeUndefined();
-    expect(adbCmdSpy).toHaveBeenCalledTimes(1);
-    expect(adbCmdSpy).toHaveBeenCalledWith(["-s", "SER1", "forward", "--remove", "tcp:18888"], 5);
-    stdout.write("/dev/input/event5: EV_KEY BTN_TOUCH DOWN\n");
-    expect(monitor.drain()).toEqual([]);
-    await provider.dispose(conn);
-    expect(killFn).toHaveBeenCalledTimes(1);
-    expect(adbCmdSpy).toHaveBeenCalledTimes(1);
+      // Dispose terminates process idempotently, sends best-effort /landing BEFORE removing dynamic adb forward, and ignores subsequent chunks
+      await provider.dispose(conn);
+      expect(killFn).toHaveBeenCalledTimes(1);
+      expect(killFn).toHaveBeenCalledWith("SIGTERM");
+      expect(conn.inputMonitor).toBeUndefined();
+      expect(order).toEqual([
+        "fetch:http://127.0.0.1:43210/landing",
+        "adb:-s SER1 forward --remove tcp:43210",
+      ]);
+      expect(adbCmdSpy).toHaveBeenCalledTimes(1);
+      expect(adbCmdSpy).toHaveBeenCalledWith(["-s", "SER1", "forward", "--remove", "tcp:43210"], 5);
+      stdout.write("/dev/input/event5: EV_KEY BTN_TOUCH DOWN\n");
+      expect(monitor.drain()).toEqual([]);
+      await provider.dispose(conn);
+      expect(killFn).toHaveBeenCalledTimes(1);
+      expect(adbCmdSpy).toHaveBeenCalledTimes(1);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      fetchSpy.mockRestore();
+    }
 
     // 4. Spawn failure & async "error" event degrade gracefully without calling kill on stop
     const degraded = new AndroidUserInputMonitor({
@@ -1680,8 +1699,13 @@ describe("Android adapter parsers and guards", () => {
     }
   });
 
-  it("dispose() removes adb forward best-effort (even when adb fails) and getText rejects tokenless connections", async () => {
+  it("dispose() sends best-effort /landing then removes dynamic adb forward (even when offline), skips redundant /landing after perform('landing'), and getText rejects invalid connections", async () => {
     const provider = new AndroidProvider("adb");
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const setTokenSpy = vi.spyOn(
+      provider as unknown as { setToken: (s: string, t: string) => Promise<void> },
+      "setToken",
+    );
     const spy = vi
       .spyOn(
         provider as unknown as {
@@ -1691,14 +1715,165 @@ describe("Android adapter parsers and guards", () => {
       )
       .mockRejectedValue(new Error("device offline"));
 
-    const conn: AndroidConnection = { serial: "SER-OFFLINE", token: "TOK" };
-    await expect(provider.dispose(conn)).resolves.toBeUndefined();
-    expect(spy).toHaveBeenCalledWith(["-s", "SER-OFFLINE", "forward", "--remove", "tcp:18888"], 5);
+    try {
+      // 1. Offline device: /landing rejects, dispose() swallows it and still attempts forward --remove tcp:<port>
+      fetchSpy.mockRejectedValueOnce(new TypeError("connect ECONNREFUSED"));
+      const conn: AndroidConnection = { serial: "SER-OFFLINE", token: "TOK", port: 44111 };
+      await expect(provider.dispose(conn)).resolves.toBeUndefined();
+      expect(fetchSpy).toHaveBeenCalledWith(
+        "http://127.0.0.1:44111/landing",
+        expect.objectContaining({
+          method: "POST",
+          headers: expect.objectContaining({ "X-Tea-Token": "TOK" }),
+        }),
+      );
+      expect(spy).toHaveBeenCalledWith(["-s", "SER-OFFLINE", "forward", "--remove", "tcp:44111"], 5);
 
-    await expect(provider.getText({ serial: "SER-NO-TOK" }, "/tree")).rejects.toMatchObject({
-      kind: "authentication",
-      code: "authentication_failed",
+      // 2. 401 on dispose() /landing NEVER triggers setToken() refresh (would resurrect helper)
+      fetchSpy.mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: false, error: { code: "no_token_set" } }), { status: 401 }),
+      );
+      const conn401: AndroidConnection = { serial: "SER-401", token: "TOK", port: 44112 };
+      await expect(provider.dispose(conn401)).resolves.toBeUndefined();
+      expect(setTokenSpy).not.toHaveBeenCalled();
+      expect(spy).toHaveBeenCalledWith(["-s", "SER-401", "forward", "--remove", "tcp:44112"], 5);
+
+      // 3. After successful perform("landing"), dispose() skips redundant /landing and directly removes forward
+      fetchSpy.mockClear();
+      fetchSpy.mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: true, detail: "landed" }), { status: 200 }),
+      );
+      const connLanded: AndroidConnection = { serial: "SER-LANDED", token: "TOK", port: 44113 };
+      await provider.perform(connLanded, "landing", { reason: "done", note: "finished" });
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      await provider.dispose(connLanded);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(spy).toHaveBeenCalledWith(["-s", "SER-LANDED", "forward", "--remove", "tcp:44113"], 5);
+
+      // 4. Tokenless and portless connections fail with proper errors
+      await expect(provider.getText({ serial: "SER-NO-TOK" }, "/tree")).rejects.toMatchObject({
+        kind: "authentication",
+        code: "authentication_failed",
+      });
+      await expect(provider.getText({ serial: "SER-NO-PORT", token: "TOK" }, "/tree")).rejects.toMatchObject({
+        kind: "unreachable",
+        code: "device_unreachable",
+      });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("allocates dynamic host ports via adb forward tcp:0 tcp:18888, isolates multi-device ports, and cleans up forward on failed prepare", async () => {
+    expect(DEVICE_HELPER_PORT).toBe(18888);
+    expect(parseForwardedPort("45123\n")).toBe(45123);
+    expect(parseForwardedPort("  1  ")).toBe(1);
+    expect(parseForwardedPort("65535\r\n")).toBe(65535);
+    for (const bad of ["", "   ", "0", "65536", "-1", "abc", "45123 extra", "45123\n45124"]) {
+      expect(parseForwardedPort(bad)).toBeNull();
+    }
+
+    const makeDynamicProvider = (serial: string, assignedPortStdout: string, failPing = false) => {
+      const provider = new AndroidProvider("adb", { spawnInputProcess: () => makeFakeInputProc() });
+      vi.spyOn(
+        provider as unknown as { listDevices: () => Promise<string[]> },
+        "listDevices",
+      ).mockResolvedValue([serial]);
+      vi.spyOn(
+        provider as unknown as { installedVersion: () => Promise<ApkVersionInfo | null> },
+        "installedVersion",
+      ).mockResolvedValue(null);
+      const adbCmdSpy = vi
+        .spyOn(
+          provider as unknown as {
+            adbCmd: (args: string[]) => Promise<{ success: boolean; stdout: string; stderr: string }>;
+          },
+          "adbCmd",
+        )
+        .mockResolvedValue({ success: true, stdout: assignedPortStdout, stderr: "" });
+      const adbCmdTimeoutSpy = vi
+        .spyOn(
+          provider as unknown as {
+            adbCmdWithTimeout: (args: string[], seconds: number) => Promise<{ success: boolean; stdout: string; stderr: string }>;
+          },
+          "adbCmdWithTimeout",
+        )
+        .mockResolvedValue({ success: true, stdout: "", stderr: "" });
+      vi.spyOn(
+        provider as unknown as { adbShell: (s: string, c: string) => Promise<string> },
+        "adbShell",
+      ).mockImplementation(async (_s, cmd) => {
+        if (cmd.startsWith("pm list packages")) return "package:dev.tea.androidhelper\n";
+        if (cmd.startsWith("settings get secure")) return "dev.tea.androidhelper/.Svc\n";
+        return "";
+      });
+      const setTokenSpy = vi
+        .spyOn(provider as unknown as { setToken: () => Promise<void> }, "setToken")
+        .mockImplementation(async () => {
+          if (failPing) throw new Error("broadcast failed");
+        });
+      vi.spyOn(provider, "getText").mockResolvedValue(
+        JSON.stringify({ ok: true, tokenSet: true, sdk_int: 34 }),
+      );
+      return { provider, adbCmdSpy, adbCmdTimeoutSpy, setTokenSpy };
+    };
+
+    // 1. Two devices get distinct dynamic host ports and route HTTP requests independently
+    const devA = makeDynamicProvider("DEV-A", "51001\n");
+    const devB = makeDynamicProvider("DEV-B", "51002\n");
+    const prepA = await devA.provider.prepare("DEV-A");
+    const prepB = await devB.provider.prepare("DEV-B");
+
+    expect(devA.adbCmdSpy).toHaveBeenCalledWith(["-s", "DEV-A", "forward", "tcp:0", "tcp:18888"]);
+    expect(devB.adbCmdSpy).toHaveBeenCalledWith(["-s", "DEV-B", "forward", "tcp:0", "tcp:18888"]);
+    expect(prepA.connection.port).toBe(51001);
+    expect(prepB.connection.port).toBe(51002);
+
+    const seenUrls: string[] = [];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      seenUrls.push(String(input));
+      return new Response(JSON.stringify({ ok: true, detail: "ok" }), { status: 200 });
     });
+    try {
+      await devA.provider.perform(prepA.connection, "click_screen", { x: 10, y: 20 });
+      await devB.provider.perform(prepB.connection, "click_screen", { x: 30, y: 40 });
+      expect(seenUrls).toEqual([
+        "http://127.0.0.1:51001/click_screen",
+        "http://127.0.0.1:51002/click_screen",
+      ]);
+
+      await devA.provider.dispose(prepA.connection);
+      await devB.provider.dispose(prepB.connection);
+      expect(devA.adbCmdTimeoutSpy).toHaveBeenCalledWith(
+        ["-s", "DEV-A", "forward", "--remove", "tcp:51001"],
+        5,
+      );
+      expect(devB.adbCmdTimeoutSpy).toHaveBeenCalledWith(
+        ["-s", "DEV-B", "forward", "--remove", "tcp:51002"],
+        5,
+      );
+    } finally {
+      fetchSpy.mockRestore();
+    }
+
+    // 2. Invalid forward stdout fails honestly with DeviceError.unreachable
+    const devBadPort = makeDynamicProvider("DEV-BAD", "not-a-port\n");
+    await expect(devBadPort.provider.prepare("DEV-BAD")).rejects.toMatchObject({
+      kind: "unreachable",
+      code: "device_unreachable",
+      message: expect.stringContaining("invalid host port"),
+    });
+
+    // 3. Failure after forward cleans up allocated dynamic forward best-effort
+    const devFailAfterFwd = makeDynamicProvider("DEV-FAIL", "51099\n", true);
+    await expect(devFailAfterFwd.provider.prepare("DEV-FAIL")).rejects.toMatchObject({
+      kind: "unreachable",
+      code: "device_unreachable",
+    });
+    expect(devFailAfterFwd.adbCmdTimeoutSpy).toHaveBeenCalledWith(
+      ["-s", "DEV-FAIL", "forward", "--remove", "tcp:51099"],
+      5,
+    );
   });
 
   it("parseAndroidPingMetrics validates ok flag and positive finite integer dimensions", () => {
@@ -1747,7 +1922,7 @@ describe("Android adapter parsers and guards", () => {
 
   it("AndroidProvider.displayMetrics queries GET /ping, returns null when dims omitted, and propagates errors/abort", async () => {
     const provider = new AndroidProvider("adb");
-    const conn: AndroidConnection = { serial: "SER1", token: "TOK", sdkInt: 34 };
+    const conn: AndroidConnection = { serial: "SER1", token: "TOK", port: 41888, sdkInt: 34 };
     const fetchSpy = vi.spyOn(globalThis, "fetch");
 
     try {
@@ -1760,7 +1935,7 @@ describe("Android adapter parsers and guards", () => {
       );
       expect(await provider.displayMetrics(conn)).toEqual({ width: 1080, height: 2400 });
       expect(fetchSpy).toHaveBeenLastCalledWith(
-        "http://127.0.0.1:18888/ping",
+        "http://127.0.0.1:41888/ping",
         expect.objectContaining({
           method: "GET",
           headers: expect.objectContaining({ "X-Tea-Token": "TOK" }),
@@ -1814,7 +1989,7 @@ describe("Android adapter parsers and guards", () => {
 
   it("AndroidProvider.markActionBoundary posts {} to /action_boundary best-effort and rethrows only on abort", async () => {
     const provider = new AndroidProvider("adb");
-    const conn: AndroidConnection = { serial: "SER1", token: "TOK", sdkInt: 34 };
+    const conn: AndroidConnection = { serial: "SER1", token: "TOK", port: 41888, sdkInt: 34 };
     const fetchSpy = vi.spyOn(globalThis, "fetch");
 
     try {
@@ -1824,7 +1999,7 @@ describe("Android adapter parsers and guards", () => {
       );
       await expect(provider.markActionBoundary(conn)).resolves.toBeUndefined();
       expect(fetchSpy).toHaveBeenLastCalledWith(
-        "http://127.0.0.1:18888/action_boundary",
+        "http://127.0.0.1:41888/action_boundary",
         expect.objectContaining({
           method: "POST",
           headers: expect.objectContaining({
@@ -1868,7 +2043,7 @@ describe("Android adapter parsers and guards", () => {
 
   it("AndroidProvider calls markActionBoundary after validation and before adb shell only on host-dispatched actions", async () => {
     const provider = new AndroidProvider("adb");
-    const conn: AndroidConnection = { serial: "SER1", token: "TOK", sdkInt: 34 };
+    const conn: AndroidConnection = { serial: "SER1", token: "TOK", port: 41888, sdkInt: 34 };
     const events: string[] = [];
 
     const boundarySpy = vi.spyOn(provider, "markActionBoundary").mockImplementation(async () => {
@@ -1989,7 +2164,7 @@ describe("Android adapter parsers and guards", () => {
 
   it("AndroidProvider.findElements parses X-Tea-Width/Height headers, falls back to [WxH], and leaves page undefined", async () => {
     const provider = new AndroidProvider("adb");
-    const conn: AndroidConnection = { serial: "SER1", token: "TOK", sdkInt: 34 };
+    const conn: AndroidConnection = { serial: "SER1", token: "TOK", port: 41888, sdkInt: 34 };
     const fetchSpy = vi.spyOn(globalThis, "fetch");
 
     try {
@@ -2011,7 +2186,7 @@ describe("Android adapter parsers and guards", () => {
       expect(nMatch.page).toBeUndefined();
       expect("page" in nMatch).toBe(false);
       expect(fetchSpy).toHaveBeenLastCalledWith(
-        "http://127.0.0.1:18888/find_elements",
+        "http://127.0.0.1:41888/find_elements",
         expect.objectContaining({
           method: "POST",
           body: JSON.stringify({ text: "Login", visible_only: true }),

@@ -7,30 +7,101 @@ internal final class XCTestDriver {
     private static let textInputTypingSpeed: UInt = 30
 
     private let issueCollector: XCTIssueCollector
-    private let serialGate = AsyncSerialGate()
     private let eventBuffer = TransientEventBuffer()
     private let refRegistry = ElementRefRegistry()
     private let snapshotEngine: SnapshotEngine
     private let observer: AppAndAlertObserver
     private let mediaAndSystem = DeviceMediaAndSystem()
+    nonisolated private let onLandingCallback: (@Sendable () -> Void)?
 
-    private var onLandingCallback: (@Sendable () -> Void)?
-
-    init(issueCollector: XCTIssueCollector = XCTIssueCollector()) {
+    init(
+        issueCollector: XCTIssueCollector = XCTIssueCollector(),
+        onLanding: (@Sendable () -> Void)? = nil
+    ) {
         self.issueCollector = issueCollector
+        self.onLandingCallback = onLanding
         let engine = SnapshotEngine()
         self.snapshotEngine = engine
         self.observer = AppAndAlertObserver(snapshotEngine: engine)
     }
 
-    func setLandingHandler(_ callback: @escaping @Sendable () -> Void) {
-        self.onLandingCallback = callback
+    // MARK: - HTTP Route Registration (WDA FBHTTPServer)
+
+    func registerRoutes(on server: TEAWDAHttpServer) {
+        // Standalone lock-free routes bypass `dispatch_get_main_queue()`.
+        server.registerMethod("GET", path: "/screenshot", standalone: true) { request in
+            Self.executeRoute(request) {
+                let quality = try SnapshotPolicy.parseScreenshotQuality(query: request.queryParams["quality"])
+                let captured = try DeviceMediaAndSystem.captureScreenshot(quality: quality)
+                return .jpeg(captured.data, widthPx: captured.widthPx, heightPx: captured.heightPx)
+            }
+        }
+
+        let landingHandler = onLandingCallback
+        server.registerMethod("POST", path: "/landing", standalone: true) { [weak self] request in
+            Self.executeRoute(request) {
+                TEAWDABridge.resetCachedReadinessState()
+                DispatchQueue.main.async { [weak self] in
+                    MainActor.assumeIsolated {
+                        self?.clearMainActorStateOnLanding()
+                    }
+                }
+                landingHandler?()
+                return try .json(SimpleResponse(ok: true, detail: "landed"))
+            }
+        }
+
+        // Serialized main-queue routes execute synchronously on `dispatch_get_main_queue()`.
+        let mainQueueRoutes: [(String, String)] = [
+            ("GET", "/ping"),
+            ("GET", "/accessibility_ready"),
+            ("GET", "/tree"),
+            ("POST", "/find_elements"),
+            ("POST", "/resolve_ref"),
+            ("POST", "/click_element"),
+            ("POST", "/long_press_element"),
+            ("POST", "/click_screen"),
+            ("POST", "/swipe"),
+            ("POST", "/text"),
+            ("POST", "/key"),
+            ("GET", "/state"),
+            ("POST", "/wait_transient"),
+            ("POST", "/action_boundary"),
+            ("POST", "/clipboard"),
+            ("POST", "/open_url"),
+            ("POST", "/terminate_app"),
+        ]
+        for (method, path) in mainQueueRoutes {
+            server.registerMethod(method, path: path, standalone: false) { [weak self] request in
+                Self.executeRoute(request) {
+                    guard let self else {
+                        throw HelperCommandError(code: .internalError, message: "XCTestDriver is no longer available.")
+                    }
+                    return try MainActor.assumeIsolated {
+                        try self.handleMainQueueRoute(request)
+                    }
+                }
+            }
+        }
+
+        server.registerUnknownRouteHandler { request in
+            .error(
+                code: .badRequest,
+                message: "Unknown route: \(request.method) \(request.path)",
+                statusCode: 404
+            )
+        }
     }
 
-    // MARK: - HTTP Router
+    private func clearMainActorStateOnLanding() {
+        eventBuffer.clear()
+        refRegistry.clear()
+        observer.resetTransientState()
+    }
 
-    func handle(_ request: HttpRequest) async throws -> HttpResponse {
-        if request.method == "GET" && request.path == "/ping" {
+    private func handleMainQueueRoute(_ request: TEAWDAHttpRequest) throws -> TEAWDAHttpResponse {
+        switch (request.method, request.path.lowercased()) {
+        case ("GET", "/ping"):
             let metrics = try observer.readScreenMetrics()
             let ping = PingResponse(
                 width_pt: metrics.widthPt,
@@ -39,18 +110,10 @@ internal final class XCTestDriver {
                 rotation: metrics.rotation,
                 nowEpochMs: currentEpochMs()
             )
-            return try HttpResponse.json(ping)
-        }
+            return try .json(ping)
 
-        return try await serialGate.withPermit {
-            try await handleSerialized(request)
-        }
-    }
-
-    private func handleSerialized(_ request: HttpRequest) async throws -> HttpResponse {
-        switch (request.method, request.path) {
         case ("GET", "/accessibility_ready"):
-            let appId = normalizedBundleId(request.query("app_id"))
+            let appId = normalizedBundleId(request.queryParams["app_id"])
             let readiness = try withIssueCapture("accessibility_ready") {
                 try observer.checkAccessibilityReadiness(targetBundleId: appId)
             }
@@ -63,14 +126,14 @@ internal final class XCTestDriver {
                     nowEpochMs: currentEpochMs()
                 )
             }
-            return try HttpResponse.json(readiness)
+            return try .json(readiness)
 
         case ("GET", "/tree"):
-            let systemFlag = request.query("system").map {
+            let systemFlag = request.queryParams["system"].map {
                 $0 == "1" || $0.caseInsensitiveCompare("true") == .orderedSame
             } ?? false
-            let (text, activeApp) = try await withIssueCapture("tree") {
-                let ctx = try await observer.captureSnapshotContext(
+            let (text, activeApp) = try withIssueCapture("tree") {
+                let ctx = try observer.captureSnapshotContext(
                     includeSystem: systemFlag
                 )
                 recordObservations(from: ctx)
@@ -87,7 +150,7 @@ internal final class XCTestDriver {
                 refRegistry.replace(with: formatted.refs, includeSystem: systemFlag)
                 return (formatted.tree, ctx.activeBundleId)
             }
-            return HttpResponse.plainText(
+            return .plainText(
                 text,
                 extraHeaders: SnapshotPolicy.treeHeaders(activeApp: activeApp)
             )
@@ -98,8 +161,8 @@ internal final class XCTestDriver {
             effectiveSelector.include_system_ui = req.include_system_ui || req.selector.include_system_ui
             let limit = min(100, max(1, req.limit ?? 20))
             let visibleOnly = req.visible_only ?? false
-            let (text, activeApp, widthPx, heightPx) = try await withIssueCapture("find_elements") {
-                let ctx = try await observer.captureSnapshotContext(
+            let (text, activeApp, widthPx, heightPx) = try withIssueCapture("find_elements") {
+                let ctx = try observer.captureSnapshotContext(
                     includeSystem: effectiveSelector.include_system_ui
                 )
                 recordObservations(from: ctx)
@@ -132,7 +195,7 @@ internal final class XCTestDriver {
                 )
                 return (formatted, ctx.activeBundleId, ctx.metrics.widthPx, ctx.metrics.heightPx)
             }
-            return HttpResponse.plainText(
+            return .plainText(
                 text,
                 extraHeaders: SnapshotPolicy.findElementsHeaders(
                     activeApp: activeApp,
@@ -143,15 +206,15 @@ internal final class XCTestDriver {
 
         case ("POST", "/resolve_ref"):
             let req = try decodeBody(ResolveRefRequest.self, from: request.body)
-            let response = try await withIssueCapture("resolve_ref") {
-                try await resolveRefBounds(ref: req.ref)
+            let response = try withIssueCapture("resolve_ref") {
+                try resolveRefBounds(ref: req.ref)
             }
-            return try HttpResponse.json(response)
+            return try .json(response)
 
         case ("POST", "/click_element"):
             let req = try decodeBody(ClickElementRequest.self, from: request.body)
-            let response = try await withIssueCapture("click_element") {
-                try await clickTarget(
+            let response = try withIssueCapture("click_element") {
+                try clickTarget(
                     selector: req.selector,
                     ref: req.ref,
                     includeSystemUi: req.include_system_ui,
@@ -159,13 +222,13 @@ internal final class XCTestDriver {
                     durationMs: nil
                 )
             }
-            return try HttpResponse.json(response)
+            return try .json(response)
 
         case ("POST", "/long_press_element"):
             let req = try decodeBody(LongPressElementRequest.self, from: request.body)
             let durationMs = min(10_000, max(200, req.duration_ms ?? 700))
-            let response = try await withIssueCapture("long_press_element") {
-                try await clickTarget(
+            let response = try withIssueCapture("long_press_element") {
+                try clickTarget(
                     selector: req.selector,
                     ref: req.ref,
                     includeSystemUi: req.include_system_ui,
@@ -173,59 +236,52 @@ internal final class XCTestDriver {
                     durationMs: durationMs
                 )
             }
-            return try HttpResponse.json(response)
+            return try .json(response)
 
         case ("POST", "/click_screen"):
             let req = try decodeBody(ClickScreenRequest.self, from: request.body)
-            let response = try await withIssueCapture("click_screen") {
-                try await clickScreen(req)
+            let response = try withIssueCapture("click_screen") {
+                try clickScreen(req)
             }
-            return try HttpResponse.json(response)
+            return try .json(response)
 
         case ("POST", "/swipe"):
             let req = try decodeBody(SwipeRequest.self, from: request.body)
-            let response = try await withIssueCapture("swipe") {
-                try await swipe(req)
+            let response = try withIssueCapture("swipe") {
+                try swipe(req)
             }
-            return try HttpResponse.json(response)
+            return try .json(response)
 
         case ("POST", "/text"):
             let req = try decodeBody(SetTextRequest.self, from: request.body)
             let response = try withIssueCapture("text", issueErrorCode: .setTextFailed) {
                 try setText(req)
             }
-            return try HttpResponse.json(response)
+            return try .json(response)
 
         case ("POST", "/key"):
             let req = try decodeBody(KeyPressRequest.self, from: request.body)
-            let response = try await withIssueCapture("key", issueErrorCode: .keyFailed) {
-                try await pressKey(req)
+            let response = try withIssueCapture("key", issueErrorCode: .keyFailed) {
+                try pressKey(req)
             }
-            return try HttpResponse.json(response)
+            return try .json(response)
 
         case ("GET", "/state"):
             let state = try withIssueCapture("state") {
                 try pollState()
             }
-            return try HttpResponse.json(state)
+            return try .json(state)
 
         case ("POST", "/wait_transient"):
             let req = try decodeBody(WaitTransientRequest.self, from: request.body)
-            let result = try await withIssueCapture("wait_transient") {
-                try await waitTransient(req)
+            let result = try withIssueCapture("wait_transient") {
+                try waitTransient(req)
             }
-            return try HttpResponse.json(result)
-
-        case ("GET", "/screenshot"):
-            let quality = try SnapshotPolicy.parseScreenshotQuality(query: request.query("quality"))
-            let captured = try withIssueCapture("screenshot", issueErrorCode: .screenshotFailed) {
-                try mediaAndSystem.captureScreenshot(quality: quality)
-            }
-            return HttpResponse.jpeg(captured.data, widthPx: captured.widthPx, heightPx: captured.heightPx)
+            return try .json(result)
 
         case ("POST", "/action_boundary"):
             eventBuffer.markActionBoundary(nowUptime: currentUptime())
-            return try HttpResponse.json(SimpleResponse(ok: true, detail: "action boundary marked"))
+            return try .json(SimpleResponse(ok: true, detail: "action boundary marked"))
 
         case ("POST", "/clipboard"):
             let req = try decodeBody(SetClipboardRequest.self, from: request.body)
@@ -234,7 +290,7 @@ internal final class XCTestDriver {
                 eventBuffer.markActionBoundary(nowUptime: currentUptime())
                 return try mediaAndSystem.setClipboard(text: text)
             }
-            return try HttpResponse.json(response)
+            return try .json(response)
 
         case ("POST", "/open_url"):
             let req = try decodeBody(OpenUrlRequest.self, from: request.body)
@@ -244,7 +300,7 @@ internal final class XCTestDriver {
                 eventBuffer.markActionBoundary(nowUptime: currentUptime())
                 return try mediaAndSystem.openUrl(validatedUrl)
             }
-            return try HttpResponse.json(response)
+            return try .json(response)
 
         case ("POST", "/terminate_app"):
             let req = try decodeBody(TerminateAppRequest.self, from: request.body)
@@ -253,23 +309,53 @@ internal final class XCTestDriver {
                 eventBuffer.markActionBoundary(nowUptime: currentUptime())
                 return try mediaAndSystem.terminateApp(bundleId: bundleId)
             }
-            return try HttpResponse.json(response)
-
-        case ("POST", "/landing"):
-            eventBuffer.clear()
-            refRegistry.clear()
-            observer.resetTransientState()
-            return try HttpResponse.json(
-                SimpleResponse(ok: true, detail: "landed"),
-                onSent: onLandingCallback
-            )
+            return try .json(response)
 
         default:
-            return HttpResponse.error(
+            return .error(
                 code: .badRequest,
                 message: "Unknown route: \(request.method) \(request.path)",
                 statusCode: 404
             )
+        }
+    }
+
+    nonisolated private static func executeRoute(
+        _ request: TEAWDAHttpRequest,
+        body: () throws -> TEAWDAHttpResponse
+    ) -> TEAWDAHttpResponse {
+        do {
+            return try body()
+        } catch let err as HelperCommandError {
+            return .error(code: err.code, message: err.message)
+        } catch let decodingErr as DecodingError {
+            return .error(
+                code: .badRequest,
+                message: "Malformed JSON body: \(describeDecodingError(decodingErr))",
+                statusCode: 400
+            )
+        } catch {
+            let shortName = SnapshotPolicy.extractShortErrorName(from: error)
+            return .error(
+                code: .internalError,
+                message: "Unexpected error handling \(request.method) \(request.path) (\(shortName)).",
+                statusCode: 500
+            )
+        }
+    }
+
+    nonisolated private static func describeDecodingError(_ error: DecodingError) -> String {
+        switch error {
+        case .keyNotFound(let key, _):
+            return "missing required field '\(key.stringValue)'"
+        case .typeMismatch(let type, let ctx):
+            return "type mismatch for \(type) at \(ctx.codingPath.map(\.stringValue).joined(separator: "."))"
+        case .valueNotFound(_, let ctx):
+            return "missing value at \(ctx.codingPath.map(\.stringValue).joined(separator: "."))"
+        case .dataCorrupted(let ctx):
+            return ctx.debugDescription
+        @unknown default:
+            return "invalid JSON payload (\(SnapshotPolicy.extractShortErrorName(from: error)))"
         }
     }
 
@@ -309,30 +395,11 @@ internal final class XCTestDriver {
         }
     }
 
-    private func withIssueCapture<T>(
-        _ operation: String,
-        issueErrorCode: HelperErrorCode = .internalError,
-        body: () async throws -> T
-    ) async throws -> T {
-        let token = issueCollector.beginScope()
-        do {
-            let result = try await body()
-            let issues = issueCollector.endScope(token)
-            if !issues.isEmpty {
-                throw makeIssueError(operation: operation, code: issueErrorCode, issues: issues)
-            }
-            return result
-        } catch {
-            _ = issueCollector.endScope(token)
-            throw error
-        }
-    }
-
     // MARK: - Action Orchestration
 
     private func resolveRefBounds(
         ref: String
-    ) async throws -> ResolveRefResponse {
+    ) throws -> ResolveRefResponse {
         guard ElementRefRegistry.isValidRefFormat(ref) else {
             throw HelperCommandError(
                 code: .invalidArgument,
@@ -346,7 +413,7 @@ internal final class XCTestDriver {
                 message: "Element ref '\(ref)' is stale or unknown (not in the latest uiTree snapshot)."
             )
         }
-        let (match, ctx) = try await awaitRefMatch(
+        let (match, ctx) = try awaitRefMatch(
             ref: ref,
             timeoutMs: 0
         )
@@ -371,7 +438,7 @@ internal final class XCTestDriver {
         includeSystemUi: Bool?,
         timeoutMs: Int?,
         durationMs: Int?
-    ) async throws -> SimpleResponse {
+    ) throws -> SimpleResponse {
         if let ref {
             if selector != nil {
                 throw HelperCommandError(
@@ -398,7 +465,7 @@ internal final class XCTestDriver {
                     message: "Element ref '\(ref)' is stale or unknown (not in the latest uiTree snapshot)."
                 )
             }
-            let (match, ctx) = try await awaitRefMatch(
+            let (match, ctx) = try awaitRefMatch(
                 ref: ref,
                 timeoutMs: timeoutMs ?? 0
             )
@@ -420,7 +487,7 @@ internal final class XCTestDriver {
         if let includeSystemUi {
             effectiveSelector.include_system_ui = includeSystemUi || effectiveSelector.include_system_ui
         }
-        let (match, ctx, ambiguityWarning) = try await awaitMatch(
+        let (match, ctx, ambiguityWarning) = try awaitMatch(
             selector: effectiveSelector,
             timeoutMs: timeoutMs ?? 0
         )
@@ -502,7 +569,7 @@ internal final class XCTestDriver {
         )
     }
 
-    private func clickScreen(_ req: ClickScreenRequest) async throws -> SimpleResponse {
+    private func clickScreen(_ req: ClickScreenRequest) throws -> SimpleResponse {
         try observer.ensureDeviceUnlocked()
         let metrics = try observer.readScreenMetrics()
         let (pxX, pxY, trimmedDesc) = try PointerGesturePlanner.resolveClickScreenPixels(
@@ -524,7 +591,7 @@ internal final class XCTestDriver {
         return SimpleResponse(ok: true, detail: "clicked \(trimmedDesc) at \(Int(pxX)),\(Int(pxY))")
     }
 
-    private func swipe(_ req: SwipeRequest) async throws -> SimpleResponse {
+    private func swipe(_ req: SwipeRequest) throws -> SimpleResponse {
         try observer.ensureDeviceUnlocked()
         let metrics = try observer.readScreenMetrics()
         let plan = try PointerGesturePlanner.planSwipe(
@@ -563,7 +630,7 @@ internal final class XCTestDriver {
         return SimpleResponse(ok: true, detail: "typed (\(req.text.count) chars)")
     }
 
-    private func pressKey(_ req: KeyPressRequest) async throws -> SimpleResponse {
+    private func pressKey(_ req: KeyPressRequest) throws -> SimpleResponse {
         let normalized = req.key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let repeats = min(200, max(1, req.count ?? 1))
 
@@ -623,7 +690,7 @@ internal final class XCTestDriver {
             eventBuffer.recordObservations(
                 activeBundleId: obs.activeBundleId,
                 keyboardVisible: obs.sampledKeyboardVisible,
-                banners: nil,
+                banners: obs.bannerTexts,
                 nowUptime: nowUptime,
                 nowEpochMs: nowEpochMs
             )
@@ -639,7 +706,7 @@ internal final class XCTestDriver {
         )
     }
 
-    private func waitTransient(_ req: WaitTransientRequest) async throws -> TransientWaitResponse {
+    private func waitTransient(_ req: WaitTransientRequest) throws -> TransientWaitResponse {
         let timeoutMs = req.timeout_ms ?? 3000
         guard timeoutMs >= 100, timeoutMs <= 5000 else {
             throw HelperCommandError(code: .badRequest, message: "timeout_ms must be between 100 and 5000.")
@@ -667,8 +734,26 @@ internal final class XCTestDriver {
         }
 
         let pollStartSeq = eventBuffer.currentSeq
+        var firstAttempt = true
         while true {
-            let obs = try observer.captureLightStateObservation(includeBanners: true)
+            let beforeObsUptime = currentUptime()
+            let remainingBeforeObs = deadline - beforeObsUptime
+            if !firstAttempt && remainingBeforeObs <= 0 {
+                let elapsedMs = max(0, Int64(((beforeObsUptime - startedAt) * 1000.0).rounded()))
+                return TransientWaitResponse(
+                    ok: true,
+                    matched: false,
+                    timed_out: true,
+                    kind: nil,
+                    text: nil,
+                    elapsed_ms: elapsedMs
+                )
+            }
+            firstAttempt = false
+            let obs = try observer.captureLightStateObservation(
+                includeBanners: true,
+                maxSnapshotTimeout: remainingBeforeObs > 0 ? remainingBeforeObs : nil
+            )
             let nowUptime = currentUptime()
             if obs.locked {
                 throw HelperCommandError(
@@ -715,21 +800,26 @@ internal final class XCTestDriver {
                 )
             }
 
-            try await Task.sleep(nanoseconds: 100_000_000)
+            runMainLoopPollInterval(min(0.1, max(0.0, deadline - nowUptime)))
         }
     }
 
     private func awaitRefMatch(
         ref: String,
         timeoutMs: Int
-    ) async throws -> (match: MatchedNode, ctx: SnapshotContext) {
+    ) throws -> (match: MatchedNode, ctx: SnapshotContext) {
         let clampedTimeoutMs = min(500, max(0, timeoutMs))
-        let deadline = Date().addingTimeInterval(Double(clampedTimeoutMs) / 1000.0)
+        let now = Date()
+        let deadline = now.addingTimeInterval(Double(clampedTimeoutMs) / 1000.0)
+        let overallDeadline = now.addingTimeInterval(
+            AppAndAlertObserver.defaultSnapshotOverallBudgetSec + Double(clampedTimeoutMs) / 1000.0
+        )
         let includeSystem = refRegistry.includesSystemWindows
 
         while true {
-            let ctx = try await observer.captureSnapshotContext(
-                includeSystem: includeSystem
+            let ctx = try observer.captureSnapshotContext(
+                includeSystem: includeSystem,
+                overallDeadline: overallDeadline
             )
             switch refRegistry.resolveRef(
                 ref,
@@ -748,20 +838,25 @@ internal final class XCTestDriver {
                 }
             }
 
-            try await Task.sleep(nanoseconds: 100_000_000)
+            runMainLoopPollInterval(min(0.1, max(0.0, deadline.timeIntervalSinceNow)))
         }
     }
 
     private func awaitMatch(
         selector: ElementSelector,
         timeoutMs: Int
-    ) async throws -> (match: MatchedNode, ctx: SnapshotContext, warning: String?) {
+    ) throws -> (match: MatchedNode, ctx: SnapshotContext, warning: String?) {
         let clampedTimeoutMs = min(500, max(0, timeoutMs))
-        let deadline = Date().addingTimeInterval(Double(clampedTimeoutMs) / 1000.0)
+        let now = Date()
+        let deadline = now.addingTimeInterval(Double(clampedTimeoutMs) / 1000.0)
+        let overallDeadline = now.addingTimeInterval(
+            AppAndAlertObserver.defaultSnapshotOverallBudgetSec + Double(clampedTimeoutMs) / 1000.0
+        )
 
         while true {
-            let ctx = try await observer.captureSnapshotContext(
-                includeSystem: selector.include_system_ui
+            let ctx = try observer.captureSnapshotContext(
+                includeSystem: selector.include_system_ui,
+                overallDeadline: overallDeadline
             )
             let outcome = SelectorMatcher.match(
                 selector: selector,
@@ -787,7 +882,7 @@ internal final class XCTestDriver {
                 }
             }
 
-            try await Task.sleep(nanoseconds: 100_000_000)
+            runMainLoopPollInterval(min(0.1, max(0.0, deadline.timeIntervalSinceNow)))
         }
     }
 
@@ -863,11 +958,75 @@ internal final class XCTestDriver {
         return try JSONDecoder().decode(type, from: payload)
     }
 
+    private func runMainLoopPollInterval(_ interval: TimeInterval) {
+        guard interval > 0 else { return }
+        let target = Date(timeIntervalSinceNow: interval)
+        while target.timeIntervalSinceNow > 0 {
+            if !RunLoop.current.run(mode: .default, before: target) {
+                Thread.sleep(forTimeInterval: min(0.01, max(0.0, target.timeIntervalSinceNow)))
+            }
+        }
+    }
+
     private func currentEpochMs() -> Int64 {
         Int64((Date().timeIntervalSince1970 * 1000.0).rounded())
     }
 
     private func currentUptime() -> TimeInterval {
         ProcessInfo.processInfo.systemUptime
+    }
+}
+
+private extension TEAWDAHttpResponse {
+    static func json<T: Encodable>(_ value: T, statusCode: Int = 200) throws -> TEAWDAHttpResponse {
+        let data = try JSONEncoder().encode(value)
+        return TEAWDAHttpResponse(
+            statusCode: statusCode,
+            contentType: "application/json; charset=utf-8",
+            extraHeaders: [:],
+            body: data
+        )
+    }
+
+    static func plainText(
+        _ text: String,
+        statusCode: Int = 200,
+        extraHeaders: [String: String] = [:]
+    ) -> TEAWDAHttpResponse {
+        TEAWDAHttpResponse(
+            statusCode: statusCode,
+            contentType: "text/plain; charset=utf-8",
+            extraHeaders: extraHeaders,
+            body: Data(text.utf8)
+        )
+    }
+
+    static func jpeg(_ data: Data, widthPx: Int, heightPx: Int) -> TEAWDAHttpResponse {
+        TEAWDAHttpResponse(
+            statusCode: 200,
+            contentType: "image/jpeg",
+            extraHeaders: SnapshotPolicy.screenshotHeaders(widthPx: widthPx, heightPx: heightPx),
+            body: data
+        )
+    }
+
+    static func error(
+        code: HelperErrorCode,
+        message: String,
+        statusCode: Int? = nil
+    ) -> TEAWDAHttpResponse {
+        let resolvedStatus = statusCode ?? code.httpStatusCode
+        let payload = HelperErrorResponse(
+            ok: false,
+            error: HelperErrorInfo(code: code, message: message)
+        )
+        let data = (try? JSONEncoder().encode(payload))
+            ?? Data(#"{"ok":false,"error":{"code":"internal","message":"error serialization failed"}}"#.utf8)
+        return TEAWDAHttpResponse(
+            statusCode: resolvedStatus,
+            contentType: "application/json; charset=utf-8",
+            extraHeaders: [:],
+            body: data
+        )
     }
 }

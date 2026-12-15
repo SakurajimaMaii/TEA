@@ -1,5 +1,6 @@
 #import "WDABridge.h"
 
+#import <ImageIO/ImageIO.h>
 #import <UIKit/UIKit.h>
 @import UniformTypeIdentifiers;
 
@@ -7,6 +8,7 @@
 #import "FBConfiguration.h"
 #import "FBElementTypeTransformer.h"
 #import "FBElementUtils.h"
+#import "FBHTTPServer.h"
 #import "FBImageProcessor.h"
 #import "FBMathUtils.h"
 #import "FBPasteboard.h"
@@ -38,7 +40,8 @@ static NSString *const TEAWDAErrorIsTimeoutKey = @"TEAWDAErrorIsTimeout";
 
 static const NSTimeInterval TEAReadinessProbeTimeoutSec = 0.35;
 static const NSTimeInterval TEAAppStateLookupTimeoutSec = 0.5;
-static const NSTimeInterval TEASpringBoardOverlayCheckTimeoutSec = 0.5;
+static const NSTimeInterval TEAActiveApplicationsTimeoutSec = 2.0;
+static const NSTimeInterval TEASpringBoardAlertCheckTimeoutSec = 1.5;
 static const NSTimeInterval TEAHitTestAttributeTimeoutSec = 0.35;
 static const NSUInteger TEADefaultTypingSpeed = 30;
 
@@ -128,6 +131,52 @@ typedef NS_ENUM(NSInteger, TEAAXProbeStatus) {
     _ready = ready;
     _activeBundleId = [activeBundleId copy];
     _detail = [detail copy];
+  }
+  return self;
+}
+@end
+
+@implementation TEAWDACapturedJpeg
+- (instancetype)initWithData:(NSData *)data
+                     widthPx:(NSInteger)widthPx
+                    heightPx:(NSInteger)heightPx
+{
+  if ((self = [super init])) {
+    _data = [data copy];
+    _widthPx = widthPx;
+    _heightPx = heightPx;
+  }
+  return self;
+}
+@end
+
+@implementation TEAWDAHttpRequest
+- (instancetype)initWithMethod:(NSString *)method
+                          path:(NSString *)path
+                   queryParams:(NSDictionary<NSString *, NSString *> *)queryParams
+                          body:(NSData *)body
+{
+  if ((self = [super init])) {
+    _method = [method copy];
+    _path = [path copy];
+    _queryParams = [queryParams copy];
+    _body = [body copy];
+  }
+  return self;
+}
+@end
+
+@implementation TEAWDAHttpResponse
+- (instancetype)initWithStatusCode:(NSInteger)statusCode
+                       contentType:(NSString *)contentType
+                      extraHeaders:(NSDictionary<NSString *, NSString *> *)extraHeaders
+                              body:(NSData *)body
+{
+  if ((self = [super init])) {
+    _statusCode = statusCode;
+    _contentType = [contentType copy];
+    _extraHeaders = [extraHeaders copy];
+    _body = [body copy];
   }
   return self;
 }
@@ -330,7 +379,7 @@ static BOOL TEAIsIgnoredHelperBundleId(NSString * _Nullable bundleId)
 }
 
 /// Scalar AX attributes for `SnapshotEngine.convertSnapshot` (WDA standard attributes +
-/// cross-process offset + traits). Never includes array- or element-valued attributes
+/// cross-process offset). Never includes array- or element-valued attributes
 /// (e.g. `XC_kAXXCAttributeMainWindow` returns an `XCAccessibilityElement`, which breaks
 /// `XCElementSnapshot`'s `NSSecureCoding` allowlist over XPC; `testmanagerd` already
 /// populates `XCElementSnapshot.isMainWindow` natively).
@@ -347,7 +396,6 @@ static NSArray<NSString *> *TEASnapshotAttributes(void)
       FB_XCAXAVisibleFrameAttributeName,
       @"XC_kAXXCAttributeWindowContextId",
       @"XC_kAXXCAttributeIsRemoteElement",
-      @"XC_kAXXCAttributeTraits",
     ]];
     Class snapshotClass = NSClassFromString(@"XCElementSnapshot");
     NSArray<NSString *> *resolved = merged.array.copy;
@@ -401,14 +449,13 @@ static id<FBXCAccessibilityElement> _Nullable TEARecoverAxElement(
   return fallbackAx;
 }
 
-static NSArray<NSString *> *TEASpringBoardOverlayProbeAttributes(void)
+static NSArray<NSString *> *TEASpringBoardAlertProbeAttributes(void)
 {
   static NSArray<NSString *> *cached = nil;
   static dispatch_once_t onceToken;
   dispatch_once(&onceToken, ^{
     NSArray<NSString *> *minimal = @[
       @"XC_kAXXCAttributeElementType",
-      @"XC_kAXXCAttributeIdentifier",
       @"XC_kAXXCAttributeFrame",
     ];
     Class snapshotClass = NSClassFromString(@"XCElementSnapshot");
@@ -431,80 +478,32 @@ static BOOL TEAIsFiniteNonEmptyFrame(CGRect frame)
     frame.size.width > 0.0 && frame.size.height > 0.0;
 }
 
-static BOOL TEASnapshotHasVisibleSubtree(id<FBXCElementSnapshot> snapshot)
-{
-  if (TEAIsFiniteNonEmptyFrame(snapshot.frame)) { return YES; }
-  for (id<FBXCElementSnapshot> child in snapshot.children) {
-    if (TEASnapshotHasVisibleSubtree(child)) { return YES; }
-  }
-  return NO;
-}
-
-static BOOL TEASnapshotMatchesSpringBoardOverlay(id<FBXCElementSnapshot> snapshot, BOOL includeBannersAndLock)
+static BOOL TEASnapshotContainsBlockingAlert(id<FBXCElementSnapshot> snapshot)
 {
   XCUIElementType type = snapshot.elementType;
-  BOOL hasNonEmptyFrame = TEAIsFiniteNonEmptyFrame(snapshot.frame);
-
-  // Exact match with `WindowPartitioner.partitionSpringBoardNode`: only non-empty-frame
-  // Alert/Sheet/Dialog counts as a blocking overlay (ensures /state and /tree stay 100% aligned).
   if ((type == XCUIElementTypeAlert || type == XCUIElementTypeSheet || type == XCUIElementTypeDialog) &&
-      hasNonEmptyFrame)
+      TEAIsFiniteNonEmptyFrame(snapshot.frame))
   {
     return YES;
   }
-
-  if (includeBannersAndLock) {
-    NSString *trimmedId = [snapshot.identifier stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    if (trimmedId.length > 0) {
-      NSString *lowered = trimmedId.lowercaseString;
-      // CoverSheet / LockScreen markers (mirrors `WindowPartitioner.containsLockScreenMarker`).
-      if (([lowered containsString:@"lockscreen-date-view"] ||
-           [lowered containsString:@"lockscreen"] ||
-           [lowered containsString:@"coversheet"] ||
-           [lowered containsString:@"cover-sheet"] ||
-           [lowered containsString:@"passcodelock"]) &&
-          (hasNonEmptyFrame || TEASnapshotHasVisibleSubtree(snapshot)))
-      {
-        return YES;
-      }
-      // Notification banner markers (mirrors `WindowPartitioner.isNotificationBannerNode`).
-      BOOL isBannerCandidateType =
-        type != XCUIElementTypeApplication &&
-        type != XCUIElementTypeWindow &&
-        type != XCUIElementTypeStatusBar &&
-        type != XCUIElementTypeKeyboard &&
-        type != XCUIElementTypeAlert &&
-        type != XCUIElementTypeSheet &&
-        type != XCUIElementTypeDialog;
-      if (hasNonEmptyFrame && isBannerCandidateType &&
-          ([lowered containsString:@"notificationshortlook"] ||
-           [lowered containsString:@"ncnotification"] ||
-           [lowered containsString:@"notificationbanner"] ||
-           [lowered containsString:@"shortlookview"]))
-      {
-        return YES;
-      }
-    }
-  }
-
   for (id<FBXCElementSnapshot> child in snapshot.children) {
-    if (TEASnapshotMatchesSpringBoardOverlay(child, includeBannersAndLock)) {
+    if (TEASnapshotContainsBlockingAlert(child)) {
       return YES;
     }
   }
   return NO;
 }
 
-/// Fast bounded minimal-attribute AX snapshot probe on SpringBoard (zero `XCUIElementQuery`,
-/// zero `XCTIssue` risk) matching exact `WindowPartitioner` rules for blocking overlays,
-/// notification banners, and CoverSheet/LockScreen markers.
-static BOOL TEASpringBoardHasOverlay(BOOL includeBannersAndLock)
+/// Bounded blocking-alert check on SpringBoard, called ONLY in the rare transition state
+/// where SpringBoard is foreground while `TEALastForegroundEntry` holds a regular app
+/// (to distinguish a TCC alert from Home Screen). Never invoked on regular-app `/tree` or `/ping`.
+static BOOL TEASpringBoardHasBlockingAlert(void)
 {
   id<FBXCAccessibilityElement> sysAx = [FBXCAXClientProxy.sharedClient systemApplication];
   if (sysAx == nil) { return NO; }
-  NSArray<NSString *> *attrs = TEASpringBoardOverlayProbeAttributes();
+  NSArray<NSString *> *attrs = TEASpringBoardAlertProbeAttributes();
   __block id<FBXCElementSnapshot> snapshot = nil;
-  [FBXCAXClientProxy.sharedClient withAXTimeout:TEASpringBoardOverlayCheckTimeoutSec do:^{
+  [FBXCAXClientProxy.sharedClient withAXTimeout:TEASpringBoardAlertCheckTimeoutSec do:^{
     NSError *snapError = nil;
     snapshot = [FBXCAXClientProxy.sharedClient snapshotForElement:sysAx
                                                        attributes:attrs
@@ -512,15 +511,49 @@ static BOOL TEASpringBoardHasOverlay(BOOL includeBannersAndLock)
                                                             error:&snapError];
   } error:nil];
   if (snapshot == nil) { return NO; }
-  return TEASnapshotMatchesSpringBoardOverlay(snapshot, includeBannersAndLock);
+  return TEASnapshotContainsBlockingAlert(snapshot);
 }
 
-/// Resolves active AX entries via `FBXCAXClientProxy.activeApplications` + session `pid -> bundleId` cache.
+/// O(1) portrait-center OS hit-test checking whether SpringBoard owns the center of the screen
+/// (e.g. a non-demoting SpringBoard TCC modal alert) without walking SpringBoard's AX hierarchy.
+static BOOL TEAIsSpringBoardCoveringCenter(void)
+{
+  id<FBXCAccessibilityElement> sysAx = [FBXCAXClientProxy.sharedClient systemApplication];
+  pid_t sbPid = sysAx != nil ? sysAx.processIdentifier : 0;
+  if (sbPid <= 0) { return NO; }
+
+  NSError *screenError = nil;
+  XCUIScreen *screen = [FBScreen currentScreenWithError:&screenError];
+  double scale = screen.scale;
+  CGRect boundsPx = screen.bounds;
+  if (screen == nil || !isfinite(scale) || scale <= 0.0 ||
+      !isfinite(boundsPx.size.width) || !isfinite(boundsPx.size.height) ||
+      boundsPx.size.width <= 1.0 || boundsPx.size.height <= 1.0)
+  {
+    return NO;
+  }
+  CGFloat portraitW = MIN(boundsPx.size.width, boundsPx.size.height) / (CGFloat)scale;
+  CGFloat portraitH = MAX(boundsPx.size.width, boundsPx.size.height) / (CGFloat)scale;
+  CGPoint centerPt = CGPointMake(portraitW * (CGFloat)0.5, portraitH * (CGFloat)0.5);
+
+  id<FBXCAccessibilityElement> hitElement = nil;
+  @try {
+    hitElement = [FBActiveAppDetectionPoint axElementWithPoint:centerPt];
+  } @catch (NSException *_) {
+    return NO;
+  }
+  return hitElement != nil && hitElement.processIdentifier == sbPid;
+}
+
+/// Resolves active AX entries via bounded `FBXCAXClientProxy.activeApplications` + session `pid -> bundleId` cache.
 /// Preserves `TEALastForegroundEntry` even when `FocusedApplications` drops the app during a SpringBoard overlay.
 static NSArray<TEAWDAAxAppEntry *> *TEAResolveActiveAxEntries(void)
 {
   FBXCAXClientProxy *axProxy = FBXCAXClientProxy.sharedClient;
-  NSArray<id<FBXCAccessibilityElement>> *axElements = [axProxy activeApplications] ?: @[];
+  __block NSArray<id<FBXCAccessibilityElement>> *axElements = @[];
+  [axProxy withAXTimeout:TEAActiveApplicationsTimeoutSec do:^{
+    axElements = [axProxy activeApplications] ?: @[];
+  } error:nil];
   NSUInteger count = axElements.count;
 
   NSMutableSet<NSNumber *> *activePids = [NSMutableSet setWithCapacity:count];
@@ -585,6 +618,14 @@ static NSArray<TEAWDAAxAppEntry *> *TEAResolveActiveAxEntries(void)
     }
   }
   [cache removeObjectsForKeys:stalePids];
+  NSMutableDictionary<NSNumber *, NSString *> *readyCache = TEAReadyPIDCache();
+  NSMutableArray<NSNumber *> *staleReadyPids = [NSMutableArray array];
+  for (NSNumber *readyPid in readyCache) {
+    if (![activePids containsObject:readyPid] && readyPid.intValue != lastFgPid) {
+      [staleReadyPids addObject:readyPid];
+    }
+  }
+  [readyCache removeObjectsForKeys:staleReadyPids];
   [lock unlock];
 
   NSMutableArray<TEAWDAAxAppEntry *> *entries = [NSMutableArray arrayWithCapacity:count];
@@ -658,6 +699,7 @@ static TEAWDAAxAppEntry * _Nullable TEACheckLimitedAccessPromptEntry(void)
 static void TEAResolveForegroundAndAlertsFromEntries(
   NSArray<TEAWDAAxAppEntry *> *entries,
   NSString * _Nullable trimmedTarget,
+  BOOL checkExternalPrompts,
   TEAWDAAxAppEntry * _Nullable * _Nonnull outForeground,
   id<FBXCAccessibilityElement> _Nullable * _Nonnull outSpringBoardAx,
   NSArray<TEAWDAAxAppEntry *> * _Nonnull * _Nonnull outExternalAlerts,
@@ -750,7 +792,7 @@ static void TEAResolveForegroundAndAlertsFromEntries(
     }
   }
 
-  if (currentForeground == nil && ![seenAlerts containsObject:TEAContactsAlertBundleId]) {
+  if (checkExternalPrompts && currentForeground == nil && ![seenAlerts containsObject:TEAContactsAlertBundleId]) {
     TEAWDAAxAppEntry *limitedPrompt = TEACheckLimitedAccessPromptEntry();
     if (limitedPrompt != nil) { [foregroundExternalAlerts addObject:limitedPrompt]; }
   }
@@ -835,25 +877,16 @@ static TEAWDAAxAppEntry * _Nullable TEAResolveEffectiveForegroundEntry(void)
   NSArray<TEAWDAAxAppEntry *> *externalAlerts = @[];
   TEAWDAAxAppEntry *fallbackRegular = nil;
   TEAResolveForegroundAndAlertsFromEntries(
-    TEAResolveActiveAxEntries(), nil, &foreground, &sbAx, &externalAlerts, &fallbackRegular
+    TEAResolveActiveAxEntries(), nil, NO, &foreground, &sbAx, &externalAlerts, &fallbackRegular
   );
 
   if ([foreground.bundleId isEqualToString:TEASpringBoardBundleId] && fallbackRegular != nil) {
-    if (externalAlerts.count > 0 || TEASpringBoardHasOverlay(NO)) {
+    if (externalAlerts.count > 0 || TEASpringBoardHasBlockingAlert()) {
       return fallbackRegular;
     }
     TEARecordLastForeground(nil, 0, nil);
   }
   return foreground;
-}
-
-static pid_t TEAResolveEffectiveForegroundPid(void)
-{
-  TEAWDAAxAppEntry *entry = TEAResolveEffectiveForegroundEntry();
-  if (entry == nil) { return 0; }
-  if (entry.pid > 0) { return entry.pid; }
-  id<FBXCAccessibilityElement> ax = (id<FBXCAccessibilityElement>)entry.axElement;
-  return ax != nil ? ax.processIdentifier : 0;
 }
 
 static TEAWDASnapshotContextResolution *TEAResolveSnapshotContext(NSString * _Nullable targetBundleId)
@@ -867,7 +900,7 @@ static TEAWDASnapshotContextResolution *TEAResolveSnapshotContext(NSString * _Nu
   NSArray<TEAWDAAxAppEntry *> *externalAlerts = @[];
   TEAWDAAxAppEntry *fallbackRegular = nil;
   TEAResolveForegroundAndAlertsFromEntries(
-    entries, trimmedTarget, &foreground, &springboardAx, &externalAlerts, &fallbackRegular
+    entries, trimmedTarget, YES, &foreground, &springboardAx, &externalAlerts, &fallbackRegular
   );
 
   // Case A: Explicit target bundle ID (from GET /accessibility_ready?app_id=...).
@@ -906,10 +939,15 @@ static TEAWDASnapshotContextResolution *TEAResolveSnapshotContext(NSString * _Nu
       if (targetPid <= 0 && queriedPid > 0) { targetPid = queriedPid; }
       targetAx = TEARecoverAxElement(targetAx ?: queriedAx, targetPid, nil);
       if (!targetIsForeground) {
+        BOOL springboardOverlayOverTarget =
+          [foreground.bundleId isEqualToString:TEASpringBoardBundleId] &&
+          fallbackRegular != nil &&
+          [fallbackRegular.bundleId isEqualToString:trimmedTarget] &&
+          (externalAlerts.count > 0 || TEASpringBoardHasBlockingAlert());
         targetIsForeground = (targetState == XCUIApplicationStateRunningForeground) ||
           ((targetState == XCUIApplicationStateRunningBackground ||
             targetState == XCUIApplicationStateRunningBackgroundSuspended) &&
-           (externalAlerts.count > 0 || TEASpringBoardHasOverlay(NO)));
+           springboardOverlayOverTarget);
       }
     }
     if (targetPid <= 0 && targetAx != nil) { targetPid = targetAx.processIdentifier; }
@@ -1066,7 +1104,9 @@ externalAlertEntries:@[]
     fabs(knownSnapshotSize.width - knownSnapshotSize.height) > 0.5;
 
   // 1. Primary: foreground application's UIInterfaceOrientation (matches WDA FBCustomCommands.m:176-184).
-  pid_t resolvedPid = activePid > 0 ? activePid : TEAResolveEffectiveForegroundPid();
+  // When activePid == 0 (/ping, /click_screen, /swipe), read cached last-foreground PID in O(1)
+  // rather than enumerating activeApplications or querying SpringBoard overlays.
+  pid_t resolvedPid = activePid > 0 ? activePid : TEAReadLastForeground().pid;
   UIInterfaceOrientation reportedOrientation = TEAQueryInterfaceOrientationForPID(resolvedPid);
 
   // 2. Fallback 1: SpringBoard's UIInterfaceOrientation when foreground app orientation is unknown.
@@ -1123,9 +1163,9 @@ externalAlertEntries:@[]
   return [FBElementTypeTransformer shortStringWithElementType:elementType];
 }
 
-+ (BOOL)springBoardHasActiveOverlay
++ (BOOL)isSpringBoardCoveringCenter
 {
-  return TEASpringBoardHasOverlay(YES);
+  return TEAIsSpringBoardCoveringCenter();
 }
 
 + (nullable NSString *)foregroundBundleId
@@ -1225,7 +1265,7 @@ externalAlertEntries:@[]
       );
     }
   }
-  if (!isSpringBoard && TEAErrorIsAXServerNotFound(effectiveError)) {
+  if (!isSpringBoard && (TEAErrorIsAXServerNotFound(effectiveError) || TEAErrorIsAXTimeout(effectiveError) || !completedInTime)) {
     TEAEvictReadyCacheForBundleId(bundleId);
   }
   if (error != NULL) { *error = effectiveError; }
@@ -1357,35 +1397,144 @@ externalAlertEntries:@[]
   return ok;
 }
 
-+ (nullable NSData *)captureJpegScreenshotWithQuality:(CGFloat)compressionQuality
-                                              timeout:(NSTimeInterval)timeout
-                                                error:(NSError * _Nullable * _Nullable)error
+typedef struct {
+  BOOL valid;
+  NSInteger orientation;
+  NSInteger widthPx;
+  NSInteger heightPx;
+} TEAJpegImageProperties;
+
+static NSLock *TEAScreenshotLock(void)
+{
+  static NSLock *lock = nil;
+  static dispatch_once_t onceToken;
+  dispatch_once(&onceToken, ^{ lock = [[NSLock alloc] init]; });
+  return lock;
+}
+
+static TEAJpegImageProperties TEAReadJpegImageProperties(NSData *data)
+{
+  TEAJpegImageProperties result = { NO, 1, 0, 0 };
+  if (data.length < 2) { return result; }
+  const uint8_t *bytes = (const uint8_t *)data.bytes;
+  if (bytes[0] != 0xFF || bytes[1] != 0xD8) { return result; }
+
+  CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
+  if (source == NULL) { return result; }
+  CFDictionaryRef props = CGImageSourceCopyPropertiesAtIndex(source, 0, NULL);
+  if (props != NULL) {
+    NSInteger orientation = 1;
+    CFTypeRef orientVal = CFDictionaryGetValue(props, kCGImagePropertyOrientation);
+    if (orientVal != NULL && CFGetTypeID(orientVal) == CFNumberGetTypeID()) {
+      int raw = 1;
+      if (CFNumberGetValue((CFNumberRef)orientVal, kCFNumberIntType, &raw)) {
+        orientation = raw;
+      }
+    }
+    NSInteger widthPx = 0;
+    CFTypeRef widthVal = CFDictionaryGetValue(props, kCGImagePropertyPixelWidth);
+    if (widthVal != NULL && CFGetTypeID(widthVal) == CFNumberGetTypeID()) {
+      int rawW = 0;
+      if (CFNumberGetValue((CFNumberRef)widthVal, kCFNumberIntType, &rawW) && rawW > 0) {
+        widthPx = rawW;
+      }
+    }
+    NSInteger heightPx = 0;
+    CFTypeRef heightVal = CFDictionaryGetValue(props, kCGImagePropertyPixelHeight);
+    if (heightVal != NULL && CFGetTypeID(heightVal) == CFNumberGetTypeID()) {
+      int rawH = 0;
+      if (CFNumberGetValue((CFNumberRef)heightVal, kCFNumberIntType, &rawH) && rawH > 0) {
+        heightPx = rawH;
+      }
+    }
+    result.orientation = orientation;
+    result.widthPx = widthPx;
+    result.heightPx = heightPx;
+    result.valid = (widthPx > 0 && heightPx > 0);
+    CFRelease(props);
+  }
+  CFRelease(source);
+  return result;
+}
+
+static FBImageProcessor *TEASharedImageProcessor(void)
+{
+  static FBImageProcessor *processor = nil;
+  static dispatch_once_t onceToken;
+  dispatch_once(&onceToken, ^{
+    processor = [[FBImageProcessor alloc] init];
+  });
+  return processor;
+}
+
++ (nullable TEAWDACapturedJpeg *)captureJpegScreenshotWithQuality:(CGFloat)compressionQuality
+                                                          timeout:(NSTimeInterval)timeout
+                                                            error:(NSError * _Nullable * _Nullable)error
 {
   CGFloat clampedQuality = MIN((CGFloat)1.0, MAX((CGFloat)0.01, compressionQuality));
   NSTimeInterval effectiveTimeout = timeout > 0 ? timeout : 5.0;
-  @autoreleasepool {
-    XCUIScreen *screen = [FBScreen currentScreenWithError:error];
-    if (screen == nil) { return nil; }
-    NSData *rawData = [FBScreenshot takeInOriginalResolutionWithScreenID:screen.displayID
-                                                      compressionQuality:clampedQuality
-                                                                     uti:UTTypeJPEG
-                                                                 timeout:effectiveTimeout
-                                                                   error:error];
-    if (rawData == nil) { return nil; }
-    NSError *processError = nil;
-    NSData *processed = [[[FBImageProcessor alloc] init] scaledImageWithData:rawData
-                                                                         uti:UTTypeJPEG
-                                                               scalingFactor:1.0
+  NSLock *lock = TEAScreenshotLock();
+  [lock lock];
+  TEAWDACapturedJpeg *captured = nil;
+  NSError *localError = nil;
+  @try {
+    @autoreleasepool {
+      NSError *screenError = nil;
+      XCUIScreen *screen = [FBScreen currentScreenWithError:&screenError];
+      if (screen == nil) {
+        localError = screenError;
+      } else {
+        NSError *captureError = nil;
+        NSData *rawData = [FBScreenshot takeInOriginalResolutionWithScreenID:screen.displayID
                                                           compressionQuality:clampedQuality
-                                                                       error:&processError];
-    if (processed == nil || processed.length == 0) {
-      if (error != NULL) {
-        *error = processError ?: TEAMakeWDAError(@"ImageProcessingFailed", NO, @"Failed to process JPEG screenshot via FBImageProcessor.");
+                                                                         uti:UTTypeJPEG
+                                                                     timeout:effectiveTimeout
+                                                                       error:&captureError];
+        if (rawData == nil) {
+          localError = captureError;
+        } else {
+          // Fast-path upright portrait JPEG screenshots (SOI 0xFF 0xD8 + EXIF orientation 1 + valid
+          // pixel dimensions) in a single ImageIO pass without allocating FBImageProcessor or decoding
+          // the bitmap; non-JPEG or rotated payloads fall through to FBImageProcessor.
+          TEAJpegImageProperties rawProps = TEAReadJpegImageProperties(rawData);
+          if (rawProps.valid && rawProps.orientation == 1) {
+            captured = [[TEAWDACapturedJpeg alloc] initWithData:rawData
+                                                        widthPx:rawProps.widthPx
+                                                       heightPx:rawProps.heightPx];
+          } else {
+            NSError *processError = nil;
+            NSData *processed = [TEASharedImageProcessor() scaledImageWithData:rawData
+                                                                           uti:UTTypeJPEG
+                                                                 scalingFactor:1.0
+                                                            compressionQuality:clampedQuality
+                                                                         error:&processError];
+            if (processed == nil || processed.length == 0) {
+              localError = processError ?: TEAMakeWDAError(@"ImageProcessingFailed", NO, @"Failed to process JPEG screenshot via FBImageProcessor.");
+            } else {
+              // Verify rotation was actually baked into pixel data and extract final normalized dimensions.
+              TEAJpegImageProperties processedProps = TEAReadJpegImageProperties(processed);
+              if (!processedProps.valid || processedProps.orientation != 1) {
+                NSString *detail = (processedProps.orientation != 1)
+                  ? @"FBImageProcessor returned unnormalized rotated JPEG data."
+                  : @"FBImageProcessor returned invalid JPEG screenshot data or pixel dimensions.";
+                localError = processError ?: TEAMakeWDAError(@"ImageProcessingFailed", NO, detail);
+              } else {
+                captured = [[TEAWDACapturedJpeg alloc] initWithData:processed
+                                                            widthPx:processedProps.widthPx
+                                                           heightPx:processedProps.heightPx];
+              }
+            }
+          }
+        }
       }
-      return nil;
     }
-    return processed;
+  } @finally {
+    [lock unlock];
   }
+  if (captured == nil && error != NULL) {
+    *error = localError;
+  }
+  return captured;
 }
 
 + (BOOL)setClipboardText:(NSString *)text error:(NSError * _Nullable * _Nullable)error
@@ -1402,7 +1551,11 @@ externalAlertEntries:@[]
 
 + (BOOL)openUrl:(NSString *)url error:(NSError * _Nullable * _Nullable)error
 {
-  return [[XCUIDevice sharedDevice] fb_openUrl:url error:error];
+  BOOL ok = [[XCUIDevice sharedDevice] fb_openUrl:url error:error];
+  if (ok) {
+    TEARecordLastForeground(nil, 0, nil);
+  }
+  return ok;
 }
 
 + (BOOL)terminateApplicationWithBundleId:(NSString *)bundleId
@@ -1443,6 +1596,112 @@ externalAlertEntries:@[]
   [TEABundleIdByPIDCache() removeAllObjects];
   TEALastForegroundEntry = nil;
   [lock unlock];
+}
+
+@end
+
+#pragma mark - TEAWDAHttpServer
+
+@interface TEAWDAHttpServer ()
+@property (nonatomic, strong) FBHTTPServer *server;
+@end
+
+@implementation TEAWDAHttpServer
+
+- (instancetype)initWithPort:(uint16_t)port
+{
+  if ((self = [super init])) {
+    _port = port;
+    _server = [[FBHTTPServer alloc] init];
+    [_server setInterface:@"127.0.0.1"];
+    _server.port = port;
+    [_server setRouteQueue:dispatch_get_main_queue()];
+  }
+  return self;
+}
+
+- (BOOL)isRunning
+{
+  return self.server.isRunning;
+}
+
++ (void)applyResponse:(TEAWDAHttpResponse *)teaResponse toRouteResponse:(RouteResponse *)routeResponse
+{
+  routeResponse.statusCode = (HTTPStatusCode)teaResponse.statusCode;
+  if (teaResponse.contentType.length > 0) {
+    [routeResponse setHeader:@"Content-Type" value:teaResponse.contentType];
+  }
+  [teaResponse.extraHeaders enumerateKeysAndObjectsUsingBlock:^(NSString *field, NSString *value, BOOL *stop) {
+    [routeResponse setHeader:field value:value];
+  }];
+  [routeResponse respondWithData:teaResponse.body ?: [NSData data]];
+}
+
+- (void)registerMethod:(NSString *)method
+                  path:(NSString *)path
+            standalone:(BOOL)standalone
+               handler:(TEAWDAHttpRouteHandler)handler
+{
+  NSString *upperMethod = method.uppercaseString;
+  NSString *registeredPath = [path copy];
+  TEAWDAHttpRouteHandler handlerCopy = [handler copy];
+  [self.server handleMethod:upperMethod
+                   withPath:registeredPath
+                 standalone:standalone
+                      block:^(RouteRequest *routeRequest, RouteResponse *routeResponse) {
+    NSString *resolvedPath = routeRequest.url.path.length > 0 ? routeRequest.url.path : registeredPath;
+    TEAWDAHttpRequest *req = [[TEAWDAHttpRequest alloc] initWithMethod:upperMethod
+                                                                  path:resolvedPath
+                                                           queryParams:routeRequest.params ?: @{}
+                                                                  body:routeRequest.body ?: [NSData data]];
+    TEAWDAHttpResponse *resp = handlerCopy(req);
+    [TEAWDAHttpServer applyResponse:resp toRouteResponse:routeResponse];
+  }];
+}
+
+- (void)registerUnknownRouteHandler:(TEAWDAHttpRouteHandler)handler
+{
+  TEAWDAHttpRouteHandler handlerCopy = [handler copy];
+  NSArray<NSString *> *methods = @[@"GET", @"POST", @"PUT", @"DELETE", @"PATCH", @"HEAD", @"OPTIONS"];
+  for (NSString *method in methods) {
+    [self.server handleMethod:method
+                     withPath:@"/*"
+                   standalone:YES
+                        block:^(RouteRequest *routeRequest, RouteResponse *routeResponse) {
+      NSString *wildcard = routeRequest.params[@"wildcards"];
+      NSString *resolvedPath = routeRequest.url.path;
+      if (resolvedPath.length == 0 || ([resolvedPath isEqualToString:@"/"] && wildcard.length > 0)) {
+        resolvedPath = [NSString stringWithFormat:@"/%@", wildcard ?: @""];
+      }
+      NSMutableDictionary<NSString *, NSString *> *queryParams =
+        [routeRequest.params mutableCopy] ?: [NSMutableDictionary dictionary];
+      [queryParams removeObjectForKey:@"wildcards"];
+      TEAWDAHttpRequest *req = [[TEAWDAHttpRequest alloc] initWithMethod:method
+                                                                    path:resolvedPath
+                                                             queryParams:queryParams.copy
+                                                                    body:routeRequest.body ?: [NSData data]];
+      TEAWDAHttpResponse *resp = handlerCopy(req);
+      [TEAWDAHttpServer applyResponse:resp toRouteResponse:routeResponse];
+    }];
+  }
+}
+
+- (BOOL)startWithError:(NSError * _Nullable * _Nullable)error
+{
+  if (self.port == 0) {
+    if (error != NULL) {
+      *error = TEAMakeWDAError(@"InvalidPort", NO, @"Invalid loopback HTTP port: 0");
+    }
+    return NO;
+  }
+  return [self.server start:error];
+}
+
+- (void)stop
+{
+  if (self.server.isRunning) {
+    [self.server stop:NO];
+  }
 }
 
 @end

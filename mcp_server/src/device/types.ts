@@ -352,6 +352,8 @@ export interface DeviceProvider {
     body: { text: string; match_mode: string; timeout_ms: number },
   ): Promise<TransientWaitResult>;
   uiSignals(c: Connection): Promise<UiSignals>;
+  /** Drains any locally buffered UI signals (0ms, no device RPC) when remote `/state` is skipped. */
+  drainBufferedUiSignals?(c: Connection): UiSignals | null;
   pollCrashes(
     c: Connection,
     sinceEpochMs: number,

@@ -1,7 +1,6 @@
+import CoreGraphics
 import Foundation
-import ImageIO
 import TeaIosCore
-import UIKit
 
 internal struct CapturedScreenshot: Sendable {
     let data: Data
@@ -15,19 +14,21 @@ internal struct CapturedScreenshot: Sendable {
 /// application termination (`FBXCAXClientProxy.withApplicationStateTimeout`).
 @MainActor
 internal final class DeviceMediaAndSystem {
-    private static let screenshotTimeoutSec: TimeInterval = 5.0
+    nonisolated private static let screenshotTimeoutSec: TimeInterval = 5.0
     private static let terminateTimeoutSec: TimeInterval = 5.0
 
     /// Captures an orientation-normalized native-resolution JPEG screenshot inside an
     /// `autoreleasepool` to avoid jetsam memory spikes on real devices.
-    func captureScreenshot(quality: Int) throws -> CapturedScreenshot {
+    /// Stateless and safe to execute on a dedicated background serial GCD queue
+    /// (aligned with WDA's `.standalone` `/screenshot` handler).
+    nonisolated static func captureScreenshot(quality: Int) throws -> CapturedScreenshot {
         let clampedQuality = min(100, max(1, quality))
         let compression = CGFloat(clampedQuality) / 100.0
 
         return try autoreleasepool {
-            let jpegData: Data
+            let captured: TEAWDACapturedJpeg
             do {
-                jpegData = try TEAWDABridge.captureJpegScreenshot(
+                captured = try TEAWDABridge.captureJpegScreenshot(
                     withQuality: compression,
                     timeout: Self.screenshotTimeoutSec
                 )
@@ -50,6 +51,7 @@ internal final class DeviceMediaAndSystem {
                 )
             }
 
+            let jpegData = captured.data
             guard SnapshotPolicy.isValidJpegData(jpegData) else {
                 throw HelperCommandError(
                     code: .screenshotFailed,
@@ -57,7 +59,8 @@ internal final class DeviceMediaAndSystem {
                 )
             }
 
-            let (widthPx, heightPx) = extractJpegPixelDimensions(from: jpegData)
+            let widthPx = captured.widthPx
+            let heightPx = captured.heightPx
             guard widthPx > 0, heightPx > 0 else {
                 throw HelperCommandError(
                     code: .screenshotFailed,
@@ -166,28 +169,5 @@ internal final class DeviceMediaAndSystem {
             )
         }
         return SimpleResponse(ok: true, detail: "terminated \(trimmed)")
-    }
-
-    // MARK: - Private Helpers
-
-    /// Reads physical pixel dimensions strictly from JPEG header metadata via `ImageIO` without
-    /// decoding the full bitmap or falling back to `UIImage`.
-    private func extractJpegPixelDimensions(from data: Data) -> (Int, Int) {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let rawWidth = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
-              let rawHeight = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
-              rawWidth > 0, rawHeight > 0
-        else {
-            return (0, 0)
-        }
-        let orientation = (props[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
-        // EXIF orientations 5..8 swap width and height (90°/270° rotated).
-        let isRotated90 = (5...8).contains(orientation)
-        return SnapshotPolicy.normalizeScreenshotPixelSize(
-            width: rawWidth,
-            height: rawHeight,
-            isRotated90: isRotated90
-        )
     }
 }

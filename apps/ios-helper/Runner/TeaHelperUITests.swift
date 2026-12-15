@@ -36,7 +36,14 @@ final class TeaHelperUITests: FBFailureProofTestCase {
     override func record(_ issue: XCTIssue) {
         let summary = issue.compactDescription.trimmingCharacters(in: .whitespacesAndNewlines)
         let fallback = issue.detailedDescription?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        recordCapturedFailureMessage(summary.isEmpty ? fallback : summary)
+        var message = summary.isEmpty ? fallback : summary
+        if let associated = issue.associatedError {
+            let errorDetail = associated.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !errorDetail.isEmpty && !message.contains(errorDetail) {
+                message = message.isEmpty ? errorDetail : "\(message) (\(errorDetail))"
+            }
+        }
+        recordCapturedFailureMessage(message)
         // Intentionally do not forward to `super.record(issue)` so the long-lived runner stays alive;
         // per-request `XCTIssueCollector` scopes convert captured issues into structured HTTP errors.
     }
@@ -93,23 +100,26 @@ final class TeaHelperUITests: FBFailureProofTestCase {
             port = 18889
         }
         let exitSignal = ExitSignal()
-        let driver = XCTestDriver(issueCollector: issueCollector)
-        driver.setLandingHandler {
+        let driver = XCTestDriver(issueCollector: issueCollector) {
             // Allow the HTTP /landing response write to flush before shutting down the runner loop.
             DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.05) {
                 exitSignal.signal()
+                DispatchQueue.main.async {
+                    CFRunLoopStop(CFRunLoopGetMain())
+                }
             }
         }
 
-        let server = LoopbackHttpServer(port: port) { request in
-            try await driver.handle(request)
-        }
+        let server = TEAWDAHttpServer(port: port)
+        driver.registerRoutes(on: server)
 
         try server.start()
         defer { server.stop() }
 
         while !exitSignal.isSignaled {
-            RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.05))
+            if !RunLoop.current.run(mode: .default, before: .distantFuture) {
+                Thread.sleep(forTimeInterval: 0.05)
+            }
         }
     }
 }

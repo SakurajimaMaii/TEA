@@ -171,7 +171,7 @@ function extractTraceRel(preflightRes: { content?: unknown }): string {
 describe("end-to-end cancellation, queuing, and error formatting", () => {
   it("aborts in-flight AndroidProvider HTTP fetch promptly via AbortSignal", async () => {
     const provider = new AndroidProvider("adb");
-    const conn: AndroidConnection = { serial: "SER1", token: "TOK", sdkInt: 34 };
+    const conn: AndroidConnection = { serial: "SER1", token: "TOK", port: 41888, sdkInt: 34 };
     const originalFetch = globalThis.fetch;
     let seenSignal: AbortSignal | undefined;
     const fetchEntered = createDeferred();
@@ -220,7 +220,7 @@ describe("end-to-end cancellation, queuing, and error formatting", () => {
       const prevSentinel = process.env.TEA_SENTINEL;
       process.env.TEA_SENTINEL = sentinel1;
       const provider = new AndroidProvider(adbScript);
-      const conn: AndroidConnection = { serial: "SER1", token: "TOK", sdkInt: 28 };
+      const conn: AndroidConnection = { serial: "SER1", token: "TOK", port: 41888, sdkInt: 28 };
 
       try {
         const ac1 = new AbortController();

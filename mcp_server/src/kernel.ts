@@ -61,8 +61,6 @@ import {
 export interface ScreenshotHandle {
   __teaImageId: string;
   __teaRelPath?: string;
-  page?: string | null;
-  app?: string | null;
   width: number;
   height: number;
   format: string;
@@ -862,34 +860,12 @@ export class TeaKernel {
       return;
     }
 
-    if (opts?.timedOut) {
-      const raceController = new AbortController();
-      const pollSignal = combineAbortSignals(
-        scope.externalCancelSignal,
-        raceController.signal,
-      );
-      try {
-        await Promise.race([
-          session
-            .serialize(async () => {
-              if (session.closed || pollSignal?.aborted) return;
-              await session
-                .pollDeviceEvents(session.currentPage, scope.runCodeId)
-                .catch(() => {});
-            }, pollSignal)
-            .catch(() => {}),
-          sleep(1500, pollSignal).catch(() => {}),
-        ]);
-      } finally {
-        raceController.abort();
-      }
-      collect();
-      return;
-    }
-
+    const skipUiSignals = Boolean(opts?.timedOut);
     await session.serialize(async () => {
       if (session.closed || scope.externalCancelSignal?.aborted) return;
-      await session.pollDeviceEvents(session.currentPage, scope.runCodeId).catch(() => {});
+      await session
+        .pollDeviceEvents(session.currentPage, scope.runCodeId, { skipUiSignals })
+        .catch(() => {});
       collect();
     }, scope.externalCancelSignal);
   }
@@ -1644,15 +1620,12 @@ export class TeaKernel {
     return this.serializeSession(session, async () => {
       try {
         const frame = await session.provider.shot(session.connection);
-        const page = await session.provider.page(session.connection);
-        session.observePage(page);
         session.observation.recordGeometry(frame.meta.width, frame.meta.height);
 
         const saved = session.runDir.saveShot(frame.bytes, frame.meta.format, "screenshot");
         const imageId = randomUUID();
         const shotMeta = {
           mimeType: mimeForFormat(frame.meta.format),
-          page,
           width: frame.meta.width,
           height: frame.meta.height,
           format: frame.meta.format,
@@ -1663,7 +1636,6 @@ export class TeaKernel {
         session.recordIssuedShot(imageId, shotMeta);
 
         if (traceCtx) {
-          traceCtx.page = page;
           traceCtx.shot = saved.runRelPath;
           traceCtx.result = {
             width: frame.meta.width,
@@ -1676,7 +1648,6 @@ export class TeaKernel {
         return {
           __teaImageId: imageId,
           __teaRelPath: saved.relPath,
-          ...foregroundField(session.platform, page),
           width: frame.meta.width,
           height: frame.meta.height,
           format: frame.meta.format,

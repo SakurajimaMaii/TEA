@@ -56,6 +56,7 @@ export {
 
 export interface AndroidConnection extends Connection {
   token: string;
+  port: number;
   sdkInt?: number | null;
   inputMonitor?: AndroidUserInputMonitor;
   refreshing?: Promise<void> | null;
@@ -65,11 +66,18 @@ export interface AndroidPrepareResult extends PrepareResult {
   connection: AndroidConnection;
 }
 
-export const HELPER_PORT = 18888;
+export const DEVICE_HELPER_PORT = 18888;
 export const HELPER_PKG = "dev.tea.androidhelper";
 const XIAOMI_APP_LIST_OP = "10022";
 export const HELPER_SERVICE =
   "dev.tea.androidhelper/dev.tea.androidhelper.helper.HelperAccessibilityService";
+
+export function parseForwardedPort(stdout: string): number | null {
+  const trimmed = stdout.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const port = Number.parseInt(trimmed, 10);
+  return Number.isSafeInteger(port) && port >= 1 && port <= 65535 ? port : null;
+}
 
 export function parseDumpsysPackageVersion(out: string): ApkVersionInfo | null {
   let versionCode: number | null = null;
@@ -254,10 +262,15 @@ export class AndroidProvider implements DeviceProvider {
   readonly adb: string;
   private readonly spawnInputProcess?: InputProcessSpawner;
   private readonly disposedConnections = new WeakSet<Connection>();
+  private readonly landedConnections = new WeakSet<Connection>();
 
   constructor(adb?: string, opts?: AndroidProviderOptions) {
     this.adb = adb ?? resolveAdb();
     this.spawnInputProcess = opts?.spawnInputProcess;
+  }
+
+  private isValidPort(port: unknown): port is number {
+    return typeof port === "number" && Number.isInteger(port) && port >= 1 && port <= 65535;
   }
 
   private requireConnection(c: Connection): AndroidConnection {
@@ -265,7 +278,30 @@ export class AndroidProvider implements DeviceProvider {
     if (typeof conn.token !== "string" || conn.token.length === 0) {
       throw DeviceError.authentication("Android helper connection is missing a session token.");
     }
+    if (!this.isValidPort(conn.port)) {
+      throw DeviceError.unreachable("Android helper connection is missing a valid forwarded port.");
+    }
     return conn as AndroidConnection;
+  }
+
+  private async sendBestEffortLanding(conn: Partial<AndroidConnection>): Promise<void> {
+    if (!this.isValidPort(conn.port) || typeof conn.token !== "string" || conn.token.length === 0) {
+      return;
+    }
+    try {
+      const res = await fetch(`http://127.0.0.1:${conn.port}/landing`, {
+        method: "POST",
+        headers: {
+          "X-Tea-Token": conn.token,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ reason: "disposed", note: "Session disposed" }),
+        signal: AbortSignal.timeout(1500),
+      });
+      await res?.body?.cancel?.().catch(() => {});
+    } catch {
+      // Best-effort graceful helper shutdown (device may already be offline)
+    }
   }
 
   private startUserInputMonitor(serial: string): AndroidUserInputMonitor {
@@ -280,23 +316,31 @@ export class AndroidProvider implements DeviceProvider {
     if (!c || typeof c !== "object") return;
     if (this.disposedConnections.has(c)) return;
     this.disposedConnections.add(c);
-    const conn = c as AndroidConnection;
+    const conn = c as Partial<AndroidConnection>;
     if (conn.inputMonitor) {
       conn.inputMonitor.stop();
       conn.inputMonitor = undefined;
     }
-    if (typeof conn.serial === "string" && conn.serial.trim().length > 0) {
-      await runWithoutAbortSignal(async () => {
+    await runWithoutAbortSignal(async () => {
+      if (!this.landedConnections.has(c)) {
+        this.landedConnections.add(c);
+        await this.sendBestEffortLanding(conn);
+      }
+      if (
+        typeof conn.serial === "string" &&
+        conn.serial.trim().length > 0 &&
+        this.isValidPort(conn.port)
+      ) {
         try {
           await this.adbCmdWithTimeout(
-            ["-s", conn.serial, "forward", "--remove", `tcp:${HELPER_PORT}`],
+            ["-s", conn.serial, "forward", "--remove", `tcp:${conn.port}`],
             5,
           );
         } catch {
           // Best-effort port forward cleanup
         }
-      });
-    }
+      }
+    });
   }
 
   drainBufferedEvents(
@@ -339,7 +383,7 @@ export class AndroidProvider implements DeviceProvider {
       }
       let res: Response;
       try {
-        res = await fetch(`http://127.0.0.1:${HELPER_PORT}${endpointPath}`, {
+        res = await fetch(`http://127.0.0.1:${c.port}${endpointPath}`, {
           method: body !== null ? "POST" : "GET",
           headers: {
             "X-Tea-Token": token,
@@ -353,6 +397,7 @@ export class AndroidProvider implements DeviceProvider {
       }
 
       if ((res.status === 401 || res.status === 403) && attempt === 0) {
+        await res.body?.cancel?.().catch(() => {});
         if (!c.refreshing) {
           const observedToken = token;
           c.refreshing = (async () => {
@@ -579,7 +624,11 @@ export class AndroidProvider implements DeviceProvider {
       throw DeviceError.failure("invalid_argument", "ref targeting is only supported on iOS platforms.");
     }
     const budgetMs = computePerformBudgetMs(body);
-    return this.requestText(c, opPath(op), body, budgetMs);
+    const raw = await this.requestText(c, opPath(op), body, budgetMs);
+    if (op === "landing") {
+      this.landedConnections.add(c);
+    }
+    return raw;
   }
 
   async waitTransient(
@@ -1026,8 +1075,8 @@ export class AndroidProvider implements DeviceProvider {
         "-s",
         serial,
         "forward",
-        `tcp:${HELPER_PORT}`,
-        `tcp:${HELPER_PORT}`,
+        "tcp:0",
+        `tcp:${DEVICE_HELPER_PORT}`,
       ]);
     } catch (err) {
       if (err instanceof DeviceError && err.kind === "timeout") throw err;
@@ -1036,77 +1085,98 @@ export class AndroidProvider implements DeviceProvider {
     if (!forwarded.success) {
       throw DeviceError.unreachable("Cannot forward the helper channel.");
     }
-
-    const token = randomUUID().replace(/-/g, "");
-    try {
-      await this.setToken(serial, token);
-    } catch (err) {
-      if (err instanceof DeviceError && err.kind === "timeout") throw err;
-      throw DeviceError.unreachable(err instanceof Error ? err.message : String(err));
+    const port = parseForwardedPort(forwarded.stdout);
+    if (port === null) {
+      throw DeviceError.unreachable(
+        `Cannot forward the helper channel: invalid host port ${JSON.stringify(forwarded.stdout.trim())}.`,
+      );
     }
 
-    const connection: AndroidConnection = { serial, token };
-    let ready = false;
-    let sdkInt: number | null = null;
-    let tokenSetFalseCount = 0;
-    for (let i = 0; i < 60; i += 1) {
-      if (extSignal?.aborted) {
-        throw DeviceError.timeout("Device preparation cancelled.");
-      }
+    const cleanupForward = async () => {
+      await runWithoutAbortSignal(async () => {
+        try {
+          await this.adbCmdWithTimeout(["-s", serial, "forward", "--remove", `tcp:${port}`], 5);
+        } catch {
+          // Best-effort port forward cleanup on prepare failure
+        }
+      });
+    };
+
+    try {
+      const token = randomUUID().replace(/-/g, "");
       try {
-        const s = await this.getText(connection, "/ping");
-        const parsed = JSON.parse(s) as { tokenSet?: boolean; sdk_int?: unknown } | null;
-        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-          if (parsed.tokenSet === true) {
-            ready = true;
-            if (
-              typeof parsed.sdk_int === "number" &&
-              Number.isFinite(parsed.sdk_int) &&
-              parsed.sdk_int > 0
-            ) {
-              sdkInt = Math.trunc(parsed.sdk_int);
+        await this.setToken(serial, token);
+      } catch (err) {
+        if (err instanceof DeviceError && err.kind === "timeout") throw err;
+        throw DeviceError.unreachable(err instanceof Error ? err.message : String(err));
+      }
+
+      const connection: AndroidConnection = { serial, token, port };
+      let ready = false;
+      let sdkInt: number | null = null;
+      let tokenSetFalseCount = 0;
+      for (let i = 0; i < 60; i += 1) {
+        if (extSignal?.aborted) {
+          throw DeviceError.timeout("Device preparation cancelled.");
+        }
+        try {
+          const s = await this.getText(connection, "/ping");
+          const parsed = JSON.parse(s) as { tokenSet?: boolean; sdk_int?: unknown } | null;
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            if (parsed.tokenSet === true) {
+              ready = true;
+              if (
+                typeof parsed.sdk_int === "number" &&
+                Number.isFinite(parsed.sdk_int) &&
+                parsed.sdk_int > 0
+              ) {
+                sdkInt = Math.trunc(parsed.sdk_int);
+              }
+              break;
             }
-            break;
-          }
-          tokenSetFalseCount += 1;
-          if (tokenSetFalseCount % 4 === 1) {
-            try {
-              await this.setToken(serial, token);
-            } catch (err) {
-              if (extSignal?.aborted) {
-                throw err;
+            tokenSetFalseCount += 1;
+            if (tokenSetFalseCount % 4 === 1) {
+              try {
+                await this.setToken(serial, token);
+              } catch (err) {
+                if (extSignal?.aborted) {
+                  throw err;
+                }
               }
             }
           }
+        } catch (err) {
+          if (extSignal?.aborted) {
+            throw err;
+          }
+          // Retry until ready
         }
-      } catch (err) {
-        if (extSignal?.aborted) {
-          throw err;
-        }
-        // Retry until ready
+        await sleep(500, extSignal);
       }
-      await sleep(500, extSignal);
-    }
 
-    if (!ready) {
-      throw DeviceError.unreachable("Helper command channel is not reachable.");
-    }
-    if (sdkInt === null) {
-      const sdkRaw = await this.adbShell(serial, "getprop ro.build.version.sdk").catch(() => "");
-      const trimmed = sdkRaw.trim();
-      if (/^\d+$/.test(trimmed)) {
-        const parsedSdk = Number.parseInt(trimmed, 10);
-        if (parsedSdk > 0) sdkInt = parsedSdk;
+      if (!ready) {
+        throw DeviceError.unreachable("Helper command channel is not reachable.");
       }
+      if (sdkInt === null) {
+        const sdkRaw = await this.adbShell(serial, "getprop ro.build.version.sdk").catch(() => "");
+        const trimmed = sdkRaw.trim();
+        if (/^\d+$/.test(trimmed)) {
+          const parsedSdk = Number.parseInt(trimmed, 10);
+          if (parsedSdk > 0) sdkInt = parsedSdk;
+        }
+      }
+      connection.sdkInt = sdkInt;
+      const warnings: string[] = [];
+      await this.ensureAppListPermission(connection, warnings);
+      if (extSignal?.aborted) {
+        throw DeviceError.timeout("Device preparation cancelled.");
+      }
+      connection.inputMonitor = this.startUserInputMonitor(serial);
+      return { connection, warnings };
+    } catch (err) {
+      await cleanupForward();
+      throw err;
     }
-    connection.sdkInt = sdkInt;
-    const warnings: string[] = [];
-    await this.ensureAppListPermission(connection, warnings);
-    if (extSignal?.aborted) {
-      throw DeviceError.timeout("Device preparation cancelled.");
-    }
-    connection.inputMonitor = this.startUserInputMonitor(serial);
-    return { connection, warnings };
   }
 
   private async ensureAppListPermission(

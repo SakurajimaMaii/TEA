@@ -101,6 +101,8 @@ export function responseError(status: number, text: string): DeviceError | null 
         return "The matched element is covered by the soft keyboard or an upper overlay window.";
       case "stale_element":
         return "The referenced element is no longer present or changed in the current UI.";
+      case "timeout":
+        return "The device operation timed out.";
       default:
         return "The device reported a command failure.";
     }
@@ -114,6 +116,13 @@ export function responseError(status: number, text: string): DeviceError | null 
   }
   if (status === 404 || status === 502 || status === 503 || status === 504) {
     return DeviceError.unreachable(message);
+  }
+  if (status === 408 || code === "timeout") {
+    const timeoutMsg =
+      typeof errObj?.message === "string"
+        ? errObj.message
+        : "The device operation timed out.";
+    return DeviceError.timeout(timeoutMsg);
   }
   if (status < 200 || status >= 300 || parsed?.ok === false) {
     return DeviceError.failure(code, message);

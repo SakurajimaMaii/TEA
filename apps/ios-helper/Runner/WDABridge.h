@@ -91,6 +91,77 @@ NS_ASSUME_NONNULL_BEGIN
 
 @end
 
+/// Orientation-normalized native-resolution JPEG screenshot payload with header-parsed pixel dimensions.
+@interface TEAWDACapturedJpeg : NSObject
+
+@property (nonatomic, copy, readonly) NSData *data;
+@property (nonatomic, assign, readonly) NSInteger widthPx;
+@property (nonatomic, assign, readonly) NSInteger heightPx;
+
+- (instancetype)initWithData:(NSData *)data
+                     widthPx:(NSInteger)widthPx
+                    heightPx:(NSInteger)heightPx NS_DESIGNATED_INITIALIZER;
+- (instancetype)init NS_UNAVAILABLE;
+
+@end
+
+/// HTTP request bridged from WDA's `FBHTTPServer` (`RouteRequest`) into Swift route handlers.
+@interface TEAWDAHttpRequest : NSObject
+
+@property (nonatomic, copy, readonly) NSString *method;
+@property (nonatomic, copy, readonly) NSString *path;
+@property (nonatomic, copy, readonly) NSDictionary<NSString *, NSString *> *queryParams;
+@property (nonatomic, copy, readonly) NSData *body;
+
+- (instancetype)initWithMethod:(NSString *)method
+                          path:(NSString *)path
+                   queryParams:(NSDictionary<NSString *, NSString *> *)queryParams
+                          body:(NSData *)body NS_DESIGNATED_INITIALIZER;
+- (instancetype)init NS_UNAVAILABLE;
+
+@end
+
+/// HTTP response returned by Swift route handlers and applied to WDA's `RouteResponse`.
+@interface TEAWDAHttpResponse : NSObject
+
+@property (nonatomic, assign, readonly) NSInteger statusCode;
+@property (nonatomic, copy, readonly) NSString *contentType;
+@property (nonatomic, copy, readonly) NSDictionary<NSString *, NSString *> *extraHeaders;
+@property (nonatomic, copy, readonly) NSData *body;
+
+- (instancetype)initWithStatusCode:(NSInteger)statusCode
+                       contentType:(NSString *)contentType
+                      extraHeaders:(NSDictionary<NSString *, NSString *> *)extraHeaders
+                              body:(NSData *)body NS_DESIGNATED_INITIALIZER;
+- (instancetype)init NS_UNAVAILABLE;
+
+@end
+
+typedef TEAWDAHttpResponse * _Nonnull (^TEAWDAHttpRouteHandler)(TEAWDAHttpRequest *request);
+
+/// Thin Objective-C façade over WDA's `FBHTTPServer` bound strictly to `127.0.0.1` with
+/// `dispatch_get_main_queue()` serialization for regular routes and `standalone:YES` lock-free
+/// background execution for `/screenshot`, `/landing`, and unknown-route 404 fallbacks.
+@interface TEAWDAHttpServer : NSObject
+
+@property (nonatomic, assign, readonly) uint16_t port;
+@property (nonatomic, assign, readonly, getter=isRunning) BOOL running;
+
+- (instancetype)initWithPort:(uint16_t)port NS_DESIGNATED_INITIALIZER;
+- (instancetype)init NS_UNAVAILABLE;
+
+- (void)registerMethod:(NSString *)method
+                  path:(NSString *)path
+            standalone:(BOOL)standalone
+               handler:(TEAWDAHttpRouteHandler)handler;
+
+- (void)registerUnknownRouteHandler:(TEAWDAHttpRouteHandler)handler;
+
+- (BOOL)startWithError:(NSError * _Nullable * _Nullable)error;
+- (void)stop;
+
+@end
+
 /// Single Objective-C façade over embedded Appium `WebDriverAgentLib.framework` (v16.15.3)
 /// without starting `FBWebServer`. Owns all low-level XCTest/AX device operations so Swift
 /// runner code stays free of private-API reflection and `unsafeBitCast`.
@@ -118,10 +189,11 @@ NS_ASSUME_NONNULL_BEGIN
 /// during SpringBoard modal alerts while reporting `com.apple.springboard` honestly on Home Screen.
 + (nullable NSString *)foregroundBundleId;
 
-/// Fast bounded minimal-attribute SpringBoard AX probe (`elementType`, `identifier`, `frame`)
-/// with zero `XCUIElementQuery` / `XCTIssue` risk, detecting active alerts/sheets/dialogs,
-/// notification banners, or CoverSheet/LockScreen markers before taking a full SpringBoard snapshot.
-+ (BOOL)springBoardHasActiveOverlay;
+/// Performs an O(1) single-point OS hit-test at the SpringBoard portrait screen center
+/// (`FBActiveAppDetectionPoint.axElementWithPoint:`) to detect whether SpringBoard is covering
+/// the center of the screen (e.g. a non-demoting TCC system alert over a foreground app)
+/// without walking SpringBoard's accessibility tree.
++ (BOOL)isSpringBoardCoveringCenter;
 
 /// Non-blockingly checks whether `targetBundleId` (or the current foreground app when `nil`)
 /// has completed cold start and registered its accessibility server, without ever reading
@@ -199,10 +271,11 @@ NS_ASSUME_NONNULL_BEGIN
 + (BOOL)pressHomeWithError:(NSError * _Nullable * _Nullable)error;
 
 /// Captures an orientation-normalized native-resolution JPEG screenshot via WDA's
-/// `FBScreen` + `FBScreenshot` + `FBImageProcessor`.
-+ (nullable NSData *)captureJpegScreenshotWithQuality:(CGFloat)compressionQuality
-                                              timeout:(NSTimeInterval)timeout
-                                                error:(NSError * _Nullable * _Nullable)error;
+/// `FBScreen` + `FBScreenshot` + `FBImageProcessor`, reading EXIF orientation and pixel
+/// dimensions in a single `ImageIO` pass.
++ (nullable TEAWDACapturedJpeg *)captureJpegScreenshotWithQuality:(CGFloat)compressionQuality
+                                                          timeout:(NSTimeInterval)timeout
+                                                            error:(NSError * _Nullable * _Nullable)error;
 
 /// Writes UTF-8 plaintext to `UIPasteboard.generalPasteboard` via WDA's `FBPasteboard`.
 + (BOOL)setClipboardText:(NSString *)text

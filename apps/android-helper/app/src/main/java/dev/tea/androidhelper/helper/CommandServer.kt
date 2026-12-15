@@ -16,6 +16,7 @@ import dev.tea.androidhelper.helper.protocol.StateResponse
 import dev.tea.androidhelper.helper.protocol.TransientWaitResponse
 import dev.tea.androidhelper.helper.protocol.TreeText
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.application.Application
@@ -42,6 +43,7 @@ class CommandServer(
     private val port: Int,
     private val executor: CommandExecutor,
     private val readDisplayGeometry: () -> DisplayGeometry? = { null },
+    private val onHostActivity: () -> Unit = {},
 ) {
     private val lock = Any()
     private var started = false
@@ -69,7 +71,7 @@ class CommandServer(
                 var server: EmbeddedServer<*, *>? = null
                 try {
                     server = embeddedServer(CIO, host = "127.0.0.1", port = port) {
-                        helperApi(executor, readDisplayGeometry)
+                        helperApi(executor, readDisplayGeometry, onHostActivity)
                     }
                     server.start(wait = false)
                     val shouldStop = synchronized(lock) {
@@ -119,14 +121,18 @@ class CommandServer(
     private fun isBindException(t: Throwable): Boolean =
         generateSequence(t) { it.cause }.any { it is BindException }
 
-    private fun stopEngineQuietly(server: EmbeddedServer<*, *>?) {
+    private fun stopEngineQuietly(
+        server: EmbeddedServer<*, *>?,
+        gracePeriodMillis: Long = 500,
+        timeoutMillis: Long = 1000,
+    ) {
         try {
-            server?.stop(500, 1000)
+            server?.stop(gracePeriodMillis, timeoutMillis)
         } catch (_: Throwable) {
         }
     }
 
-    fun stop() {
+    fun stop(gracePeriodMillis: Long = 500, timeoutMillis: Long = 1000) {
         val threadToStop: Thread?
         val engineToStop: EmbeddedServer<*, *>?
         synchronized(lock) {
@@ -136,7 +142,7 @@ class CommandServer(
             engine = null
         }
         threadToStop?.interrupt()
-        stopEngineQuietly(engineToStop)
+        stopEngineQuietly(engineToStop, gracePeriodMillis, timeoutMillis)
         if (threadToStop != null && threadToStop !== Thread.currentThread()) {
             try {
                 threadToStop.join(2_000)
@@ -174,6 +180,7 @@ class CommandServer(
 fun Application.helperApi(
     executor: CommandExecutor,
     readDisplayGeometry: () -> DisplayGeometry? = { null },
+    onHostActivity: () -> Unit = {},
 ) {
     install(ContentNegotiation) {
         json(HelperJson)
@@ -206,6 +213,7 @@ fun Application.helperApi(
     }
     routing {
         get("/ping") {
+            onHostActivity()
             val geometry = runCatching { readDisplayGeometry() }
                 .getOrNull()
                 ?.takeIf { it.width > 0 && it.height > 0 }
@@ -220,7 +228,7 @@ fun Application.helperApi(
         }
 
         get("/tree") {
-            call.authed {
+            call.authed(onHostActivity) {
                 val q = call.request.queryParameters
                 val system = q["system"]?.let { it == "1" || it.equals("true", true) } ?: false
                 call.respondResult(executor.execute(HelperCommand.DumpTree(includeSystem = system)))
@@ -228,7 +236,7 @@ fun Application.helperApi(
         }
 
         get("/screenshot") {
-            call.authed {
+            call.authed(onHostActivity) {
                 val q = call.request.queryParameters
                 val quality = (q["quality"]?.toIntOrNull() ?: 82).coerceIn(1, 100)
                 call.respondResult(
@@ -242,104 +250,108 @@ fun Application.helperApi(
         }
 
         get("/apps") {
-            call.authed {
+            call.authed(onHostActivity) {
                 call.respondResult(executor.execute(HelperCommand.ListApps))
             }
         }
 
         get("/state") {
-            call.authed {
+            call.authed(onHostActivity) {
                 call.respondResult(executor.execute(HelperCommand.PollState))
             }
         }
 
         post("/landing") {
-            call.authed {
+            call.authed(onActivity = null) {
+                call.response.header(HttpHeaders.Connection, "close")
                 call.respondResult(executor.execute(HelperCommand.Landing))
             }
         }
 
         post("/action_boundary") {
-            call.authed {
+            call.authed(onHostActivity) {
                 call.respondResult(executor.execute(HelperCommand.MarkActionBoundary))
             }
         }
 
         post("/click_element") {
-            call.authed {
+            call.authed(onHostActivity) {
                 call.respondResult(executor.execute(call.receive<HelperCommand.ClickElement>()))
             }
         }
 
         post("/click_screen") {
-            call.authed {
+            call.authed(onHostActivity) {
                 call.respondResult(executor.execute(call.receive<HelperCommand.ClickScreen>()))
             }
         }
 
         post("/long_press_element") {
-            call.authed {
+            call.authed(onHostActivity) {
                 call.respondResult(executor.execute(call.receive<HelperCommand.LongPressElement>()))
             }
         }
 
         post("/find_elements") {
-            call.authed {
+            call.authed(onHostActivity) {
                 call.respondResult(executor.execute(call.receive<HelperCommand.FindElements>()))
             }
         }
 
         post("/swipe") {
-            call.authed {
+            call.authed(onHostActivity) {
                 call.respondResult(executor.execute(call.receive<HelperCommand.Swipe>()))
             }
         }
 
         post("/text") {
-            call.authed {
+            call.authed(onHostActivity) {
                 call.respondResult(executor.execute(call.receive<HelperCommand.SetText>()))
             }
         }
 
         post("/key") {
-            call.authed {
+            call.authed(onHostActivity) {
                 call.respondResult(executor.execute(call.receive<HelperCommand.KeyPress>()))
             }
         }
 
         post("/double_tap") {
-            call.authed {
+            call.authed(onHostActivity) {
                 call.respondResult(executor.execute(call.receive<HelperCommand.DoubleTap>()))
             }
         }
 
         post("/drag") {
-            call.authed {
+            call.authed(onHostActivity) {
                 call.respondResult(executor.execute(call.receive<HelperCommand.Drag>()))
             }
         }
 
         post("/pinch") {
-            call.authed {
+            call.authed(onHostActivity) {
                 call.respondResult(executor.execute(call.receive<HelperCommand.Pinch>()))
             }
         }
 
         post("/clipboard") {
-            call.authed {
+            call.authed(onHostActivity) {
                 call.respondResult(executor.execute(call.receive<HelperCommand.SetClipboard>()))
             }
         }
 
         post("/wait_transient") {
-            call.authed {
+            call.authed(onHostActivity) {
                 call.respondResult(executor.execute(call.receive<HelperCommand.WaitTransient>()))
             }
         }
     }
 }
 
-private suspend fun ApplicationCall.authed(block: suspend () -> Unit) {
+private suspend fun ApplicationCall.authed(
+    onActivity: (() -> Unit)?,
+    block: suspend () -> Unit,
+) {
     val expected = TokenStore.token
     if (expected.isNullOrBlank()) {
         throw HelperCommandException(
@@ -352,6 +364,7 @@ private suspend fun ApplicationCall.authed(block: suspend () -> Unit) {
     if (supplied != expected) {
         throw HelperCommandException(ErrorCode.UNAUTHORIZED, "token mismatch (caller stale or cleared)")
     }
+    onActivity?.invoke()
     block()
 }
 

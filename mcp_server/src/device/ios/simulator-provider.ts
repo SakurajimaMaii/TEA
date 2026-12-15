@@ -760,6 +760,10 @@ export class IosSimulatorProvider implements DeviceProvider {
     return this.helperClient.uiSignals(c);
   }
 
+  drainBufferedUiSignals(c: Connection): UiSignals | null {
+    return this.helperClient.drainBufferedUiSignals(c);
+  }
+
   pollCrashes(
     c: Connection,
     sinceEpochMs: number,

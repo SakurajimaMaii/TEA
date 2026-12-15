@@ -606,4 +606,80 @@ class HelperApiTest {
             executor.seen[2],
         )
     }
+
+    @Test
+    fun `onHostActivity fires on ping and every authenticated route except landing and skips unauthorized calls`() = testApplication {
+        var activityCount = 0
+        val executor = FakeExecutor { command ->
+            when (command) {
+                HelperCommand.Landing -> SimpleResponse(detail = "landed")
+                is HelperCommand.DumpTree -> TreeText("[1080x2400 rotation=0]\n- View [0,0][1080,2400]")
+                is HelperCommand.Screenshot -> ImageBytes(byteArrayOf(1, 2, 3), width = 100, height = 200)
+                is HelperCommand.PollState -> StateResponse(nowEpochMs = 1L, keyboardVisible = false, events = emptyList())
+                else -> SimpleResponse(detail = "ok")
+            }
+        }
+        application {
+            helperApi(
+                executor = executor,
+                onHostActivity = { activityCount += 1 },
+            )
+        }
+
+        // Unauthenticated /ping counts as host activity (even before token is set).
+        assertEquals(HttpStatusCode.OK, client.get("/ping").status)
+        assertEquals(1, activityCount)
+
+        // Rejected unauthenticated / wrong-token requests must NOT count as host activity.
+        assertEquals(HttpStatusCode.Unauthorized, client.get("/tree").status)
+        assertEquals(1, activityCount)
+
+        TokenStore.set("t0")
+        assertEquals(
+            HttpStatusCode.Unauthorized,
+            client.get("/tree") { header("X-Tea-Token", "wrong") }.status,
+        )
+        assertEquals(1, activityCount)
+
+        // Every authenticated route except POST /landing invokes onHostActivity.
+        val authedGets = listOf("/tree", "/screenshot", "/apps", "/state")
+        for (path in authedGets) {
+            val res = client.get(path) { header("X-Tea-Token", "t0") }
+            assertEquals("GET $path", HttpStatusCode.OK, res.status)
+        }
+        assertEquals(1 + authedGets.size, activityCount)
+
+        val authedPosts = listOf(
+            "/action_boundary" to "{}",
+            "/click_element" to """{"selector":{"text":"Save"}}""",
+            "/click_screen" to """{"x":1,"y":2,"description":"Save"}""",
+            "/long_press_element" to """{"selector":{"text":"Save"}}""",
+            "/find_elements" to """{"selector":{"text":"Save"}}""",
+            "/swipe" to """{"x1":1,"y1":2,"x2":3,"y2":4}""",
+            "/text" to """{"text":"hi"}""",
+            "/key" to """{"key":"back"}""",
+            "/double_tap" to """{"x":1,"y":2}""",
+            "/drag" to """{"x1":1,"y1":2,"x2":3,"y2":4}""",
+            "/pinch" to """{"scale":2.0}""",
+            "/clipboard" to """{"text":"abc"}""",
+            "/wait_transient" to """{"text":"Saved"}""",
+        )
+        for ((path, body) in authedPosts) {
+            val res = client.post(path) {
+                header("X-Tea-Token", "t0")
+                contentType(ContentType.Application.Json)
+                setBody(body)
+            }
+            assertEquals("POST $path", HttpStatusCode.OK, res.status)
+        }
+        val countBeforeLanding = 1 + authedGets.size + authedPosts.size
+        assertEquals(countBeforeLanding, activityCount)
+
+        // POST /landing must NOT invoke onHostActivity.
+        val landing = client.post("/landing") { header("X-Tea-Token", "t0") }
+        assertEquals(HttpStatusCode.OK, landing.status)
+        assertEquals("""{"ok":true,"detail":"landed"}""", landing.bodyAsText())
+        assertEquals(countBeforeLanding, activityCount)
+        assertEquals(HelperCommand.Landing, executor.seen.last())
+    }
 }

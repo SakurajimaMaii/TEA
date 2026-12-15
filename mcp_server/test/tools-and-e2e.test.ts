@@ -372,11 +372,15 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       expect(ref).toContain("vision_not_configured");
       expect(ref).not.toContain("FastFindResult");
       expect(ref).not.toContain("vision_target_not_found");
+      expect(ref).not.toContain("vision_error");
       expect(ref).not.toContain("visual-handoff");
       expect(ref).toContain("Observation calls (`uiTree`, `findElements`, `waitTransient`, `screenshot`, `map.*`)");
       const recoveryIdx = ref.indexOf("## Error-Code Recovery Quick Table");
       expect(recoveryIdx).toBeGreaterThan(-1);
       const recoverySection = ref.slice(recoveryIdx);
+      expect(recoverySection).toContain("`vision_not_configured`");
+      expect(recoverySection).not.toContain("`vision_error`");
+      expect(recoverySection).not.toContain("`vision_target_not_found`");
       const notFoundRow = recoverySection.split("\n").find((l) => l.includes("`element_not_found`")) ?? "";
       const ambiguousRow = recoverySection.split("\n").find((l) => l.includes("`ambiguous` (warning)")) ?? "";
       expect(notFoundRow).not.toContain("fastFindByImage");
@@ -389,6 +393,8 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       expect(ref).toContain("tea.fastFindByImage(");
       expect(ref).toContain("FastFindResult");
       expect(ref).toContain("vision_target_not_found");
+      expect(ref).toContain("vision_error");
+      expect(ref).not.toContain("vision_not_configured");
       expect(ref).toContain("visual-handoff");
       expect(ref).toContain("tea.fastFindByImage(shot,");
       expect(ref).toContain("Observation calls (`uiTree`, `findElements`, `waitTransient`, `screenshot`, `fastFindByImage`, `map.*`)");
@@ -396,6 +402,35 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       expect(ref).toContain("20–60s");
       expect(ref).toContain("English");
       expect(ref).toContain("inspect(shot)");
+    }
+
+    for (const ref of [refAndroidUnconfigured, refAndroidConfigured]) {
+      const recoverySection = ref.slice(ref.indexOf("## Error-Code Recovery Quick Table"));
+      for (const code of [
+        "screenshot_failed",
+        "screenshot_unsupported",
+        "authentication_failed",
+        "bad_request",
+        "interrupted",
+        "invalid_argument",
+        "internal",
+      ]) {
+        expect(recoverySection).toContain(`\`${code}\``);
+      }
+    }
+    for (const ref of [
+      refIosSimUnconfigured,
+      refIosSimConfigured,
+      refIosDevUnconfigured,
+      refIosDevConfigured,
+    ]) {
+      const recoverySection = ref.slice(ref.indexOf("## Error-Code Recovery Quick Table"));
+      for (const code of ["screenshot_failed", "bad_request", "invalid_argument", "internal"]) {
+        expect(recoverySection).toContain(`\`${code}\``);
+      }
+      for (const androidOnly of ["screenshot_unsupported", "authentication_failed", "interrupted"]) {
+        expect(recoverySection).not.toContain(`\`${androidOnly}\``);
+      }
     }
 
     for (const ref of [
@@ -438,6 +473,12 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       expect(ref).toContain("Compact trees omit `scrollable` attributes on all nodes");
       expect(ref).toContain("silent in timeline unless passed to inspect(res.report)");
       expect(ref).toContain("type ActionResult = { dispatched: true; detail?: string; warning?: string };");
+      expect(ref).toContain(
+        "type ScreenshotHandle = { width: number; height: number; format: string; savedPath: string; };",
+      );
+      expect(ref).toContain("`settle` is not a built-in global");
+      const invariantsSection = ref.slice(0, ref.indexOf("## Worker Globals"));
+      expect(invariantsSection).not.toContain("settle(");
       for (const legacy of [
         "inputText",
         "tea.fast(",

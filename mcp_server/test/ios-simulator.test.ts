@@ -2147,9 +2147,11 @@ describe("IosSimulatorProvider helpers and provider", () => {
   it("IosHelperClient supports /screenshot, /clipboard, /open_url, /terminate_app, real device clock, and error propagation", async () => {
     const jpeg = buildJpegWithMarkers({ width: 1179, height: 2556, includeApp0: true });
     const calls: Array<{ url: string; method: string; body?: unknown }> = [];
-    let nextShotMode: "ok_headers" | "ok_no_headers" | "failed" = "ok_headers";
+    let nextShotMode: "ok_headers" | "ok_no_headers" | "failed" | "device_locked" | "timeout" = "ok_headers";
     let nextClipboardMode: "ok" | "clipboard_failed" | "device_locked" = "ok";
     let nextOpenUrlMode: "ok" | "device_locked" = "ok";
+    let pingAttempt = 0;
+    let cancelledPingBody = false;
 
     const client = new IosHelperClient({
       sleep: async () => {},
@@ -2161,6 +2163,16 @@ describe("IosSimulatorProvider helpers and provider", () => {
         const pathname = new URL(url).pathname;
 
         if (pathname === "/ping") {
+          pingAttempt += 1;
+          if (pingAttempt === 1) {
+            const nonOk = new Response("starting", { status: 503 });
+            const origCancel = nonOk.body!.cancel.bind(nonOk.body);
+            vi.spyOn(nonOk.body!, "cancel").mockImplementation(async (reason?: unknown) => {
+              cancelledPingBody = true;
+              return origCancel(reason);
+            });
+            return nonOk;
+          }
           return new Response(
             JSON.stringify({
               ok: true,
@@ -2197,6 +2209,18 @@ describe("IosSimulatorProvider helpers and provider", () => {
             return new Response(
               JSON.stringify({ ok: false, error: { code: "screenshot_failed", message: "capture failed" } }),
               { status: 500 },
+            );
+          }
+          if (nextShotMode === "device_locked") {
+            return new Response(
+              JSON.stringify({ ok: false, error: { code: "device_locked", message: "Device is locked." } }),
+              { status: 409, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          if (nextShotMode === "timeout") {
+            return new Response(
+              JSON.stringify({ ok: false, error: { code: "timeout", message: "Screenshot timed out after 5.0s." } }),
+              { status: 408, headers: { "Content-Type": "application/json" } },
             );
           }
           if (nextShotMode === "ok_no_headers") {
@@ -2250,6 +2274,7 @@ describe("IosSimulatorProvider helpers and provider", () => {
     });
 
     const ping = await client.waitForPing(19200);
+    expect(cancelledPingBody).toBe(true);
     expect(ping).toEqual({
       scale: 3,
       widthPx: 1179,
@@ -2292,6 +2317,22 @@ describe("IosSimulatorProvider helpers and provider", () => {
 
     nextShotMode = "failed";
     await expect(client.shot(connWithClock)).rejects.toMatchObject({ code: "screenshot_failed" });
+
+    // HTTP 409 device_locked propagates as device_locked (not image-dimension failure)
+    nextShotMode = "device_locked";
+    await expect(client.shot(connWithClock)).rejects.toMatchObject({
+      kind: "failure",
+      code: "device_locked",
+      message: "Device is locked.",
+    });
+
+    // HTTP 408 timeout propagates as DeviceError.kind === "timeout"
+    nextShotMode = "timeout";
+    await expect(client.shot(connWithClock)).rejects.toMatchObject({
+      kind: "timeout",
+      code: "timeout",
+      message: "Screenshot timed out after 5.0s.",
+    });
 
     // setClipboard(), openUrl(), terminateApp() happy paths and error propagation
     expect(await client.setClipboard(connWithClock, "hello")).toBe("clipboard dispatched (5 chars)");
@@ -2649,7 +2690,7 @@ describe("IosSimulatorProvider helpers and provider", () => {
       parsePingPayload(JSON.stringify({ ok: true, service: "tea-ios-helper", width_pt: 393, height_pt: 852, scale: 3 })),
     ).toBeNull();
 
-    // 2. IosHelperClient.perform uses 10_000ms minBudgetMs for selector/swipe ops and 6_000ms for others
+    // 2. IosHelperClient.perform uses 30_000ms minBudgetMs for selector/swipe ops and dynamic length scaling for type_text
     const abortingClient = new IosHelperClient({
       fetch: (async () => {
         const err = new Error("aborted");
@@ -2664,15 +2705,34 @@ describe("IosSimulatorProvider helpers and provider", () => {
       widthPx: 1179,
       heightPx: 2556,
     };
+    await expect(abortingClient.tree(conn)).rejects.toMatchObject({
+      code: "timeout",
+      message: expect.stringContaining("30000 ms"),
+    });
+    await expect(abortingClient.isAccessibilityReady(conn)).rejects.toMatchObject({
+      code: "timeout",
+      message: expect.stringContaining("6000 ms"),
+    });
+    await expect(abortingClient.uiSignals(conn)).rejects.toMatchObject({
+      code: "timeout",
+      message: expect.stringContaining("5000 ms"),
+    });
     for (const op of ["find_elements", "click_element", "long_press", "swipe"] as const) {
       await expect(abortingClient.perform(conn, op, {})).rejects.toMatchObject({
         code: "timeout",
-        message: expect.stringContaining("10000 ms"),
+        message: expect.stringContaining("30000 ms"),
       });
     }
     await expect(abortingClient.perform(conn, "type_text", { text: "hi" })).rejects.toMatchObject({
       code: "timeout",
-      message: expect.stringContaining("6000 ms"),
+      message: expect.stringContaining("10000 ms"),
+    });
+    // Long text (300 chars @ 30 chars/s = 10_000ms + 8_000ms overhead = 18_000ms)
+    await expect(
+      abortingClient.perform(conn, "type_text", { text: "a".repeat(300) }),
+    ).rejects.toMatchObject({
+      code: "timeout",
+      message: expect.stringContaining("18000 ms"),
     });
 
     // 2b. IosHelperClient maps HTTP 409 stale_element directly without flattening to command_failed/internal
@@ -3315,6 +3375,66 @@ describe("IosSimulatorProvider helpers and provider", () => {
         geometry: null,
       });
       expect("page" in fallbackEmpty).toBe(false);
+    } finally {
+      await provider.dispose(connection);
+    }
+  });
+
+  it("drainBufferedUiSignals drains buffered /state events with zero HTTP fetches and returns null once empty", async () => {
+    let stateCalls = 0;
+    const harness = createMockSimHarness();
+    const baseFetch = harness.deps.fetch;
+    const provider = new IosSimulatorProvider({
+      ...harness.deps,
+      fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+        const pathname = new URL(String(input)).pathname;
+        if (pathname === "/state") {
+          stateCalls += 1;
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              now_epoch_ms: 1700000001234,
+              keyboard_visible: true,
+              active_app: "com.example.Demo",
+              events: [
+                {
+                  epoch_ms: 1700000001200,
+                  kind: "notification",
+                  text: "Buffered banner",
+                  pkg: "com.apple.MobileSMS",
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        return baseFetch(input, init);
+      }) as typeof globalThis.fetch,
+    });
+    const { connection } = await provider.prepare();
+    try {
+      // Initially empty
+      expect(provider.drainBufferedUiSignals(connection)).toBeNull();
+      expect(stateCalls).toBe(0);
+
+      // page() triggers GET /state and buffers its drained events
+      const activeApp = await provider.page(connection);
+      expect(activeApp).toBe("com.example.Demo");
+      expect(stateCalls).toBe(1);
+
+      // drainBufferedUiSignals() returns buffered events with zero extra HTTP calls
+      const drained = provider.drainBufferedUiSignals(connection);
+      expect(stateCalls).toBe(1);
+      expect(drained).not.toBeNull();
+      expect(drained?.nowEpochMs).toBe(1700000001234);
+      expect(drained?.keyboardVisible).toBe(true);
+      expect(drained?.activeApp).toBe("com.example.Demo");
+      expect(drained?.events).toHaveLength(1);
+      expect(drained?.events[0]?.detail).toBe('[com.apple.MobileSMS] "Buffered banner"');
+
+      // Second drain is empty (no duplicate replay)
+      expect(provider.drainBufferedUiSignals(connection)).toBeNull();
+      expect(stateCalls).toBe(1);
     } finally {
       await provider.dispose(connection);
     }

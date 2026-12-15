@@ -34,7 +34,6 @@ export interface IssuedShotMeta {
   relPath: string;
   runRelPath: string;
   mimeType: string;
-  page: string | null;
   width: number;
   height: number;
   format: string;
@@ -226,6 +225,7 @@ export class Session {
   async pollDeviceEvents(
     observedLivePage?: string | null,
     runCodeId?: number | null,
+    opts?: { skipUiSignals?: boolean },
   ): Promise<{
     newEvents: TimelineEvent[];
     crashes: number;
@@ -236,6 +236,16 @@ export class Session {
       return { newEvents: [], crashes: 0, anrs: 0, watchdogs: 0 };
     }
     const prevBaseline = this.eventBaselinePage;
+    const signalsPromise = opts?.skipUiSignals
+      ? Promise.resolve().then(
+          () =>
+            this.provider.drainBufferedUiSignals?.(this.connection) ?? {
+              nowEpochMs: null,
+              keyboardVisible: null,
+              events: [],
+            },
+        )
+      : this.provider.uiSignals(this.connection);
     const [crashSettled, sysSettled, signalsSettled] = await Promise.allSettled([
       this.provider.pollCrashes(this.connection, this.crashWatermarkMs),
       this.provider.pollSystemEvents(
@@ -245,7 +255,7 @@ export class Session {
         prevBaseline,
         this.envBaseline,
       ),
-      this.provider.uiSignals(this.connection),
+      signalsPromise,
     ]);
     if (this.closed || currentAbortSignal()?.aborted) {
       return { newEvents: [], crashes: 0, anrs: 0, watchdogs: 0 };

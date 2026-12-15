@@ -20,6 +20,36 @@ public enum HelperErrorCode: String, Codable, Equatable, Sendable, CaseIterable 
     case deviceLocked = "device_locked"
     case appNotReady = "app_not_ready"
     case timeout = "timeout"
+
+    /// Exhaustive HTTP status mapping for helper error responses.
+    /// Intentionally never maps any domain error to `200` (which breaks binary routes like
+    /// `/screenshot`) or `404` (which host HTTP clients treat as `device_unreachable`).
+    public var httpStatusCode: Int {
+        switch self {
+        case .badRequest,
+             .invalidArgument,
+             .invalidSelector,
+             .unsupportedKey,
+             .elementIndexOutOfRange:
+            return 400
+        case .timeout:
+            return 408
+        case .appNotReady,
+             .staleElement,
+             .deviceLocked,
+             .elementNotFound,
+             .targetOccluded,
+             .setTextFailed,
+             .keyFailed,
+             .screenGeometryChanged:
+            return 409
+        case .internalError,
+             .screenshotFailed,
+             .displayMetricsUnavailable,
+             .clipboardFailed:
+            return 500
+        }
+    }
 }
 
 /// Wire error payload inside `HelperErrorResponse`.

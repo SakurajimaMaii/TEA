@@ -32,10 +32,14 @@ import { asRecord, nonEmptyString, parseJsonObject } from "./process.js";
 const MAX_BUFFERED_SIGNALS = 500;
 const PING_POLL_ATTEMPTS = 120;
 const PING_POLL_INTERVAL_MS = 500;
-const STATE_REQUEST_TIMEOUT_MS = 8_000;
-const READINESS_REQUEST_TIMEOUT_MS = 3_000;
+const STATE_REQUEST_TIMEOUT_MS = 5_000;
+const READINESS_REQUEST_TIMEOUT_MS = 6_000;
 const ACTION_BOUNDARY_REQUEST_TIMEOUT_MS = 2_000;
-const IOS_SELECTOR_MIN_BUDGET_MS = 10_000;
+const IOS_TREE_REQUEST_TIMEOUT_MS = 30_000;
+const IOS_SELECTOR_MIN_BUDGET_MS = 30_000;
+const IOS_TEXT_TYPING_CHARS_PER_SEC = 30;
+const IOS_TEXT_MIN_BUDGET_MS = 10_000;
+const IOS_TEXT_BUDGET_OVERHEAD_MS = 8_000;
 const IOS_SELECTOR_OR_GESTURE_OPS = new Set<DeviceOp>([
   "find_elements",
   "resolve_ref",
@@ -453,6 +457,8 @@ export class IosHelperClient {
           if (parsed) {
             return parsed;
           }
+        } else {
+          await res.body?.cancel?.().catch(() => {});
         }
       } catch (err) {
         if (extSignal?.aborted) {
@@ -556,7 +562,7 @@ export class IosHelperClient {
       c,
       endpoint,
       null,
-      10_000,
+      IOS_TREE_REQUEST_TIMEOUT_MS,
     );
     const rawActiveApp = response.headers.get("X-Tea-Active-App");
     if (rawActiveApp !== null) {
@@ -710,9 +716,17 @@ export class IosHelperClient {
       }
     }
 
-    const budgetMs = IOS_SELECTOR_OR_GESTURE_OPS.has(op)
-      ? computePerformBudgetMs(body, IOS_SELECTOR_MIN_BUDGET_MS)
-      : computePerformBudgetMs(body);
+    const budgetMs = (() => {
+      if (op === "type_text") {
+        const textLen = typeof body.text === "string" ? body.text.length : 0;
+        const typingMs = Math.ceil(textLen / IOS_TEXT_TYPING_CHARS_PER_SEC) * 1000;
+        return Math.max(IOS_TEXT_MIN_BUDGET_MS, typingMs + IOS_TEXT_BUDGET_OVERHEAD_MS);
+      }
+      if (IOS_SELECTOR_OR_GESTURE_OPS.has(op)) {
+        return computePerformBudgetMs(body, IOS_SELECTOR_MIN_BUDGET_MS);
+      }
+      return computePerformBudgetMs(body);
+    })();
     const raw = await this.requestText(c, endpoint, body, budgetMs);
     if (op === "landing") {
       this.landedConnections.add(c);
@@ -732,6 +746,18 @@ export class IosHelperClient {
       );
     }
     return parsed;
+  }
+
+  drainBufferedUiSignals(c: Connection): UiSignals | null {
+    const conn = this.requireConnection(c);
+    const buffered = this.consumeBufferedUiSignals(conn);
+    if (!buffered) return null;
+    return {
+      nowEpochMs: buffered.nowEpochMs,
+      keyboardVisible: buffered.keyboardVisible,
+      ...(buffered.activeApp !== undefined ? { activeApp: buffered.activeApp } : {}),
+      events: [...buffered.events],
+    };
   }
 
   async uiSignals(c: Connection): Promise<UiSignals> {
@@ -793,7 +819,7 @@ export class IosHelperClient {
       return;
     }
     try {
-      await this.fetchImpl(`http://127.0.0.1:${conn.port}/landing`, {
+      const res = await this.fetchImpl(`http://127.0.0.1:${conn.port}/landing`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -801,6 +827,7 @@ export class IosHelperClient {
         body: JSON.stringify({ reason: "disposed", note: "Session disposed" }),
         signal: AbortSignal.timeout(400),
       });
+      await res?.body?.cancel?.().catch(() => {});
     } catch {
       // Best-effort graceful helper exit
     }

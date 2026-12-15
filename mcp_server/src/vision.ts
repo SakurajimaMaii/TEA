@@ -10,8 +10,6 @@ import type { TeaServer } from "./server.js";
 
 export interface ScreenshotHandleLike {
   __teaImageId: string;
-  page?: string | null;
-  app?: string | null;
   width?: number;
   height?: number;
   format?: string;

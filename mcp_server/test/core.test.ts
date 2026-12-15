@@ -160,6 +160,31 @@ describe("core stateless utilities", () => {
     expect(timedOut).toContain("timeline:");
     expect(timedOut).not.toContain("readTimeline");
 
+    const httpTimeout = responseError(
+      408,
+      JSON.stringify({ ok: false, error: { code: "timeout", message: "AX snapshot timed out" } }),
+    );
+    expect(httpTimeout?.kind).toBe("timeout");
+    expect(httpTimeout?.code).toBe("timeout");
+    expect(httpTimeout?.message).toBe("AX snapshot timed out");
+
+    const httpTimeoutEmpty = responseError(408, "");
+    expect(httpTimeoutEmpty?.kind).toBe("timeout");
+    expect(httpTimeoutEmpty?.code).toBe("timeout");
+    expect(httpTimeoutEmpty?.message).toBe("The device operation timed out.");
+
+    const bodyTimeout = responseError(
+      200,
+      JSON.stringify({ ok: false, error: { code: "timeout", message: "timed out" } }),
+    );
+    expect(bodyTimeout?.kind).toBe("timeout");
+    expect(bodyTimeout?.code).toBe("timeout");
+
+    const internalErr = errorDetail({ code: "internal", message: "unexpected boom" }, "uiTree");
+    expect(internalErr).toContain("[internal] op=uiTree");
+    expect(internalErr).toContain("unexpected boom");
+    expect(internalErr).toContain("preflight");
+
     const unsupportedKey = errorDetail({ code: "unsupported_key", message: "back not supported" }, "pressKey");
     expect(unsupportedKey).toContain("[unsupported_key]");
     expect(unsupportedKey).toContain("supportedKeys");

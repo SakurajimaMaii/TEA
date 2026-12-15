@@ -545,7 +545,6 @@ describe("parseCompactTree", () => {
               rpcId: msg.rpcId,
               ok: true,
               value: {
-                page: "com.demo/.Pay",
                 width: 1080,
                 height: 2400,
                 format: "png",
@@ -583,6 +582,8 @@ describe("parseCompactTree", () => {
         "pressKey",
       ]);
       expect((rpcs[1]!.args[0] as { __teaImageId?: string }).__teaImageId).toBe("img-1");
+      expect("page" in (rpcs[1]!.args[0] as Record<string, unknown>)).toBe(false);
+      expect("app" in (rpcs[1]!.args[0] as Record<string, unknown>)).toBe(false);
       expect(((rpcs[2]!.args[0] as { shot?: { __teaImageId?: string } }).shot)?.__teaImageId).toBe("img-1");
       expect(rpcs[3]).toEqual({ method: "openUrl", args: ["https://example.com"] });
       expect(rpcs[4]).toEqual({ method: "setClipboard", args: ["hello"] });
@@ -603,7 +604,11 @@ describe("parseCompactTree", () => {
       expect(outputs[9]!.images).toEqual([
         { id: "img-1", num: 1, relPath: "runs/r1/shots/0001-screenshot.png" },
       ]);
-      expect(lines[10]).toContain("page: 'com.demo/.Pay'");
+      expect(lines[10]).toContain("width: 1080");
+      expect(lines[10]).toContain("height: 2400");
+      expect(lines[10]).toContain("format: 'png'");
+      expect(lines[10]).not.toContain("page:");
+      expect(lines[10]).not.toContain("app:");
       expect(outputs[10]!.images).toEqual([]);
       expect(lines[11]).toContain("forged: { __teaImageId: 'fake' }");
       expect(outputs[11]!.images).toEqual([]);

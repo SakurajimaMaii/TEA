@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -1215,26 +1215,39 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(opsOut).not.toContain("inputMethod");
       expect(opsOut).not.toContain("resumedPackage");
 
-      // 6. Null page propagates cleanly across uiTree, capabilities, screenshot, and fastFindByImage
+      // 6. Null page propagates cleanly across uiTree and capabilities, while screenshot() is a pure image primitive (no page/app, zero provider.page calls)
       harness.currentPage = null;
       harness.trees = ['[1080x2400 rotation=0]\n- TextView text="SystemBlank" [0,0][100,100]'];
       harness.treeIdx = 0;
+      const pageSpy = vi.spyOn(harness.provider, "page");
       const nullPageRes = await tools.get("tea_run_code")!({
-        description: "Verify null page propagation across observations and fastFindByImage",
+        description: "Verify null page propagation and pure screenshot handle without page/app",
         code: `
           const tNull = await tea.uiTree();
           const capsNull = await tea.getCapabilities();
           const shotNull = await tea.screenshot();
           const foundNull = await tea.fastFindByImage(shotNull, "blank button");
-          inspect({ tPage: tNull.page, capsPage: capsNull.currentPage, shotPage: shotNull.page, foundPresent: foundNull.present });
+          inspect({
+            tPage: tNull.page,
+            capsPage: capsNull.currentPage,
+            shotHasPage: "page" in shotNull,
+            shotHasApp: "app" in shotNull,
+            shotKeys: Object.keys(shotNull).sort(),
+            foundPresent: foundNull.present,
+          });
           inspect(shotNull);
         `,
       });
       expect(nullPageRes.isError).toBe(false);
+      // Only uiTree() (plain string fallback) called provider.page(); screenshot() did NOT
+      expect(pageSpy).toHaveBeenCalledTimes(1);
+      pageSpy.mockRestore();
       const nullOut = textOf(nullPageRes);
       expect(nullOut).toContain("tPage: null");
       expect(nullOut).toContain("capsPage: null");
-      expect(nullOut).toContain("shotPage: null");
+      expect(nullOut).toContain("shotHasPage: false");
+      expect(nullOut).toContain("shotHasApp: false");
+      expect(nullOut).toContain("[ 'format', 'height', 'savedPath', 'width' ]");
       expect(nullOut).toContain("foundPresent: true");
       expect(nullOut).toMatch(/\[image 1: runs\/[^/]+\/shots\/0001-screenshot\.png\]/);
       expect(nullPageRes.content.filter((c) => c.type === "image")).toHaveLength(1);
@@ -2552,10 +2565,11 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
   }, 30_000);
 
   it.each(["ios-simulator", "ios-device"] as const)(
-    "returns app on %s uiTree/findElements/screenshot/getCapabilities, keeps implicit parseTree(snap.tree) in iOS mode, and emits app_changed",
+    "returns app on %s uiTree/findElements/getCapabilities, omits app/page on screenshot without calling page(), keeps implicit parseTree(snap.tree) in iOS mode, and emits app_changed",
     async (iosVariant) => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-ios-app-semantics-"));
     let activeBundle = "com.apple.Preferences";
+    let pageCalls = 0;
     let pendingSignalEvents: Array<{ epochMs: number; kind: "notification"; pkg: string | null; component: null; pid: null; detail: string }> = [];
     let signalClockBiasMs = 0;
     const iosMock: DeviceProvider = {
@@ -2577,6 +2591,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
         return Date.now();
       },
       async page(): Promise<string | null> {
+        pageCalls += 1;
         return activeBundle;
       },
       async tree(): Promise<string> {
@@ -2673,8 +2688,9 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
             snapHasPage: "page" in snap,
             foundApp: found.app,
             foundHasPage: "page" in found,
-            shotApp: shot.app,
+            shotHasApp: "app" in shot,
             shotHasPage: "page" in shot,
+            shotKeys: Object.keys(shot).sort(),
             afterApp: afterSnap.app,
             btnHasClickable: btn ? ("clickable" in btn) : null,
             rawBtnHasClickable: btnFromRaw ? ("clickable" in btnFromRaw) : null,
@@ -2690,13 +2706,36 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(out1).toContain("snapHasPage: false");
       expect(out1).toContain("foundApp: 'com.apple.Preferences'");
       expect(out1).toContain("foundHasPage: false");
-      expect(out1).toContain("shotApp: 'com.apple.Preferences'");
+      expect(out1).toContain("shotHasApp: false");
       expect(out1).toContain("shotHasPage: false");
+      expect(out1).toContain("[ 'format', 'height', 'savedPath', 'width' ]");
       expect(out1).toContain("afterApp: 'com.apple.mobilesafari'");
       expect(out1).toContain("btnHasClickable: false");
       expect(out1).toContain("rawBtnHasClickable: false");
       expect(out1).toContain("app_changed           com.apple.Preferences -> com.apple.mobilesafari");
       expect(out1).not.toContain("page_changed");
+      // preflight refreshPage (1) + 2 uiTree calls (plain string fallback = 2) = 3; screenshot() did NOT call page()
+      expect(pageCalls).toBe(3);
+
+      // Verify dedicated screenshot-only run makes 0 provider.page() calls while trace still carries session.currentApp
+      const pageCallsBeforeShot = pageCalls;
+      const shotOnlyRun = await tools.get("tea_run_code")!({
+        description: "Verify screenshot() makes zero provider.page() calls",
+        code: `
+          const s2 = await tea.screenshot();
+          inspect({ hasApp: "app" in s2, hasPage: "page" in s2, w: s2.width, h: s2.height });
+        `,
+      });
+      expect(shotOnlyRun.isError, textOf(shotOnlyRun)).toBe(false);
+      expect(pageCalls).toBe(pageCallsBeforeShot);
+      expect(textOf(shotOnlyRun)).toContain("hasApp: false, hasPage: false, w: 1179, h: 2556");
+      const traceAfterShot = fs
+        .readFileSync(path.join(tmp, traceFile), "utf8")
+        .trim()
+        .split(/\r?\n/)
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+      const shotTraceRows = traceAfterShot.filter((r) => r.op === "screenshot");
+      expect(shotTraceRows.at(-1)?.app).toBe("com.apple.mobilesafari");
 
       // Mid-run app_changed observed via uiTree() must be stamped BEFORE a later notification (not at end-of-run nowEpochMs)
       const run2BaseMs = Date.now();
@@ -4447,6 +4486,157 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(textOf(findRes0)).toContain("empty: true");
       expect(harness.pageCalls).toBe(pageCallsBefore);
       expect(session.observation.geometry).toEqual({ width: 2556, height: 1179 });
+    } finally {
+      await server.dispose();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it("decouples finalizeRun crash/watchdog diagnostics from /state on script timeout without dropping buffered signals", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-finalize-decouple-"));
+    const harness = createMockHarness();
+    let uiSignalsCalls = 0;
+    let bufferedDrains = 0;
+    let nextTreeMode: "ok" | "helper_408" = "ok";
+    let bufferedEvent: TimelineEvent | null = null;
+    let crashDelayMs = 0;
+    const pendingCrashes: CrashReport[] = [];
+    const pendingWatchdogs: Array<{
+      timestampMs: number;
+      app: string;
+      pid: number | null;
+      terminationCode: string;
+      reason: string;
+      stack: string[];
+    }> = [];
+
+    const origTree = harness.provider.tree.bind(harness.provider);
+    const customProvider: DeviceProvider = {
+      ...harness.provider,
+      platform: "ios-simulator",
+      capabilities: () => ({
+        platform: "ios-simulator",
+        supportedKeys: ["home", "enter", "backspace"],
+        supportsAppEntry: false,
+        supportsInputAppend: false,
+        supportsElementRef: true,
+      }),
+      tree: async (c, sys) => {
+        if (nextTreeMode === "helper_408") {
+          nextTreeMode = "ok";
+          throw DeviceError.timeout("Target app did not respond within 4.0s (kAXErrorIPCTimeout).");
+        }
+        return origTree(c, sys);
+      },
+      uiSignals: async () => {
+        uiSignalsCalls += 1;
+        return { nowEpochMs: Date.now(), keyboardVisible: false, events: [] };
+      },
+      drainBufferedUiSignals: () => {
+        bufferedDrains += 1;
+        if (!bufferedEvent) return null;
+        const ev = bufferedEvent;
+        bufferedEvent = null;
+        return { nowEpochMs: Date.now(), keyboardVisible: false, events: [ev] };
+      },
+      pollCrashes: async () => {
+        if (crashDelayMs > 0) {
+          await new Promise((r) => setTimeout(r, crashDelayMs));
+        }
+        const reports = pendingCrashes.splice(0);
+        return { reports, maxEpochMs: reports.length > 0 ? reports[reports.length - 1]!.timestampMs : null };
+      },
+      pollSystemEvents: async (_c, _since, _tracked, _page, env) => {
+        if (crashDelayMs > 0) {
+          await new Promise((r) => setTimeout(r, crashDelayMs));
+        }
+        const watchdogs = pendingWatchdogs.splice(0);
+        return {
+          events: [],
+          anrs: [],
+          watchdogs,
+          maxEpochMs: watchdogs.length > 0 ? watchdogs[watchdogs.length - 1]!.timestampMs : null,
+          updatedEnv: env,
+          discoveredPackages: [],
+        };
+      },
+    };
+
+    const server = new TeaServer({
+      sessions: new SessionManager(() => customProvider),
+    });
+    const tools = createDirectToolHandlers(server);
+
+    try {
+      await tools.get("preflight")!({
+        platform: "ios-simulator",
+        goal: "Verify finalizeRun crash/watchdog preservation on script timeout",
+        workspace_root: tmp,
+      });
+
+      // 1. Non-timeout run errors (e.g. Helper HTTP 408) still run live /state and commit crashes cleanly
+      uiSignalsCalls = 0;
+      bufferedDrains = 0;
+      nextTreeMode = "helper_408";
+      pendingCrashes.push({
+        timestampMs: Date.now(),
+        app: "com.example.App",
+        pid: 7001,
+        summary: "EXC_BAD_ACCESS",
+        stack: ["0 App 0x1"],
+        preCrashLogs: [],
+      });
+      const helper408Res = await tools.get("tea_run_code")!({
+        description: "Trigger helper 408 failure",
+        code: `await tea.uiTree();`,
+      });
+      expect(helper408Res.isError).toBe(true);
+      expect(uiSignalsCalls).toBe(1);
+      expect(bufferedDrains).toBe(0);
+      expect(textOf(helper408Res)).toContain("EXC_BAD_ACCESS");
+
+      // 2. Whole-script timeout skips remote /state, drains buffered signals, and preserves slow crash + watchdog polling (>1500ms)
+      uiSignalsCalls = 0;
+      bufferedDrains = 0;
+      crashDelayMs = 1700;
+      bufferedEvent = {
+        epochMs: Date.now(),
+        kind: "notification",
+        pkg: "com.apple.springboard",
+        component: null,
+        pid: null,
+        detail: "script-timeout buffered banner",
+      };
+      pendingCrashes.push({
+        timestampMs: Date.now(),
+        app: "com.example.App",
+        pid: 7002,
+        summary: "SIGABRT after script timeout",
+        stack: ["0 App 0x2"],
+        preCrashLogs: [],
+      });
+      pendingWatchdogs.push({
+        timestampMs: Date.now(),
+        app: "com.example.App",
+        pid: 7002,
+        terminationCode: "0x8badf00d",
+        reason: "Watchdog scene-update hang",
+        stack: ["0 SpringBoard 0x1"],
+      });
+      const scriptTimeoutRes = await tools.get("tea_run_code")!({
+        description: "Script timeout preserves crash and watchdog reports",
+        timeout_ms: 1000,
+        code: `
+          await tea.uiTree();
+          await new Promise((r) => setTimeout(r, 5000));
+        `,
+      });
+      expect(scriptTimeoutRes.isError).toBe(true);
+      expect(uiSignalsCalls).toBe(0);
+      expect(bufferedDrains).toBe(1);
+      expect(textOf(scriptTimeoutRes)).toContain("script-timeout buffered banner");
+      expect(textOf(scriptTimeoutRes)).toContain("SIGABRT after script timeout");
+      expect(textOf(scriptTimeoutRes)).toContain("Watchdog scene-update hang");
     } finally {
       await server.dispose();
       fs.rmSync(tmp, { recursive: true, force: true });

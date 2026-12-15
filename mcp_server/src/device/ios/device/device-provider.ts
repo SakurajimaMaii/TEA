@@ -908,6 +908,10 @@ export class IosDeviceProvider implements DeviceProvider {
     return this.helperClient.uiSignals(c);
   }
 
+  drainBufferedUiSignals(c: Connection): UiSignals | null {
+    return this.helperClient.drainBufferedUiSignals(c);
+  }
+
   private async syncCrashFilesFromDevice(
     conn: IosDeviceConnection,
     sinceEpochMs: number,

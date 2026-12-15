@@ -37,11 +37,6 @@ let currentRun = null;
 
 class ScreenshotHandle {
   constructor(data) {
-    if ("app" in data && !("page" in data)) {
-      this.app = data.app;
-    } else {
-      this.page = data.page;
-    }
     this.width = data.width;
     this.height = data.height;
     this.format = data.format;
@@ -54,9 +49,7 @@ class ScreenshotHandle {
     if (meta && options && typeof options._teaCollectImage === "function") {
       return options._teaCollectImage(meta);
     }
-    const foreground = "app" in this ? { app: this.app } : { page: this.page };
     return {
-      ...foreground,
       width: this.width,
       height: this.height,
       format: this.format,
@@ -66,10 +59,8 @@ class ScreenshotHandle {
 }
 
 function encodeScreenshotForRpc(handle, meta) {
-  const foreground = "app" in handle ? { app: handle.app } : { page: handle.page };
   return {
     __teaImageId: meta.id,
-    ...foreground,
     width: handle.width,
     height: handle.height,
     format: handle.format,

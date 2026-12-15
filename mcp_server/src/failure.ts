@@ -33,6 +33,7 @@ export type FailureCode =
   | "vision_error"
   | "vision_not_configured"
   | "vision_target_not_found"
+  | "internal"
   | "command_failed";
 
 export type FailureReferenceScope = "all" | "android" | "ios" | "ios-device";
@@ -47,7 +48,7 @@ interface FailureCatalogEntry {
   summary: string;
   next: string;
   referenceScope?: FailureReferenceScope;
-  requiresVision?: boolean;
+  visionGate?: "configured" | "unconfigured";
 }
 
 const CATALOG: Partial<Record<FailureCode, FailureCatalogEntry>> = {
@@ -146,12 +147,13 @@ const CATALOG: Partial<Record<FailureCode, FailureCatalogEntry>> = {
     summary: "The visual target was absent, refused, or below `minPresenceProbability`.",
     next: "Escalate by passing the same `shot` to `inspect(shot)` for direct inspection, or switch to semantic-tree selectors.",
     referenceScope: "all",
-    requiresVision: true,
+    visionGate: "configured",
   },
   vision_not_configured: {
     summary: "Visual localization service is not configured in this server environment.",
     next: "Use `tea.uiTree()`, `tea.findElements()`, `inspect(await tea.screenshot())`, and coordinate `tea.click([x, y])` / `tea.swipe(...)` instead.",
     referenceScope: "all",
+    visionGate: "unconfigured",
   },
   screen_geometry_changed: {
     summary: "Screen dimensions changed since the coordinates or visual location were captured.",
@@ -181,30 +183,43 @@ const CATALOG: Partial<Record<FailureCode, FailureCatalogEntry>> = {
   screenshot_failed: {
     summary: "The device could not capture a screenshot (often due to protected/secure window flags).",
     next: "Observe and operate through `tea.uiTree()` and `tea.findElements()` without relying on screenshots.",
+    referenceScope: "all",
   },
   screenshot_unsupported: {
     summary: "Direct helper screenshots are not supported on this OS version.",
     next: "Re-run `preflight` so session capabilities are detected properly, or observe via `tea.uiTree()`.",
+    referenceScope: "android",
   },
   authentication_failed: {
     summary: "The device helper rejected the session token.",
     next: "Call top-level `preflight` to re-establish the device session.",
+    referenceScope: "android",
   },
   bad_request: {
     summary: "The device helper rejected the request because one or more parameters or bounds were invalid.",
     next: "Call `tea_get_api_reference` to verify parameter bounds and formats, inspect current state via `tea.uiTree()`, then fix the arguments and retry.",
+    referenceScope: "all",
   },
   interrupted: {
     summary: "The dispatched gesture or action was interrupted by the system before completion.",
     next: "Inspect current state via `tea.uiTree()`, `inspect(await tea.screenshot())`, or `timeline:` to verify what happened before deciding whether to retry.",
+    referenceScope: "android",
   },
   invalid_argument: {
     summary: "One or more arguments were invalid.",
     next: "Call `tea_get_api_reference` for exact parameter names and bounds, then fix and retry.",
+    referenceScope: "all",
   },
   vision_error: {
     summary: "The visual localization service failed or returned an unusable answer.",
     next: "Inspect the returned diagnostic reason, retry if transient, or escalate via `inspect(shot)` / `tea.uiTree()`.",
+    referenceScope: "all",
+    visionGate: "configured",
+  },
+  internal: {
+    summary: "The device helper encountered an unexpected internal error.",
+    next: "Inspect `detail` and current state via `tea.uiTree()` or `inspect(await tea.screenshot())`; if the issue persists, re-run `preflight`.",
+    referenceScope: "all",
   },
 };
 
@@ -239,7 +254,8 @@ export function listReferenceRecoveryEntries(
   >) {
     if (!entry?.referenceScope) continue;
     if (!matchesReferenceScope(entry.referenceScope, platform)) continue;
-    if (entry.requiresVision && !visionConfigured) continue;
+    if (entry.visionGate === "configured" && !visionConfigured) continue;
+    if (entry.visionGate === "unconfigured" && visionConfigured) continue;
     const next = !visionConfigured
       ? (UNCONFIGURED_VISION_NEXT[code] ?? entry.next)
       : entry.next;

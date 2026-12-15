@@ -21,7 +21,9 @@ internal struct SnapshotContext {
     let activeBundleId: String
     let windows: [IosWindowSnapshot]
     let keyboardVisible: Bool
-    let bannerTexts: [String]
+    /// `nil` whenever SpringBoard was not sampled (so `TransientEventBuffer` preserves active banner
+    /// dedup state instead of wiping it); non-nil (`[]` or populated) when SpringBoard was sampled.
+    let bannerTexts: [String]?
     let truncation: TreeTruncationInfo?
 }
 
@@ -29,7 +31,8 @@ internal struct LightStateObservation {
     let activeBundleId: String?
     let keyboardVisible: Bool
     let sampledKeyboardVisible: Bool?
-    let bannerTexts: [String]
+    /// `nil` whenever `includeBanners == false` or SpringBoard was not sampled.
+    let bannerTexts: [String]?
     let locked: Bool
 }
 
@@ -40,6 +43,8 @@ internal struct LightStateObservation {
 internal final class AppAndAlertObserver {
     private static let activeAppSnapshotTimeoutSec: TimeInterval = 4.0
     private static let springboardSnapshotTimeoutSec: TimeInterval = 2.0
+    internal static let defaultSnapshotOverallBudgetSec: TimeInterval = 10.0
+    private static let minRemainingStepBudgetSec: TimeInterval = 0.5
 
     private let snapshotEngine: SnapshotEngine
     private var lastObservedKeyboardVisible: Bool = false
@@ -109,30 +114,36 @@ internal final class AppAndAlertObserver {
 
     // MARK: - Lightweight State Observation
 
-    func captureLightStateObservation(includeBanners: Bool = false) throws -> LightStateObservation {
+    func captureLightStateObservation(
+        includeBanners: Bool = false,
+        maxSnapshotTimeout: TimeInterval? = nil
+    ) throws -> LightStateObservation {
         if isDeviceLockedLight() {
             lastObservedKeyboardVisible = false
             return LightStateObservation(
                 activeBundleId: nil,
                 keyboardVisible: false,
                 sampledKeyboardVisible: false,
-                bannerTexts: [],
+                bannerTexts: nil,
                 locked: true
             )
         }
 
         if includeBanners {
+            let sbTimeout = maxSnapshotTimeout.map {
+                max(Self.minRemainingStepBudgetSec, min(Self.springboardSnapshotTimeoutSec, $0))
+            } ?? Self.springboardSnapshotTimeoutSec
             let sbSnapshot: any XCUIElementSnapshot
             do {
                 sbSnapshot = try TEAWDABridge.captureSpringBoardSnapshot(
-                    withTimeout: Self.springboardSnapshotTimeoutSec
+                    withTimeout: sbTimeout
                 )
             } catch {
                 throw Self.mapSnapshotError(
                     error,
                     bundleId: SnapshotPolicy.springboardBundleId,
                     role: .springBoard,
-                    timeoutSec: Self.springboardSnapshotTimeoutSec
+                    timeoutSec: sbTimeout
                 )
             }
             let sbDeadline = Date().addingTimeInterval(0.4)
@@ -149,7 +160,7 @@ internal final class AppAndAlertObserver {
                     activeBundleId: nil,
                     keyboardVisible: false,
                     sampledKeyboardVisible: false,
-                    bannerTexts: [],
+                    bannerTexts: nil,
                     locked: true
                 )
             }
@@ -183,7 +194,7 @@ internal final class AppAndAlertObserver {
             activeBundleId: activeBundleId,
             keyboardVisible: lastObservedKeyboardVisible,
             sampledKeyboardVisible: nil,
-            bannerTexts: [],
+            bannerTexts: nil,
             locked: false
         )
     }
@@ -191,8 +202,10 @@ internal final class AppAndAlertObserver {
     // MARK: - Full Snapshot Capture & Multi-Window Merging
 
     func captureSnapshotContext(
-        includeSystem: Bool
-    ) async throws -> SnapshotContext {
+        includeSystem: Bool,
+        overallDeadline: Date? = nil
+    ) throws -> SnapshotContext {
+        let effectiveDeadline = overallDeadline ?? Date().addingTimeInterval(Self.defaultSnapshotOverallBudgetSec)
         if isDeviceLockedLight() {
             lastObservedKeyboardVisible = false
             throw HelperCommandError(code: .deviceLocked, message: "Device is locked.")
@@ -212,12 +225,14 @@ internal final class AppAndAlertObserver {
             )
         }
 
-        // Only capture a full deep SpringBoard snapshot when needed:
+        // Single-tree capture aligned with Appium/Maestro:
+        // Capture SpringBoard ONLY when:
         // 1. `includeSystem == true`, OR
-        // 2. SpringBoard itself is the resolved active app (Home Screen or SpringBoard TCC alert), OR
-        // 3. The bounded 3-attribute SpringBoard AX probe detects an alert/sheet/dialog, banner, or CoverSheet marker.
+        // 2. SpringBoard itself is the resolved active app (Home Screen, CoverSheet, or demoting TCC alert), OR
+        // 3. An O(1) center-screen hit-test confirms SpringBoard is covering the center of the screen
+        //    (non-demoting centered TCC alert over a regular foreground app).
         let isSpringBoardActive = (initialActiveBundleId == SnapshotPolicy.springboardBundleId)
-        let needsSpringBoardSnapshot = includeSystem || isSpringBoardActive || TEAWDABridge.springBoardHasActiveOverlay()
+        let needsSpringBoardSnapshot = includeSystem || isSpringBoardActive || TEAWDABridge.isSpringBoardCoveringCenter()
 
         var sbSnapshot: (any XCUIElementSnapshot)? = nil
         var convertedSbNode: IosUiNode? = nil
@@ -225,24 +240,32 @@ internal final class AppAndAlertObserver {
         var sbOwnerPid: Int32? = nil
 
         if needsSpringBoardSnapshot {
+            let remaining = effectiveDeadline.timeIntervalSinceNow
+            guard remaining >= Self.minRemainingStepBudgetSec else {
+                throw HelperCommandError(
+                    code: .timeout,
+                    message: "Timed out before capturing SpringBoard snapshot (request deadline reached)."
+                )
+            }
+            let sbTimeout = min(Self.springboardSnapshotTimeoutSec, remaining)
             let capturedSb: any XCUIElementSnapshot
             do {
                 capturedSb = try TEAWDABridge.captureSpringBoardSnapshot(
-                    withTimeout: Self.springboardSnapshotTimeoutSec
+                    withTimeout: sbTimeout
                 )
             } catch {
                 throw Self.mapSnapshotError(
                     error,
                     bundleId: SnapshotPolicy.springboardBundleId,
                     role: .springBoard,
-                    timeoutSec: Self.springboardSnapshotTimeoutSec
+                    timeoutSec: sbTimeout
                 )
             }
             sbSnapshot = capturedSb
             let rawSbPid = TEAWDABridge.processIdentifierForSnapshot(capturedSb)
             sbOwnerPid = rawSbPid > 0 ? rawSbPid : nil
 
-            let sbDeadline = Date().addingTimeInterval(SnapshotPolicy.springboardBudgetSec)
+            let sbDeadline = min(Date().addingTimeInterval(SnapshotPolicy.springboardBudgetSec), effectiveDeadline)
             convertedSbNode = snapshotEngine.convertSnapshot(
                 capturedSb,
                 depth: 0,
@@ -266,7 +289,7 @@ internal final class AppAndAlertObserver {
         var alertWindows: [IosWindowSnapshot] = []
         var bannerWindows: [IosWindowSnapshot] = []
         var systemChromeWindows: [IosWindowSnapshot] = []
-        var bannerTexts: [String] = []
+        var bannerTexts: [String]? = nil
         var appState = SnapshotEngine.ConversionState()
 
         var initialSbPartition: SpringBoardPartition? = convertedSbNode.map {
@@ -330,6 +353,7 @@ internal final class AppAndAlertObserver {
 
         if effectiveActiveBundleId != SnapshotPolicy.springboardBundleId {
             if let sbPartition = initialSbPartition {
+                var sampledBanners: [String] = []
                 appendSpringBoardOverlays(
                     from: sbPartition,
                     sbOwnerPid: sbOwnerPid,
@@ -338,17 +362,27 @@ internal final class AppAndAlertObserver {
                     alertWindows: &alertWindows,
                     bannerWindows: &bannerWindows,
                     systemChromeWindows: &systemChromeWindows,
-                    bannerTexts: &bannerTexts
+                    bannerTexts: &sampledBanners
                 )
+                bannerTexts = sampledBanners
             }
 
             let externalAlerts = try captureExternalSystemAlertWindows(
                 entries: resolution.externalAlertEntries,
                 excludingBundleId: effectiveActiveBundleId,
-                screenRectPt: screenRectPt
+                screenRectPt: screenRectPt,
+                overallDeadline: effectiveDeadline
             )
             alertWindows.append(contentsOf: externalAlerts)
 
+            let appRemaining = effectiveDeadline.timeIntervalSinceNow
+            guard appRemaining >= Self.minRemainingStepBudgetSec else {
+                throw HelperCommandError(
+                    code: .timeout,
+                    message: "Timed out before capturing UI hierarchy snapshot for '\(effectiveActiveBundleId)' (request deadline reached)."
+                )
+            }
+            let appSnapTimeout = min(Self.activeAppSnapshotTimeoutSec, appRemaining)
             let appSnap: any XCUIElementSnapshot
             do {
                 guard let activeAxElement = effectiveActiveAx else {
@@ -366,14 +400,14 @@ internal final class AppAndAlertObserver {
                     forAxElement: activeAxElement,
                     bundleId: effectiveActiveBundleId,
                     pid: effectiveActivePid,
-                    timeout: Self.activeAppSnapshotTimeoutSec
+                    timeout: appSnapTimeout
                 )
             } catch {
                 throw Self.mapSnapshotError(
                     error,
                     bundleId: effectiveActiveBundleId,
                     role: .app,
-                    timeoutSec: Self.activeAppSnapshotTimeoutSec
+                    timeoutSec: appSnapTimeout
                 )
             }
 
@@ -388,7 +422,7 @@ internal final class AppAndAlertObserver {
             }
 
             let appOwnerPid: Int32? = effectiveActivePid > 0 ? effectiveActivePid : nil
-            let appDeadline = Date().addingTimeInterval(SnapshotPolicy.activeAppBudgetSec)
+            let appDeadline = min(Date().addingTimeInterval(SnapshotPolicy.activeAppBudgetSec), effectiveDeadline)
             if let converted = snapshotEngine.convertSnapshot(
                 appSnap,
                 depth: 0,
@@ -411,7 +445,7 @@ internal final class AppAndAlertObserver {
                 sbPartition = existing
             } else if let sbSnapshot {
                 sbState.truncation = nil
-                let homeDeadline = Date().addingTimeInterval(SnapshotPolicy.activeAppBudgetSec)
+                let homeDeadline = min(Date().addingTimeInterval(SnapshotPolicy.activeAppBudgetSec), effectiveDeadline)
                 let homeNode = snapshotEngine.convertSnapshot(
                     sbSnapshot,
                     depth: 0,
@@ -433,11 +467,13 @@ internal final class AppAndAlertObserver {
             let externalAlerts = try captureExternalSystemAlertWindows(
                 entries: resolution.externalAlertEntries,
                 excludingBundleId: effectiveActiveBundleId,
-                screenRectPt: screenRectPt
+                screenRectPt: screenRectPt,
+                overallDeadline: effectiveDeadline
             )
             alertWindows.append(contentsOf: externalAlerts)
 
             if let sbPartition {
+                var sampledBanners: [String] = []
                 appendSpringBoardOverlays(
                     from: sbPartition,
                     sbOwnerPid: sbOwnerPid,
@@ -446,8 +482,9 @@ internal final class AppAndAlertObserver {
                     alertWindows: &alertWindows,
                     bannerWindows: &bannerWindows,
                     systemChromeWindows: &systemChromeWindows,
-                    bannerTexts: &bannerTexts
+                    bannerTexts: &sampledBanners
                 )
+                bannerTexts = sampledBanners
                 if let homeRoot = sbPartition.chromeRoot,
                    alertWindows.isEmpty || WindowPartitioner.hasMeaningfulContent(in: homeRoot)
                 {
@@ -523,7 +560,8 @@ internal final class AppAndAlertObserver {
     private func captureExternalSystemAlertWindows(
         entries: [TEAWDAAxAppEntry],
         excludingBundleId activeBundleId: String,
-        screenRectPt: IosRectPt
+        screenRectPt: IosRectPt,
+        overallDeadline: Date
     ) throws -> [IosWindowSnapshot] {
         guard !entries.isEmpty else { return [] }
 
@@ -535,24 +573,32 @@ internal final class AppAndAlertObserver {
             else {
                 continue
             }
+            let remaining = overallDeadline.timeIntervalSinceNow
+            guard remaining >= Self.minRemainingStepBudgetSec else {
+                throw HelperCommandError(
+                    code: .timeout,
+                    message: "Timed out before capturing external system alert '\(bundleId)' (request deadline reached)."
+                )
+            }
+            let alertTimeout = min(Self.springboardSnapshotTimeoutSec, remaining)
             let alertSnap: any XCUIElementSnapshot
             do {
                 alertSnap = try TEAWDABridge.captureSnapshot(
                     forAxElement: entry.axElement,
                     bundleId: bundleId,
                     pid: entry.pid,
-                    timeout: Self.springboardSnapshotTimeoutSec
+                    timeout: alertTimeout
                 )
             } catch {
                 throw Self.mapSnapshotError(
                     error,
                     bundleId: bundleId,
                     role: .externalSystemAlert,
-                    timeoutSec: Self.springboardSnapshotTimeoutSec
+                    timeoutSec: alertTimeout
                 )
             }
             var alertState = SnapshotEngine.ConversionState()
-            let deadline = Date().addingTimeInterval(SnapshotPolicy.springboardBudgetSec)
+            let deadline = min(Date().addingTimeInterval(SnapshotPolicy.springboardBudgetSec), overallDeadline)
             let ownerPid: Int32? = entry.pid > 0 ? entry.pid : nil
             guard let alertRoot = snapshotEngine.convertSnapshot(
                 alertSnap,

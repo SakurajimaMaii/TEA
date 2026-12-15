@@ -8,7 +8,6 @@
 
 /* Begin PBXBuildFile section */
 		CC0000000000000000000001 /* AppMain.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000001 /* AppMain.swift */; };
-		CC0000000000000000000002 /* LoopbackHttpServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000004 /* LoopbackHttpServer.swift */; };
 		CC0000000000000000000003 /* XCTestDriver.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000005 /* XCTestDriver.swift */; };
 		CC0000000000000000000004 /* TeaHelperUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000006 /* TeaHelperUITests.swift */; };
 		CC0000000000000000000005 /* TeaIosCore in Frameworks */ = {isa = PBXBuildFile; productRef = 110000000000000000000002 /* TeaIosCore */; };
@@ -62,7 +61,6 @@
 		BB0000000000000000000001 /* AppMain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppMain.swift; sourceTree = "<group>"; };
 		BB0000000000000000000002 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		BB0000000000000000000003 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
-		BB0000000000000000000004 /* LoopbackHttpServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoopbackHttpServer.swift; sourceTree = "<group>"; };
 		BB0000000000000000000005 /* XCTestDriver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XCTestDriver.swift; sourceTree = "<group>"; };
 		BB0000000000000000000006 /* TeaHelperUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeaHelperUITests.swift; sourceTree = "<group>"; };
 		BB0000000000000000000007 /* TeaHelperHost.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = TeaHelperHost.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -118,7 +116,6 @@
 		AA0000000000000000000004 /* Runner */ = {
 			isa = PBXGroup;
 			children = (
-				BB0000000000000000000004 /* LoopbackHttpServer.swift */,
 				BB0000000000000000000005 /* XCTestDriver.swift */,
 				BB0000000000000000000006 /* TeaHelperUITests.swift */,
 				BB000000000000000000000A /* SnapshotEngine.swift */,
@@ -279,7 +276,6 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				CC0000000000000000000002 /* LoopbackHttpServer.swift in Sources */,
 				CC0000000000000000000003 /* XCTestDriver.swift in Sources */,
 				CC0000000000000000000004 /* TeaHelperUITests.swift in Sources */,
 				CC0000000000000000000007 /* SnapshotEngine.swift in Sources */,
