@@ -12,6 +12,7 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.time.Duration
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Starts the real server (CIO engine, loopback socket) and talks to it over HTTP. */
@@ -33,9 +34,9 @@ class HelperServerLoopbackTest {
 
             val ping = getWithRetry(http, port, "/ping")
             assertEquals(200, ping.statusCode())
-            assertEquals(
-                """{"ok":true,"service":"tea-helper","tokenSet":true,"sdk_int":${Build.VERSION.SDK_INT}}""",
-                ping.body(),
+            assertTrue(
+                "ping body should include ok, service, tokenSet, sdk_int, now_epoch_ms: ${ping.body()}",
+                ping.body().startsWith("""{"ok":true,"service":"tea-helper","tokenSet":true,"sdk_int":${Build.VERSION.SDK_INT},"now_epoch_ms":"""),
             )
 
             val click = http.send(
@@ -77,9 +78,9 @@ class HelperServerLoopbackTest {
             val http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build()
             val ping = getWithRetry(http, port, "/ping")
             assertEquals(200, ping.statusCode())
-            assertEquals(
-                """{"ok":true,"service":"tea-helper","tokenSet":true,"sdk_int":${Build.VERSION.SDK_INT}}""",
-                ping.body(),
+            assertTrue(
+                "ping body should include ok, service, tokenSet, sdk_int, now_epoch_ms: ${ping.body()}",
+                ping.body().startsWith("""{"ok":true,"service":"tea-helper","tokenSet":true,"sdk_int":${Build.VERSION.SDK_INT},"now_epoch_ms":"""),
             )
         } finally {
             server.stop()

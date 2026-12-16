@@ -15,14 +15,12 @@ import dev.tea.androidhelper.helper.protocol.ErrorCode
 import dev.tea.androidhelper.helper.protocol.HelperCommand
 import dev.tea.androidhelper.helper.protocol.HelperCommandException
 import dev.tea.androidhelper.helper.protocol.HelperEventDto
-import dev.tea.androidhelper.helper.protocol.ImageBytes
 import dev.tea.androidhelper.helper.protocol.KeyName
 import dev.tea.androidhelper.helper.protocol.MatchMode
 import dev.tea.androidhelper.helper.protocol.SimpleResponse
 import dev.tea.androidhelper.helper.protocol.TransientWaitResponse
 import dev.tea.androidhelper.helper.protocol.TreeText
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 /**
@@ -40,10 +38,7 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
         is HelperCommand.Swipe -> swipe(command)
         is HelperCommand.SetText -> setText(command)
         is HelperCommand.SetClipboard -> setClipboard(command)
-        is HelperCommand.KeyPress -> key(command.key)
-        is HelperCommand.DoubleTap -> doubleTap(command)
-        is HelperCommand.Drag -> drag(command)
-        is HelperCommand.Pinch -> pinch(command)
+        is HelperCommand.KeyPress -> key(command)
         is HelperCommand.DumpTree -> TreeText(TreeDumper.dump(service, includeSystem = command.includeSystem))
         is HelperCommand.Screenshot -> screenshot(command)
         is HelperCommand.ListApps -> listApps()
@@ -54,8 +49,6 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
             SimpleResponse(detail = "action boundary marked")
         }
     }
-
-    // ----- commands -----
 
     private suspend fun waitTransient(command: HelperCommand.WaitTransient): CommandResult =
         executeWaitTransient(
@@ -72,7 +65,7 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
         )
         return try {
             service.markActionBoundary()
-            val (x, y) = AccessibilityActions.click(service, selected.match)
+            val (x, y) = AccessibilityActions.click(service, selected)
             SimpleResponse(
                 detail = "clicked ${AccessibilityActions.describe(selected.match)} at ${x.toInt()},${y.toInt()}",
                 warning = selected.warning,
@@ -106,7 +99,7 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
         val duration = (command.durationMs ?: 700L).coerceIn(200L, 10_000L)
         return try {
             service.markActionBoundary()
-            val (x, y) = AccessibilityActions.click(service, selected.match, duration)
+            val (x, y) = AccessibilityActions.click(service, selected, duration)
             SimpleResponse(
                 detail = "long-pressed ${AccessibilityActions.describe(selected.match)} at ${x.toInt()},${y.toInt()} for ${duration}ms",
                 warning = selected.warning,
@@ -158,67 +151,11 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
         return SimpleResponse(detail = label)
     }
 
-    private suspend fun doubleTap(command: HelperCommand.DoubleTap): CommandResult {
-        service.markActionBoundary()
-        AccessibilityActions.dispatchTap(service, command.x, command.y, 60L)
-        delay(60L)
-        AccessibilityActions.dispatchTap(service, command.x, command.y, 60L)
-        return SimpleResponse(detail = "double_tap ${command.x.toInt()},${command.y.toInt()}")
-    }
-
-    private suspend fun drag(command: HelperCommand.Drag): CommandResult {
-        val duration = (command.duration ?: 1200L).coerceIn(200L, 5000L)
-        val path = Path().apply {
-            moveTo(command.x1, command.y1)
-            lineTo(command.x2, command.y2)
-        }
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0L, duration))
-            .build()
-        service.markActionBoundary()
-        AccessibilityActions.dispatchGestureAndAwait(service, gesture, duration, "drag")
-        return SimpleResponse(
-            detail = "drag ${command.x1.toInt()},${command.y1.toInt()} -> " +
-                "${command.x2.toInt()},${command.y2.toInt()} ${duration}ms",
-        )
-    }
-
-    private suspend fun pinch(command: HelperCommand.Pinch): CommandResult {
-        val scale = command.scale
-        if (scale <= 0f || scale > 8f) {
-            throw HelperCommandException(ErrorCode.BAD_REQUEST, "scale must be in (0, 8].")
-        }
-        val size = TreeDumper.physicalDisplaySize(service)
-        val geom = pinchCoords(
-            width = size.x.toFloat(),
-            height = size.y.toFloat(),
-            scale = scale,
-            x = command.x,
-            y = command.y,
-        )
-        val duration = (command.duration ?: 300L).coerceIn(100L, 1500L)
-        val p1 = Path().apply {
-            moveTo(geom.cx - geom.r, geom.cy)
-            lineTo(geom.cx - geom.rEnd, geom.cy)
-        }
-        val p2 = Path().apply {
-            moveTo(geom.cx + geom.r, geom.cy)
-            lineTo(geom.cx + geom.rEnd, geom.cy)
-        }
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(p1, 0L, duration))
-            .addStroke(GestureDescription.StrokeDescription(p2, 0L, duration))
-            .build()
-        service.markActionBoundary()
-        AccessibilityActions.dispatchGestureAndAwait(service, gesture, duration, "pinch")
-        return SimpleResponse(detail = "pinch scale=$scale center=${geom.cx.toInt()},${geom.cy.toInt()}")
-    }
-
     private fun setText(command: HelperCommand.SetText): CommandResult {
         service.markActionBoundary()
         return executeSetText(
             command = command,
-            probe = ::findFocusedInput,
+            probe = { findFocusedInput(service) },
             wrap = ::wrapSetTextTarget,
             dispose = AccessibilityNodeInfo::recycleCompat,
         )
@@ -226,10 +163,7 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
 
     private suspend fun setClipboard(command: HelperCommand.SetClipboard): CommandResult {
         service.markActionBoundary()
-        val staged = withContext(Dispatchers.IO) {
-            service.stageClipboard(command.text)
-        }
-        if (!staged) {
+        if (!service.stageClipboard(command.text)) {
             throw HelperCommandException(
                 ErrorCode.CLIPBOARD_FAILED,
                 "Could not write text to the device clipboard.",
@@ -238,38 +172,27 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
         return SimpleResponse(detail = "clipboard staged (${command.text.length} chars)")
     }
 
-    private fun findFocusedInput(): AccessibilityNodeInfo? =
-        findFocusedInput(service)
-
-    private fun key(key: KeyName): CommandResult = when (key) {
-        KeyName.BACK -> globalKey(AccessibilityService.GLOBAL_ACTION_BACK, "back")
-        KeyName.HOME -> globalKey(AccessibilityService.GLOBAL_ACTION_HOME, "home")
-        KeyName.RECENTS -> globalKey(AccessibilityService.GLOBAL_ACTION_RECENTS, "recents")
-        KeyName.NOTIFICATIONS -> globalKey(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS, "notifications")
+    private fun key(command: HelperCommand.KeyPress): CommandResult {
+        val (action, name) = when (command.key) {
+            KeyName.BACK -> AccessibilityService.GLOBAL_ACTION_BACK to "back"
+            KeyName.HOME -> AccessibilityService.GLOBAL_ACTION_HOME to "home"
+            KeyName.RECENTS -> AccessibilityService.GLOBAL_ACTION_RECENTS to "recents"
+            KeyName.NOTIFICATIONS -> AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS to "notifications"
+        }
+        val count = command.count.coerceIn(1, 200)
+        service.markActionBoundary()
+        repeat(count) {
+            if (!service.performGlobalAction(action)) {
+                throw HelperCommandException(ErrorCode.KEY_FAILED, "performGlobalAction($name) returned false.")
+            }
+        }
+        return SimpleResponse(detail = if (count > 1) "key $name x$count" else "key $name")
     }
 
-    private suspend fun screenshot(command: HelperCommand.Screenshot): CommandResult {
-        val image = withContext(Dispatchers.IO) {
+    private suspend fun screenshot(command: HelperCommand.Screenshot): CommandResult =
+        withContext(Dispatchers.IO) {
             TreeDumper.screenshotImage(service, command.quality)
         } ?: throw HelperCommandException(ErrorCode.SCREENSHOT_FAILED)
-        return ImageBytes(
-            bytes = image.bytes,
-            width = image.width,
-            height = image.height,
-            format = image.format,
-        )
-    }
-
-    // ----- internals -----
-
-    private fun globalKey(action: Int, name: String): CommandResult {
-        service.markActionBoundary()
-        val ok = service.performGlobalAction(action)
-        if (!ok) {
-            throw HelperCommandException(ErrorCode.KEY_FAILED, "performGlobalAction($name) returned false.")
-        }
-        return SimpleResponse(detail = "key $name")
-    }
 
     private fun wrapSetTextTarget(node: AccessibilityNodeInfo): SetTextTarget = object : SetTextTarget {
         override val isEditable: Boolean get() = node.isEditable
@@ -284,10 +207,6 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
         }
     }
 
-    /**
-     * Display labels for all installed applications visible to this helper. Launcher labels
-     * take precedence so names match the icons users see. There is no query or size limit.
-     */
     private suspend fun listApps(): CommandResult =
         withContext(Dispatchers.IO) {
             val pm = service.packageManager
@@ -320,8 +239,6 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
             AppsResponse(apps = apps)
         }
 
-    internal data class PinchCoords(val cx: Float, val cy: Float, val r: Float, val rEnd: Float)
-
     internal interface SetTextTarget {
         val isEditable: Boolean
         val text: String
@@ -329,14 +246,13 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
     }
 
     companion object {
-        internal const val DEFAULT_CLICK_TIMEOUT_MS = AccessibilityActions.DEFAULT_CLICK_TIMEOUT_MS
-        internal const val MAX_CLICK_TIMEOUT_MS = AccessibilityActions.MAX_CLICK_TIMEOUT_MS
         internal const val DEFAULT_WAIT_TRANSIENT_TIMEOUT_MS = 3_000L
         internal const val MIN_WAIT_TRANSIENT_TIMEOUT_MS = 100L
         internal const val MAX_WAIT_TRANSIENT_TIMEOUT_MS = 5_000L
 
         internal fun resolveClickTimeoutMs(timeoutMs: Long?): Long =
-            (timeoutMs ?: DEFAULT_CLICK_TIMEOUT_MS).coerceIn(0L, MAX_CLICK_TIMEOUT_MS)
+            (timeoutMs ?: AccessibilityActions.DEFAULT_CLICK_TIMEOUT_MS)
+                .coerceIn(0L, AccessibilityActions.MAX_CLICK_TIMEOUT_MS)
 
         internal fun findFocusedInput(service: AccessibilityService): AccessibilityNodeInfo? =
             service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
@@ -446,20 +362,6 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
                 listOf(matches[index])
             } ?: matches
             return selected.take(limit)
-        }
-
-        internal fun pinchCoords(
-            width: Float,
-            height: Float,
-            scale: Float,
-            x: Float?,
-            y: Float?,
-        ): PinchCoords {
-            val cx = x ?: (width / 2f)
-            val cy = y ?: (height / 2f)
-            val r = minOf(width, height) * 0.12f
-            val rEnd = (r * scale).coerceAtMost(minOf(width, height) / 2f - 32f)
-            return PinchCoords(cx, cy, r, rEnd)
         }
     }
 }

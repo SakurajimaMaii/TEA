@@ -2,16 +2,23 @@ import { createHash, randomUUID } from "node:crypto";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { DeviceError, redactHomePath } from "../../types.js";
 import {
-  type ExecFileOptions,
-  type ExecFileResult,
+  type ExecFileFn,
   asTextOutput,
   defaultExecFile,
   execFailureDetail,
-} from "../process.js";
+} from "../../process.js";
+import { DeviceError, redactHomePath } from "../../types.js";
+import {
+  type PlistValue,
+  isPlistDict,
+  normalizeIosUdid,
+  parsePlistXml,
+  serializePlistXml,
+} from "../plist.js";
+import { SIMULATOR_RUNNER_BUNDLE_ID } from "../simulator-build.js";
 
-export const DEFAULT_DEVICE_RUNNER_BUNDLE_ID = "dev.tea.helper.uitests.xctrunner";
+export const DEFAULT_DEVICE_RUNNER_BUNDLE_ID = SIMULATOR_RUNNER_BUNDLE_ID;
 
 const FORBIDDEN_EMBEDDED_FRAMEWORK_PATTERNS: readonly RegExp[] = [
   /^XC.*\.framework$/i,
@@ -21,318 +28,7 @@ const FORBIDDEN_EMBEDDED_FRAMEWORK_PATTERNS: readonly RegExp[] = [
 ];
 
 const SIGNABLE_FRAMEWORK_EXTS = new Set([".framework", ".dylib"]);
-
-export type PlistValue =
-  | string
-  | number
-  | boolean
-  | Date
-  | Buffer
-  | PlistValue[]
-  | { [key: string]: PlistValue };
-
-export type DeviceExecFileFn = (
-  file: string,
-  args: readonly string[],
-  opts?: ExecFileOptions,
-) => Promise<ExecFileResult>;
-
-export function normalizeIosUdid(raw: string): string {
-  return raw.trim().replace(/-/g, "").toLowerCase();
-}
-
-function decodeXmlEntities(text: string): string {
-  return text
-    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex: string) =>
-      String.fromCodePoint(parseInt(hex, 16)),
-    )
-    .replace(/&#(\d+);/g, (_m, dec: string) =>
-      String.fromCodePoint(parseInt(dec, 10)),
-    )
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&amp;/g, "&");
-}
-
-function encodeXmlEntities(text: string): string {
-  return text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&apos;");
-}
-
-class PlistXmlScanner {
-  private pos = 0;
-
-  constructor(private readonly src: string) {}
-
-  parseDocument(): PlistValue {
-    this.skipPrologAndTrivia();
-    const open = this.readTag();
-    if (!open || open.kind !== "open" || open.name !== "plist") {
-      throw new Error("Invalid plist XML: expected <plist> root element.");
-    }
-    this.skipTrivia();
-    const value = this.parseValue();
-    this.skipTrivia();
-    const close = this.readTag();
-    if (!close || close.kind !== "close" || close.name !== "plist") {
-      throw new Error("Invalid plist XML: expected closing </plist> tag.");
-    }
-    return value;
-  }
-
-  private skipPrologAndTrivia(): void {
-    while (this.pos < this.src.length) {
-      this.skipWhitespace();
-      if (this.src.startsWith("<?", this.pos)) {
-        const end = this.src.indexOf("?>", this.pos + 2);
-        if (end < 0) throw new Error("Invalid plist XML: unterminated processing instruction.");
-        this.pos = end + 2;
-        continue;
-      }
-      if (this.src.startsWith("<!--", this.pos)) {
-        const end = this.src.indexOf("-->", this.pos + 4);
-        if (end < 0) throw new Error("Invalid plist XML: unterminated comment.");
-        this.pos = end + 3;
-        continue;
-      }
-      if (this.src.startsWith("<!DOCTYPE", this.pos)) {
-        let depth = 0;
-        let i = this.pos + 9;
-        while (i < this.src.length) {
-          const ch = this.src[i]!;
-          if (ch === "[") depth++;
-          else if (ch === "]") depth = Math.max(0, depth - 1);
-          else if (ch === ">" && depth === 0) {
-            this.pos = i + 1;
-            break;
-          }
-          i++;
-        }
-        if (i >= this.src.length) {
-          throw new Error("Invalid plist XML: unterminated DOCTYPE declaration.");
-        }
-        continue;
-      }
-      break;
-    }
-  }
-
-  private skipTrivia(): void {
-    while (this.pos < this.src.length) {
-      this.skipWhitespace();
-      if (this.src.startsWith("<!--", this.pos)) {
-        const end = this.src.indexOf("-->", this.pos + 4);
-        if (end < 0) throw new Error("Invalid plist XML: unterminated comment.");
-        this.pos = end + 3;
-        continue;
-      }
-      break;
-    }
-  }
-
-  private skipWhitespace(): void {
-    while (this.pos < this.src.length && /\s/.test(this.src[this.pos]!)) {
-      this.pos++;
-    }
-  }
-
-  private peekTag(): { kind: "open" | "close" | "self"; name: string; endPos: number } | null {
-    this.skipTrivia();
-    if (this.pos >= this.src.length || this.src[this.pos] !== "<") return null;
-    const gt = this.src.indexOf(">", this.pos + 1);
-    if (gt < 0) throw new Error("Invalid plist XML: unclosed tag.");
-    const raw = this.src.slice(this.pos + 1, gt).trim();
-    if (raw.startsWith("/")) {
-      const name = raw.slice(1).trim();
-      return { kind: "close", name, endPos: gt + 1 };
-    }
-    if (raw.endsWith("/")) {
-      const name = raw.slice(0, -1).trim().split(/\s+/)[0] ?? "";
-      return { kind: "self", name, endPos: gt + 1 };
-    }
-    const name = raw.split(/\s+/)[0] ?? "";
-    return { kind: "open", name, endPos: gt + 1 };
-  }
-
-  private readTag(): { kind: "open" | "close" | "self"; name: string } | null {
-    const tag = this.peekTag();
-    if (!tag) return null;
-    this.pos = tag.endPos;
-    return { kind: tag.kind, name: tag.name };
-  }
-
-  private readTextUntilClose(tagName: string): string {
-    const closeToken = `</${tagName}>`;
-    const idx = this.src.indexOf(closeToken, this.pos);
-    if (idx < 0) {
-      throw new Error(`Invalid plist XML: expected closing </${tagName}> tag.`);
-    }
-    const raw = this.src.slice(this.pos, idx);
-    this.pos = idx + closeToken.length;
-    return raw;
-  }
-
-  private parseValue(): PlistValue {
-    const tag = this.readTag();
-    if (!tag || tag.kind === "close") {
-      throw new Error("Invalid plist XML: unexpected end or closing tag where value expected.");
-    }
-    switch (tag.name) {
-      case "dict": {
-        if (tag.kind === "self") return {};
-        const result: Record<string, PlistValue> = {};
-        while (true) {
-          const next = this.peekTag();
-          if (!next) throw new Error("Invalid plist XML: unterminated <dict>.");
-          if (next.kind === "close" && next.name === "dict") {
-            this.pos = next.endPos;
-            return result;
-          }
-          const keyTag = this.readTag();
-          if (!keyTag || keyTag.name !== "key") {
-            throw new Error(`Invalid plist XML: expected <key> inside <dict>, got <${keyTag?.name ?? "eof"}>.`);
-          }
-          const keyName =
-            keyTag.kind === "self" ? "" : decodeXmlEntities(this.readTextUntilClose("key"));
-          result[keyName] = this.parseValue();
-        }
-      }
-      case "array": {
-        if (tag.kind === "self") return [];
-        const items: PlistValue[] = [];
-        while (true) {
-          const next = this.peekTag();
-          if (!next) throw new Error("Invalid plist XML: unterminated <array>.");
-          if (next.kind === "close" && next.name === "array") {
-            this.pos = next.endPos;
-            return items;
-          }
-          items.push(this.parseValue());
-        }
-      }
-      case "string":
-        return tag.kind === "self" ? "" : decodeXmlEntities(this.readTextUntilClose("string"));
-      case "integer": {
-        if (tag.kind === "self") throw new Error("Invalid plist XML: empty <integer/>.");
-        const raw = this.readTextUntilClose("integer").trim();
-        if (!/^[+-]?\d+$/.test(raw)) {
-          throw new Error(`Invalid plist XML: malformed <integer> value "${raw}".`);
-        }
-        const n = Number(raw);
-        if (!Number.isFinite(n)) {
-          throw new Error(`Invalid plist XML: non-finite <integer> value "${raw}".`);
-        }
-        return n;
-      }
-      case "real": {
-        if (tag.kind === "self") throw new Error("Invalid plist XML: empty <real/>.");
-        const raw = this.readTextUntilClose("real").trim();
-        const n = Number(raw);
-        if (!Number.isFinite(n)) {
-          throw new Error(`Invalid plist XML: malformed <real> value "${raw}".`);
-        }
-        return n;
-      }
-      case "true":
-        if (tag.kind === "open") this.readTextUntilClose("true");
-        return true;
-      case "false":
-        if (tag.kind === "open") this.readTextUntilClose("false");
-        return false;
-      case "date": {
-        if (tag.kind === "self") throw new Error("Invalid plist XML: empty <date/>.");
-        const raw = this.readTextUntilClose("date").trim();
-        const date = new Date(raw);
-        if (Number.isNaN(date.getTime())) {
-          throw new Error(`Invalid plist XML: malformed <date> value "${raw}".`);
-        }
-        return date;
-      }
-      case "data": {
-        if (tag.kind === "self") return Buffer.alloc(0);
-        const raw = this.readTextUntilClose("data").replace(/\s+/g, "");
-        return Buffer.from(raw, "base64");
-      }
-      default:
-        throw new Error(`Invalid plist XML: unsupported element <${tag.name}>.`);
-    }
-  }
-}
-
-export function parsePlistXml(xml: string): PlistValue {
-  const cleaned = xml.charCodeAt(0) === 0xfeff ? xml.slice(1) : xml;
-  const scanner = new PlistXmlScanner(cleaned);
-  return scanner.parseDocument();
-}
-
-function serializePlistNode(value: PlistValue, indent: string): string {
-  if (typeof value === "string") {
-    return `${indent}<string>${encodeXmlEntities(value)}</string>`;
-  }
-  if (typeof value === "boolean") {
-    return `${indent}${value ? "<true/>" : "<false/>"}`;
-  }
-  if (typeof value === "number") {
-    if (!Number.isFinite(value)) {
-      throw new Error(`Cannot serialize non-finite number to plist: ${value}`);
-    }
-    return Number.isInteger(value)
-      ? `${indent}<integer>${value}</integer>`
-      : `${indent}<real>${value}</real>`;
-  }
-  if (value instanceof Date) {
-    const iso = value.toISOString().replace(/\.\d{3}Z$/, "Z");
-    return `${indent}<date>${iso}</date>`;
-  }
-  if (Buffer.isBuffer(value)) {
-    return `${indent}<data>${value.toString("base64")}</data>`;
-  }
-  if (Array.isArray(value)) {
-    if (value.length === 0) return `${indent}<array/>`;
-    const inner = value.map((item) => serializePlistNode(item, `${indent}  `)).join("\n");
-    return `${indent}<array>\n${inner}\n${indent}</array>`;
-  }
-  if (value && typeof value === "object") {
-    const entries = Object.entries(value);
-    if (entries.length === 0) return `${indent}<dict/>`;
-    const inner = entries
-      .map(
-        ([k, v]) =>
-          `${indent}  <key>${encodeXmlEntities(k)}</key>\n${serializePlistNode(v, `${indent}  `)}`,
-      )
-      .join("\n");
-    return `${indent}<dict>\n${inner}\n${indent}</dict>`;
-  }
-  throw new Error(`Unsupported plist value type: ${typeof value}`);
-}
-
-export function serializePlistXml(value: PlistValue): string {
-  return [
-    `<?xml version="1.0" encoding="UTF-8"?>`,
-    `<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">`,
-    `<plist version="1.0">`,
-    serializePlistNode(value, ""),
-    `</plist>`,
-    "",
-  ].join("\n");
-}
-
-function isPlistDict(val: PlistValue | undefined): val is { [key: string]: PlistValue } {
-  return (
-    val !== null &&
-    val !== undefined &&
-    typeof val === "object" &&
-    !Array.isArray(val) &&
-    !(val instanceof Date) &&
-    !Buffer.isBuffer(val)
-  );
-}
+const VALID_IDENTITY_LINE_RE = /^\s*\d+\)\s+([0-9A-Fa-f]{40})\s+"([^"]+)"\s*$/;
 
 export interface ParsedProvisioningProfile {
   uuid: string;
@@ -371,9 +67,7 @@ export function parseProvisioningProfilePlist(
   }
 
   const name =
-    typeof root.Name === "string" && root.Name.trim()
-      ? root.Name.trim()
-      : path.basename(filePath);
+    typeof root.Name === "string" && root.Name.trim() ? root.Name.trim() : path.basename(filePath);
 
   const entitlements = isPlistDict(root.Entitlements) ? root.Entitlements : null;
   if (!entitlements) {
@@ -394,18 +88,16 @@ export function parseProvisioningProfilePlist(
     );
   }
 
-  const teamIdentifiers = Array.isArray(root.TeamIdentifier)
-    ? root.TeamIdentifier.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
-    : [];
-  const appIdPrefixes = Array.isArray(root.ApplicationIdentifierPrefix)
-    ? root.ApplicationIdentifierPrefix.filter(
-        (x): x is string => typeof x === "string" && x.trim().length > 0,
-      )
-    : [];
+  const nonEmptyStrings = (arr: unknown): string[] =>
+    Array.isArray(arr)
+      ? arr
+          .filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+          .map((x) => x.trim())
+      : [];
 
-  const firstDot = appIdRaw.indexOf(".");
-  const derivedPrefix = appIdRaw.slice(0, firstDot);
-  const appIdPrefix = appIdPrefixes[0]?.trim() || derivedPrefix;
+  const teamIdentifiers = nonEmptyStrings(root.TeamIdentifier);
+  const appIdPrefixes = nonEmptyStrings(root.ApplicationIdentifierPrefix);
+  const appIdPrefix = appIdPrefixes[0] || appIdRaw.slice(0, appIdRaw.indexOf("."));
   if (!appIdRaw.startsWith(`${appIdPrefix}.`)) {
     throw DeviceError.failure(
       "signing_profile_invalid",
@@ -424,26 +116,11 @@ export function parseProvisioningProfilePlist(
     typeof entitlements["com.apple.developer.team-identifier"] === "string"
       ? entitlements["com.apple.developer.team-identifier"].trim()
       : "";
-  const teamId = teamIdentifiers[0]?.trim() || entTeamId || appIdPrefix;
-
-  const getTaskAllow = entitlements["get-task-allow"] === true;
-
-  const developerCertSha1s: string[] = [];
-  if (Array.isArray(root.DeveloperCertificates)) {
-    for (const item of root.DeveloperCertificates) {
-      if (Buffer.isBuffer(item) && item.length > 0) {
-        developerCertSha1s.push(createHash("sha1").update(item).digest("hex").toUpperCase());
-      }
-    }
-  }
-
-  const provisionedDevices = Array.isArray(root.ProvisionedDevices)
-    ? root.ProvisionedDevices.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map(
-        (x) => x.trim(),
-      )
+  const teamId = teamIdentifiers[0] || entTeamId || appIdPrefix;
+  const developerCertSha1s = Array.isArray(root.DeveloperCertificates)
+    ? root.DeveloperCertificates.filter((item): item is Buffer => Buffer.isBuffer(item) && item.length > 0)
+        .map((item) => createHash("sha1").update(item).digest("hex").toUpperCase())
     : [];
-
-  const provisionsAllDevices = root.ProvisionsAllDevices === true;
 
   let expirationEpochMs: number;
   if (root.ExpirationDate instanceof Date) {
@@ -469,10 +146,10 @@ export function parseProvisioningProfilePlist(
     appIdPrefix,
     bundlePattern,
     teamId,
-    getTaskAllow,
+    getTaskAllow: entitlements["get-task-allow"] === true,
     developerCertSha1s,
-    provisionedDevices,
-    provisionsAllDevices,
+    provisionedDevices: nonEmptyStrings(root.ProvisionedDevices),
+    provisionsAllDevices: root.ProvisionsAllDevices === true,
     expirationEpochMs,
     filePath,
     rawEntitlements: entitlements,
@@ -503,11 +180,10 @@ export function deriveConcreteBundleIdAndEntitlements(
     bundleId = fallbackRunner;
   } else if (pattern.endsWith(".*") && !pattern.slice(0, -1).includes("*")) {
     const prefix = pattern.slice(0, -1); // retains trailing dot, e.g. "com.acme."
-    if (fallbackRunner.startsWith(prefix) && fallbackRunner.length > prefix.length) {
-      bundleId = fallbackRunner;
-    } else {
-      bundleId = `${prefix}tea-helper.xctrunner`;
-    }
+    bundleId =
+      fallbackRunner.startsWith(prefix) && fallbackRunner.length > prefix.length
+        ? fallbackRunner
+        : `${prefix}tea-helper.xctrunner`;
   } else {
     throw DeviceError.failure(
       "signing_profile_invalid",
@@ -515,18 +191,11 @@ export function deriveConcreteBundleIdAndEntitlements(
     );
   }
 
-  if (!bundleId || bundleId.includes("*")) {
-    throw DeviceError.failure(
-      "signing_profile_invalid",
-      `Derived bundle identifier must be concrete without '*', got "${bundleId}".`,
-    );
-  }
-
   const applicationIdentifier = `${profile.appIdPrefix}.${bundleId}`;
-  if (applicationIdentifier.includes("*")) {
+  if (!bundleId || applicationIdentifier.includes("*")) {
     throw DeviceError.failure(
       "signing_profile_invalid",
-      `Derived application-identifier must not contain '*', got "${applicationIdentifier}".`,
+      `Derived application-identifier must be concrete without '*', got "${applicationIdentifier}".`,
     );
   }
 
@@ -567,8 +236,6 @@ export interface CodesignIdentity {
   name: string;
 }
 
-const VALID_IDENTITY_LINE_RE = /^\s*\d+\)\s+([0-9A-Fa-f]{40})\s+"([^"]+)"\s*$/;
-
 export function parseValidCodesignIdentities(stdout: string): CodesignIdentity[] {
   const seen = new Set<string>();
   const result: CodesignIdentity[] = [];
@@ -576,10 +243,9 @@ export function parseValidCodesignIdentities(stdout: string): CodesignIdentity[]
     const match = VALID_IDENTITY_LINE_RE.exec(line);
     if (!match) continue;
     const sha1 = match[1]!.toUpperCase();
-    const name = match[2]!;
     if (seen.has(sha1)) continue;
     seen.add(sha1);
-    result.push({ sha1, name });
+    result.push({ sha1, name: match[2]! });
   }
   return result;
 }
@@ -598,7 +264,7 @@ export interface ResolveProfileOptions {
   explicitProfilePath?: string;
   homeDir?: string;
   nowMs?: number;
-  execFile?: DeviceExecFileFn;
+  execFile?: ExecFileFn;
   readDir?: (dirPath: string) => Promise<string[]>;
 }
 
@@ -607,20 +273,7 @@ export interface ResolvedSigningIdentity {
   certSha1: string;
   certName: string;
   discoverySource: "explicit" | "auto-scanned";
-  scannedDirectories: string[];
-  totalCandidateFiles: number;
   skipped: ProfileSkipSummary;
-}
-
-function emptySkipSummary(): ProfileSkipSummary {
-  return {
-    expired: 0,
-    udidMismatch: 0,
-    noMatchingCert: 0,
-    appStoreOrNoDevices: 0,
-    parseFailed: 0,
-    duplicateUuid: 0,
-  };
 }
 
 function patternPriority(bundlePattern: string): number {
@@ -656,16 +309,21 @@ export async function resolveProvisioningProfileAndIdentity(
   const identityBySha1 = new Map(validIdentities.map((id) => [id.sha1, id.name]));
 
   const explicitPath = opts.explicitProfilePath?.trim();
-  const skipped = emptySkipSummary();
+  const skipped: ProfileSkipSummary = {
+    expired: 0,
+    udidMismatch: 0,
+    noMatchingCert: 0,
+    appStoreOrNoDevices: 0,
+    parseFailed: 0,
+    duplicateUuid: 0,
+  };
   const scannedDirectories: string[] = [];
   const candidateFiles: Array<{ filePath: string; dirRank: number }> = [];
-  let discoverySource: "explicit" | "auto-scanned";
+  const discoverySource: "explicit" | "auto-scanned" = explicitPath ? "explicit" : "auto-scanned";
 
   if (explicitPath) {
-    discoverySource = "explicit";
     candidateFiles.push({ filePath: explicitPath, dirRank: 0 });
   } else {
-    discoverySource = "auto-scanned";
     const profileDirs = [
       path.join(homeDir, "Library", "Developer", "Xcode", "UserData", "Provisioning Profiles"),
       path.join(homeDir, "Library", "MobileDevice", "Provisioning Profiles"),
@@ -679,10 +337,9 @@ export async function resolveProvisioningProfileAndIdentity(
       } catch {
         continue;
       }
-      const sorted = entries
+      for (const fileName of entries
         .filter((name) => name.endsWith(".mobileprovision"))
-        .sort((a, b) => a.localeCompare(b));
-      for (const fileName of sorted) {
+        .sort((a, b) => a.localeCompare(b))) {
         candidateFiles.push({ filePath: path.join(dir, fileName), dirRank });
       }
     }
@@ -695,7 +352,6 @@ export async function resolveProvisioningProfileAndIdentity(
     certName: string;
     dirRank: number;
   }> = [];
-
   let explicitFailureReason: string | null = null;
 
   for (const candidate of candidateFiles) {
@@ -741,10 +397,7 @@ export async function resolveProvisioningProfileAndIdentity(
         explicitFailureReason = `Provisioning profile "${profile.name}" (${profile.uuid}) has no ProvisionedDevices (App Store distribution profiles cannot be installed directly).`;
         continue;
       }
-      const udidMatched = profile.provisionedDevices.some(
-        (devUdid) => normalizeIosUdid(devUdid) === targetUdidNorm,
-      );
-      if (!udidMatched) {
+      if (!profile.provisionedDevices.some((u) => normalizeIosUdid(u) === targetUdidNorm)) {
         skipped.udidMismatch++;
         explicitFailureReason = `Provisioning profile "${profile.name}" (${profile.uuid}) does not include target device UDID ${opts.udid} in ProvisionedDevices.`;
         continue;
@@ -787,9 +440,7 @@ export async function resolveProvisioningProfileAndIdentity(
   }
 
   matches.sort((a, b) => {
-    if (a.profile.getTaskAllow !== b.profile.getTaskAllow) {
-      return a.profile.getTaskAllow ? -1 : 1;
-    }
+    if (a.profile.getTaskAllow !== b.profile.getTaskAllow) return a.profile.getTaskAllow ? -1 : 1;
     const prioDiff = patternPriority(b.profile.bundlePattern) - patternPriority(a.profile.bundlePattern);
     if (prioDiff !== 0) return prioDiff;
     if (b.profile.expirationEpochMs !== a.profile.expirationEpochMs) {
@@ -805,8 +456,6 @@ export async function resolveProvisioningProfileAndIdentity(
     certSha1: best.certSha1,
     certName: best.certName,
     discoverySource,
-    scannedDirectories,
-    totalCandidateFiles: candidateFiles.length,
     skipped,
   };
 }
@@ -820,7 +469,7 @@ export interface EnsureResignedRunnerOptions {
   force?: boolean;
   homeDir?: string;
   nowMs?: number;
-  execFile?: DeviceExecFileFn;
+  execFile?: ExecFileFn;
   readDir?: (dirPath: string) => Promise<string[]>;
 }
 
@@ -835,9 +484,6 @@ export interface ResignedRunnerResult {
   certSha1: string;
   certName: string;
   discoverySource: "explicit" | "auto-scanned";
-  scannedDirectories: string[];
-  totalCandidateFiles: number;
-  skippedProfiles: ProfileSkipSummary;
   applicationIdentifier: string;
 }
 
@@ -869,8 +515,7 @@ async function pathExists(targetPath: string): Promise<boolean> {
 }
 
 async function assertNoForbiddenFrameworks(frameworksDir: string): Promise<void> {
-  const entries = await listDirSafe(frameworksDir);
-  for (const name of entries) {
+  for (const name of await listDirSafe(frameworksDir)) {
     if (FORBIDDEN_EMBEDDED_FRAMEWORK_PATTERNS.some((re) => re.test(name))) {
       throw DeviceError.failure(
         "unsigned_ipa_invalid",
@@ -882,15 +527,13 @@ async function assertNoForbiddenFrameworks(frameworksDir: string): Promise<void>
 }
 
 async function runCodesign(
-  execFile: DeviceExecFileFn,
+  execFile: ExecFileFn,
   certSha1: string,
   targetPath: string,
   entitlementsPath?: string,
 ): Promise<void> {
   const args = ["--force", "--sign", certSha1];
-  if (entitlementsPath) {
-    args.push("--entitlements", entitlementsPath, "--generate-entitlement-der");
-  }
+  if (entitlementsPath) args.push("--entitlements", entitlementsPath, "--generate-entitlement-der");
   args.push("--timestamp=none", targetPath);
   const res = await execFile("codesign", args, { timeout: 60_000 });
   if (!res.success) {
@@ -905,10 +548,7 @@ async function removeStaleCodeSignatures(bundleRoot: string): Promise<void> {
 }
 
 export type CachedResignedRunnerCheck =
-  | {
-      hit: true;
-      result: ResignedRunnerResult;
-    }
+  | { hit: true; result: ResignedRunnerResult }
   | {
       hit: false;
       cacheKey: string;
@@ -999,9 +639,6 @@ export async function checkCachedResignedDeviceRunner(
             certSha1: resolved.certSha1,
             certName: resolved.certName,
             discoverySource: resolved.discoverySource,
-            scannedDirectories: resolved.scannedDirectories,
-            totalCandidateFiles: resolved.totalCandidateFiles,
-            skippedProfiles: resolved.skipped,
             applicationIdentifier: derived.applicationIdentifier,
           },
         };
@@ -1011,15 +648,7 @@ export async function checkCachedResignedDeviceRunner(
     }
   }
 
-  return {
-    hit: false,
-    cacheKey,
-    cacheDir,
-    metaPath,
-    ipaSha256,
-    resolved,
-    derived,
-  };
+  return { hit: false, cacheKey, cacheDir, metaPath, ipaSha256, resolved, derived };
 }
 
 export async function ensureResignedDeviceRunner(
@@ -1027,9 +656,7 @@ export async function ensureResignedDeviceRunner(
 ): Promise<ResignedRunnerResult> {
   const execFile = opts.execFile ?? defaultExecFile;
   const checked = await checkCachedResignedDeviceRunner(opts);
-  if (checked.hit) {
-    return checked.result;
-  }
+  if (checked.hit) return checked.result;
 
   const { cacheKey, cacheDir, metaPath, ipaSha256, resolved, derived } = checked;
 
@@ -1081,33 +708,7 @@ export async function ensureResignedDeviceRunner(
       await assertNoForbiddenFrameworks(path.join(plugInsDir, pluginName, "Frameworks"));
     }
 
-    // Collect helper bundle IDs (for filtering out helper from tea.apps())
-    const helperBundleIdSet = new Set<string>([
-      derived.bundleId,
-      "dev.tea.helper.uitests",
-      "dev.tea.helper.uitests.xctrunner",
-      "dev.tea.helper.host",
-      "dev.tea.ioshelper.uitests",
-      "dev.tea.ioshelper.uitests.xctrunner",
-      "dev.tea.ioshelper.host",
-    ]);
-    for (const pluginName of pluginEntries) {
-      const pluginPlistPath = path.join(plugInsDir, pluginName, "Info.plist");
-      try {
-        const raw = await fsp.readFile(pluginPlistPath, "utf8");
-        if (raw.includes("<plist")) {
-          const parsed = parsePlistXml(raw);
-          if (isPlistDict(parsed) && typeof parsed.CFBundleIdentifier === "string") {
-            const id = parsed.CFBundleIdentifier.trim();
-            if (id) helperBundleIdSet.add(id);
-          }
-        }
-      } catch {
-        // Binary plist or unreadable plugin Info.plist; default bundle IDs already cover it
-      }
-    }
-
-    // Patch CFBundleIdentifier in outer Info.plist
+    // Patch CFBundleIdentifier in outer Info.plist (compiled binary plist requires plutil)
     const plutilRes = await execFile(
       "plutil",
       ["-replace", "CFBundleIdentifier", "-string", derived.bundleId, infoPlistPath],
@@ -1119,59 +720,41 @@ export async function ensureResignedDeviceRunner(
       );
     }
 
-    // Embed provisioning profile
-    await fsp.copyFile(
-      resolved.profile.filePath,
-      path.join(stagedAppPath, "embedded.mobileprovision"),
-    );
-
-    // Clear any stale signatures before inside-out signing
+    await fsp.copyFile(resolved.profile.filePath, path.join(stagedAppPath, "embedded.mobileprovision"));
     await removeStaleCodeSignatures(stagedAppPath);
 
-    // Write concrete entitlements plist outside the .app bundle
     const entitlementsPath = path.join(stagingDir, "entitlements.plist");
     await fsp.writeFile(entitlementsPath, derived.entitlementsXml, "utf8");
 
-    // 1. Inside-out: PlugIns/*.xctest/Frameworks/* (no app entitlements)
-    for (const pluginName of pluginEntries) {
-      const pluginPath = path.join(plugInsDir, pluginName);
-      await removeStaleCodeSignatures(pluginPath);
-      const nestedFrameworksDir = path.join(pluginPath, "Frameworks");
-      const nestedEntries = (await listDirSafe(nestedFrameworksDir))
+    const signFrameworksIn = async (frameworksDir: string) => {
+      const entries = (await listDirSafe(frameworksDir))
         .filter((name) => SIGNABLE_FRAMEWORK_EXTS.has(path.extname(name)))
         .sort((a, b) => a.localeCompare(b));
-      for (const fw of nestedEntries) {
-        const fwPath = path.join(nestedFrameworksDir, fw);
+      for (const fw of entries) {
+        const fwPath = path.join(frameworksDir, fw);
         await removeStaleCodeSignatures(fwPath);
         await runCodesign(execFile, resolved.certSha1, fwPath);
       }
-    }
+    };
 
-    // 2. Inside-out: <app>/Frameworks/* (no app entitlements)
-    const appFrameworkEntries = (await listDirSafe(appFrameworksDir))
-      .filter((name) => SIGNABLE_FRAMEWORK_EXTS.has(path.extname(name)))
-      .sort((a, b) => a.localeCompare(b));
-    for (const fw of appFrameworkEntries) {
-      const fwPath = path.join(appFrameworksDir, fw);
-      await removeStaleCodeSignatures(fwPath);
-      await runCodesign(execFile, resolved.certSha1, fwPath);
+    // Inside-out signing: PlugIns/*.xctest/Frameworks -> Frameworks -> PlugIns/*.xctest -> outer .app
+    for (const pluginName of pluginEntries) {
+      const pluginPath = path.join(plugInsDir, pluginName);
+      await removeStaleCodeSignatures(pluginPath);
+      await signFrameworksIn(path.join(pluginPath, "Frameworks"));
     }
-
-    // 3. Inside-out: <app>/PlugIns/*.xctest (no app entitlements)
+    await signFrameworksIn(appFrameworksDir);
     for (const pluginName of pluginEntries) {
       await runCodesign(execFile, resolved.certSha1, path.join(plugInsDir, pluginName));
     }
-
-    // 4. Outer *-Runner.app WITH concrete entitlements + DER + timestamp=none
     await runCodesign(execFile, resolved.certSha1, stagedAppPath, entitlementsPath);
 
-    // Promote cleanly into cacheDir
     await fsp.rm(cacheDir, { recursive: true, force: true });
     await fsp.mkdir(cacheDir, { recursive: true });
     const finalAppPath = path.join(cacheDir, appDirName);
     await fsp.rename(stagedAppPath, finalAppPath);
 
-    const helperBundleIds = Array.from(helperBundleIdSet);
+    const helperBundleIds = [derived.bundleId];
     const meta: ResignCacheMeta = {
       signedAppName: appDirName,
       runnerBundleId: derived.bundleId,
@@ -1194,9 +777,6 @@ export async function ensureResignedDeviceRunner(
       certSha1: resolved.certSha1,
       certName: resolved.certName,
       discoverySource: resolved.discoverySource,
-      scannedDirectories: resolved.scannedDirectories,
-      totalCandidateFiles: resolved.totalCandidateFiles,
-      skippedProfiles: resolved.skipped,
       applicationIdentifier: derived.applicationIdentifier,
     };
   } finally {

@@ -1,4 +1,4 @@
 <resources>
     <string name="app_name">TEA Helper</string>
-    <string name="accessibility_service_description">TEA Android Helper：读取界面并执行自动化测试操作。</string>
+    <string name="accessibility_service_description">TEA Android Helper: reads UI hierarchy and performs automated test actions.</string>
 </resources>

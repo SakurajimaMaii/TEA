@@ -15,6 +15,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import dev.tea.androidhelper.helper.protocol.ErrorCode
 import dev.tea.androidhelper.helper.protocol.HelperCommandException
+import dev.tea.androidhelper.helper.protocol.ImageBytes
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -23,14 +24,6 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
-/** A captured screenshot: original pixel geometry plus encoded bytes. */
-data class CapturedImage(
-    val bytes: ByteArray,
-    val width: Int,
-    val height: Int,
-    val format: String,
-)
-
 /** Physical display dimensions and rotation, matching the current orientation. */
 data class DisplayGeometry(
     val width: Int,
@@ -38,31 +31,11 @@ data class DisplayGeometry(
     val rotation: Int,
 )
 
-/** Pure-Kotlin rectangle so pruning and compact serialization run identically on JVM tests. */
-internal data class NodeBounds(
-    val left: Int,
-    val top: Int,
-    val right: Int,
-    val bottom: Int,
-) {
-    val isEmpty: Boolean
-        get() = left >= right || top >= bottom
-
-    override fun toString(): String = "[$left,$top][$right,$bottom]"
-
-    companion object {
-        val EMPTY = NodeBounds(0, 0, 0, 0)
-
-        fun fromRect(rect: Rect): NodeBounds =
-            if (rect.isEmpty) EMPTY else NodeBounds(rect.left, rect.top, rect.right, rect.bottom)
-    }
-}
-
 /** Window-level metadata attached to top-level window roots in multi-window dumps. */
 internal data class WindowMeta(
     val type: String,
     val layer: Int,
-    val bounds: NodeBounds,
+    val bounds: BoundsBox,
     val focused: Boolean,
 )
 
@@ -84,7 +57,7 @@ internal class UiNode(
     val longClickable: Boolean,
     val password: Boolean,
     val selected: Boolean,
-    val bounds: NodeBounds,
+    val bounds: BoundsBox,
     val clipped: Boolean,
     val clippedEdges: List<String> = emptyList(),
     val offscreenDirection: String? = null,
@@ -102,6 +75,7 @@ internal class UiNode(
 /** Compact indented hierarchy snapshots over the active accessibility windows. */
 object TreeDumper {
     private const val MAX_OFFSCREEN_SAMPLES = 8
+    private val WHITESPACE_REGEX = Regex("\\s+")
 
     private val screenshotExecutor: ScheduledExecutorService =
         Executors.newSingleThreadScheduledExecutor { runnable ->
@@ -128,7 +102,7 @@ object TreeDumper {
                 try {
                     if (root.packageName == service.packageName) continue
                     val clip = windowClip(screen, window)
-                    val meta = buildWindowMeta(window, NodeBounds.fromRect(clip))
+                    val meta = buildWindowMeta(window, BoundsBox.fromRect(clip))
                     collected += collectNode(root, NodeViewport(root, clip), windowMeta = meta)
                 } finally {
                     root.recycleCompat()
@@ -137,26 +111,24 @@ object TreeDumper {
         } finally {
             allWindows.forEach(AccessibilityWindowInfo::recycleCompat)
         }
-        val roots = selectWithFallback(collected) {
-            val active = try {
-                service.rootInActiveWindow
-            } catch (_: Throwable) {
-                null
-            }
+        val roots = if (collected.isNotEmpty()) {
+            collected
+        } else {
+            val active = runCatching { service.rootInActiveWindow }.getOrNull()
             if (active == null) {
-                null
+                mutableListOf()
             } else {
                 try {
                     if (active.packageName != service.packageName) {
-                        collectNode(active, NodeViewport(active, screen))
+                        mutableListOf(collectNode(active, NodeViewport(active, screen)))
                     } else {
-                        null
+                        mutableListOf()
                     }
                 } finally {
                     active.recycleCompat()
                 }
             }
-        }.toMutableList()
+        }
         return renderPreparedTree(
             width = geometry.width,
             height = geometry.height,
@@ -269,7 +241,7 @@ object TreeDumper {
         longClickable = node.isLongClickable,
         password = node.isPassword,
         selected = node.isSelected,
-        bounds = NodeBounds.fromRect(viewport.bounds),
+        bounds = BoundsBox.fromRect(viewport.bounds),
         clipped = viewport.clipped,
         clippedEdges = viewport.clippedEdges,
         offscreenDirection = viewport.offscreenDirection,
@@ -278,7 +250,7 @@ object TreeDumper {
 
     internal fun buildWindowMeta(
         window: AccessibilityWindowInfo,
-        bounds: NodeBounds,
+        bounds: BoundsBox,
     ): WindowMeta {
         val type = when (window.type) {
             AccessibilityWindowInfo.TYPE_APPLICATION -> "app"
@@ -338,30 +310,13 @@ object TreeDumper {
     )
 
     private fun deduplicateWindowRoots(roots: MutableList<UiNode>) {
-        if (roots.isEmpty()) return
-        val separateWindows = roots.size > 1 && roots.any { it.windowMeta != null }
-        if (separateWindows) {
-            for (root in roots) {
-                val seen = HashSet<GhostNodeKey>()
-                ghostKeyOrNull(root)?.let(seen::add)
-                deduplicateChildren(root, seen)
-            }
-            return
-        }
-        val seen = HashSet<GhostNodeKey>()
-        val keptRoots = mutableListOf<UiNode>()
+        // Deduplicate identical-bounds ghost nodes independently per window root so distinct
+        // windows/layers never suppress each other.
         for (root in roots) {
-            val key = ghostKeyOrNull(root)
-            if (key != null && !seen.add(key)) {
-                deduplicateChildren(root, seen)
-                keptRoots.addAll(root.children)
-            } else {
-                deduplicateChildren(root, seen)
-                keptRoots.add(root)
-            }
+            val seen = HashSet<GhostNodeKey>()
+            ghostKeyOrNull(root)?.let(seen::add)
+            deduplicateChildren(root, seen)
         }
-        roots.clear()
-        roots.addAll(keptRoots)
     }
 
     private fun deduplicateChildren(parent: UiNode, seen: MutableSet<GhostNodeKey>) {
@@ -581,7 +536,7 @@ object TreeDumper {
     }
 
     private fun sanitizeTag(raw: String): String =
-        raw.trim().replace(Regex("\\s+"), "_").ifEmpty { "View" }
+        raw.trim().replace(WHITESPACE_REGEX, "_").ifEmpty { "View" }
 
     internal fun escapeQuoted(value: String): String {
         val sb = StringBuilder(value.length)
@@ -680,7 +635,7 @@ object TreeDumper {
         service: AccessibilityService,
         quality: Int = 82,
         timeoutMs: Long = 5000,
-    ): CapturedImage? {
+    ): ImageBytes? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             throw HelperCommandException(
                 ErrorCode.SCREENSHOT_UNSUPPORTED,
@@ -697,11 +652,11 @@ object TreeDumper {
         timeoutMs: Long,
         quality: Int,
         start: (AccessibilityService.TakeScreenshotCallback) -> Unit,
-    ): CapturedImage? {
+    ): ImageBytes? {
         val latch = CountDownLatch(1)
         val active = AtomicBoolean(true)
         val deadline = android.os.SystemClock.uptimeMillis() + timeoutMs
-        val result = AtomicReference<CapturedImage?>(null)
+        val result = AtomicReference<ImageBytes?>(null)
         try {
             start(object : AccessibilityService.TakeScreenshotCallback {
                 override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
@@ -746,7 +701,7 @@ object TreeDumper {
     }
 
     @TargetApi(Build.VERSION_CODES.R)
-    private fun encode(result: AccessibilityService.ScreenshotResult, quality: Int): CapturedImage? {
+    private fun encode(result: AccessibilityService.ScreenshotResult, quality: Int): ImageBytes? {
         val hwBitmap = Bitmap.wrapHardwareBuffer(result.hardwareBuffer, result.colorSpace) ?: return null
         val bitmap = try {
             hwBitmap.copy(Bitmap.Config.ARGB_8888, false)
@@ -756,7 +711,7 @@ object TreeDumper {
         return try {
             val out = ByteArrayOutputStream()
             bitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(1, 100), out)
-            CapturedImage(
+            ImageBytes(
                 bytes = out.toByteArray(),
                 width = bitmap.width,
                 height = bitmap.height,

@@ -37,7 +37,7 @@ class TreeAndTransientTest {
         clippedEdges: List<String> = emptyList(),
         offscreenDirection: String? = null,
         windowMeta: WindowMeta? = null,
-        bounds: NodeBounds = NodeBounds(0, 0, 100, 50),
+        bounds: BoundsBox = BoundsBox(0, 0, 100, 50),
         children: List<UiNode> = emptyList(),
     ): UiNode = UiNode(
         packageName = pkg,
@@ -68,22 +68,22 @@ class TreeAndTransientTest {
         val list = node(
             fullClass = "androidx.recyclerview.widget.RecyclerView",
             id = "com.example.app:id/list",
-            bounds = NodeBounds(0, 200, 1080, 2400),
+            bounds = BoundsBox(0, 200, 1080, 2400),
             children = listOf(
                 node(
                     text = "Line 1\n\"Quoted\"",
                     clickable = true,
-                    bounds = NodeBounds(0, 220, 1080, 360),
+                    bounds = BoundsBox(0, 220, 1080, 360),
                 ),
                 node(
                     text = "账号安全",
                     clickable = true,
-                    bounds = NodeBounds.EMPTY,
+                    bounds = BoundsBox.EMPTY,
                 ),
                 node(
                     desc = "退出登录",
                     clickable = true,
-                    bounds = NodeBounds.EMPTY,
+                    bounds = BoundsBox.EMPTY,
                 ),
             ),
         )
@@ -93,13 +93,13 @@ class TreeAndTransientTest {
             id = "com.example.app:id/btn_save",
             clickable = true,
             enabled = false,
-            bounds = NodeBounds(900, 80, 1040, 160),
+            bounds = BoundsBox(900, 80, 1040, 160),
         )
         val moreOptions = node(
             fullClass = "android.widget.ImageButton",
             desc = "More options",
             clickable = true,
-            bounds = NodeBounds(980, 180, 1060, 260),
+            bounds = BoundsBox(980, 180, 1060, 260),
         )
         val rendered = TreeDumper.renderPreparedTree(
             width = 1080,
@@ -121,7 +121,7 @@ class TreeAndTransientTest {
 
     @Test
     fun `match dump keeps offscreen nodes explicit for find_elements`() {
-        val offscreen = node(text = "退出登录", clickable = true, bounds = NodeBounds.EMPTY)
+        val offscreen = node(text = "退出登录", clickable = true, bounds = BoundsBox.EMPTY)
         val tags = TreeDumper.computeTags(listOf(offscreen))
         val rendered = TreeDumper.formatCompactTree(
             width = 1080,
@@ -303,35 +303,35 @@ class TreeAndTransientTest {
         val wrapper = node(
             fullClass = "android.widget.FrameLayout",
             clickable = true,
-            bounds = NodeBounds(0, 100, 1080, 2200),
+            bounds = BoundsBox(0, 100, 1080, 2200),
             children = listOf(
                 node(
                     fullClass = "androidx.recyclerview.widget.RecyclerView",
                     clickable = false,
                     focusable = false,
-                    bounds = NodeBounds(0, 100, 1080, 2200),
+                    bounds = BoundsBox(0, 100, 1080, 2200),
                     children = listOf(
                         node(
                             fullClass = "android.widget.ImageView",
                             clickable = true,
                             clipped = true,
                             clippedEdges = listOf("right"),
-                            bounds = NodeBounds(980, 810, 1080, 890),
+                            bounds = BoundsBox(980, 810, 1080, 890),
                         ),
                         node(
                             text = "半露出项",
                             clipped = true,
                             clippedEdges = listOf("bottom"),
-                            bounds = NodeBounds(20, 2140, 600, 2200),
+                            bounds = BoundsBox(20, 2140, 600, 2200),
                         ),
                         node(
                             text = "屏下评论",
-                            bounds = NodeBounds.EMPTY,
+                            bounds = BoundsBox.EMPTY,
                             offscreenDirection = "below",
                         ),
                         node(
                             text = "右侧入口",
-                            bounds = NodeBounds.EMPTY,
+                            bounds = BoundsBox.EMPTY,
                             offscreenDirection = "right",
                         ),
                     ),
@@ -357,13 +357,13 @@ class TreeAndTransientTest {
 
     @Test
     fun `emits objective window headers only for multi-window dumps without overlay token`() {
-        val screen = NodeBounds(0, 0, 1268, 2756)
+        val screen = BoundsBox(0, 0, 1268, 2756)
         val normalRoot = node(
             fullClass = "android.widget.FrameLayout",
             clickable = true,
             bounds = screen,
             windowMeta = WindowMeta("app", 1, screen, focused = false),
-            children = listOf(node(text = "主界面", bounds = NodeBounds(20, 200, 300, 260))),
+            children = listOf(node(text = "主界面", bounds = BoundsBox(20, 200, 300, 260))),
         )
         val normalRendered = TreeDumper.renderPreparedTree(
             width = 1268,
@@ -375,7 +375,7 @@ class TreeAndTransientTest {
         assertFalse(normalRendered.contains("[window "))
 
         // Single partial window still omits window header (no heuristic overlay trigger).
-        val dialogBounds = NodeBounds(611, 279, 1113, 416)
+        val dialogBounds = BoundsBox(611, 279, 1113, 416)
         val dialogRoot = node(
             fullClass = "android.widget.FrameLayout",
             clickable = true,
@@ -393,13 +393,13 @@ class TreeAndTransientTest {
         assertFalse(singleDialogRendered.contains("[window "))
         assertFalse(singleDialogRendered.contains("overlay"))
 
-        val statusBarBounds = NodeBounds(0, 0, 1268, 156)
+        val statusBarBounds = BoundsBox(0, 0, 1268, 156)
         val statusBarRoot = node(
             fullClass = "android.widget.FrameLayout",
             pkg = "com.android.systemui",
             bounds = statusBarBounds,
             windowMeta = WindowMeta("system", 30, statusBarBounds, focused = false),
-            children = listOf(node(pkg = "com.android.systemui", text = "16:00", bounds = NodeBounds(40, 20, 180, 120))),
+            children = listOf(node(pkg = "com.android.systemui", text = "16:00", bounds = BoundsBox(40, 20, 180, 120))),
         )
         val multiRendered = TreeDumper.renderPreparedTree(
             width = 1268,
@@ -448,7 +448,7 @@ class TreeAndTransientTest {
     }
 
     @Test
-    fun `selectAndSortWindowsForInspection orders descending by layer and selectWithFallback handles empty roots`() {
+    fun `selectAndSortWindowsForInspection orders descending by layer and filters system overlays`() {
         data class FakeWin(
             val name: String,
             val type: Int,
@@ -500,36 +500,17 @@ class TreeAndTransientTest {
             layerOf = { it.layer },
         )
         assertTrue(filteredOutOnly.isEmpty())
-        var fallbackCalls = 0
-        val fallenBack = selectWithFallback(filteredOutOnly.map { it.name }) {
-            fallbackCalls++
-            "activeRoot"
-        }
-        assertEquals(listOf("activeRoot"), fallenBack)
-        assertEquals(1, fallbackCalls)
-
-        // Null fallback produces an empty list cleanly.
-        assertEquals(emptyList<String>(), selectWithFallback(emptyList<String>()) { null })
-
-        // Non-empty collected roots never invoke the fallback.
-        var skippedFallbackCalls = 0
-        val kept = selectWithFallback(listOf("winRoot")) {
-            skippedFallbackCalls++
-            "activeRoot"
-        }
-        assertEquals(listOf("winRoot"), kept)
-        assertEquals(0, skippedFallbackCalls)
     }
 
     @Test
     fun `computeClippedEdges reports partial edges and full off-screen direction`() {
-        val clip = NodeBounds(0, 100, 1080, 2200)
-        assertEquals(listOf("bottom") to null, computeClippedEdges(NodeBounds(20, 2100, 500, 2300), clip))
-        assertEquals(listOf("top", "right") to null, computeClippedEdges(NodeBounds(900, 50, 1200, 300), clip))
-        assertEquals(emptyList<String>() to "below", computeClippedEdges(NodeBounds(20, 2250, 500, 2400), clip))
-        assertEquals(emptyList<String>() to "above", computeClippedEdges(NodeBounds(20, 0, 500, 90), clip))
-        assertEquals(emptyList<String>() to "right", computeClippedEdges(NodeBounds(1100, 300, 1300, 500), clip))
-        assertEquals(emptyList<String>() to "left", computeClippedEdges(NodeBounds(-200, 300, -10, 500), clip))
+        val clip = BoundsBox(0, 100, 1080, 2200)
+        assertEquals(listOf("bottom") to null, computeClippedEdges(BoundsBox(20, 2100, 500, 2300), clip))
+        assertEquals(listOf("top", "right") to null, computeClippedEdges(BoundsBox(900, 50, 1200, 300), clip))
+        assertEquals(emptyList<String>() to "below", computeClippedEdges(BoundsBox(20, 2250, 500, 2400), clip))
+        assertEquals(emptyList<String>() to "above", computeClippedEdges(BoundsBox(20, 0, 500, 90), clip))
+        assertEquals(emptyList<String>() to "right", computeClippedEdges(BoundsBox(1100, 300, 1300, 500), clip))
+        assertEquals(emptyList<String>() to "left", computeClippedEdges(BoundsBox(-200, 300, -10, 500), clip))
     }
 
     @Test
@@ -537,24 +518,24 @@ class TreeAndTransientTest {
         val root = node(
             fullClass = "android.view.ViewGroup",
             clipped = false,
-            bounds = NodeBounds(0, 0, 1268, 2756),
+            bounds = BoundsBox(0, 0, 1268, 2756),
             children = listOf(
                 node(
                     fullClass = "android.widget.FrameLayout",
                     clipped = true,
-                    bounds = NodeBounds(4, 0, 1268, 2704),
+                    bounds = BoundsBox(4, 0, 1268, 2704),
                     children = listOf(
                         node(
                             fullClass = "android.widget.LinearLayout",
                             clipped = true,
-                            bounds = NodeBounds(4, 0, 1268, 2704),
+                            bounds = BoundsBox(4, 0, 1268, 2704),
                             children = listOf(
                                 node(
                                     fullClass = "android.widget.TextView",
                                     text = "下一步",
                                     clickable = true,
                                     clipped = true,
-                                    bounds = NodeBounds(85, 715, 1183, 851),
+                                    bounds = BoundsBox(85, 715, 1183, 851),
                                 ),
                             ),
                         ),
@@ -615,9 +596,9 @@ class TreeAndTransientTest {
 
     @Test
     fun `compact tree deduplicates identical-bounds ghost nodes within a window while preserving distinct positions, classes, semantics, off-screen items, and cross-window nodes`() {
-        val sharedBounds = NodeBounds(100, 500, 980, 620)
-        val secondBounds = NodeBounds(100, 700, 980, 820)
-        val screen = NodeBounds(0, 0, 1080, 2400)
+        val sharedBounds = BoundsBox(100, 500, 980, 620)
+        val secondBounds = BoundsBox(100, 700, 980, 820)
+        val screen = BoundsBox(0, 0, 1080, 2400)
 
         val win1 = node(
             fullClass = "android.widget.FrameLayout",
@@ -643,7 +624,7 @@ class TreeAndTransientTest {
                         node(
                             fullClass = "android.widget.ImageView",
                             desc = "badge",
-                            bounds = NodeBounds(920, 510, 960, 550),
+                            bounds = BoundsBox(920, 510, 960, 550),
                         ),
                     ),
                 ),
@@ -667,13 +648,13 @@ class TreeAndTransientTest {
                 node(
                     fullClass = "android.widget.TextView",
                     text = "更多",
-                    bounds = NodeBounds.EMPTY,
+                    bounds = BoundsBox.EMPTY,
                     offscreenDirection = "below",
                 ),
                 node(
                     fullClass = "android.widget.TextView",
                     text = "更多",
-                    bounds = NodeBounds.EMPTY,
+                    bounds = BoundsBox.EMPTY,
                     offscreenDirection = "below",
                 ),
             ),
@@ -683,8 +664,8 @@ class TreeAndTransientTest {
         val win2 = node(
             fullClass = "android.widget.FrameLayout",
             clickable = true,
-            bounds = NodeBounds(50, 400, 1030, 900),
-            windowMeta = WindowMeta("app", 20, NodeBounds(50, 400, 1030, 900), focused = true),
+            bounds = BoundsBox(50, 400, 1030, 900),
+            windowMeta = WindowMeta("app", 20, BoundsBox(50, 400, 1030, 900), focused = true),
             children = listOf(
                 node(
                     fullClass = "android.widget.TextView",
@@ -739,10 +720,10 @@ class TreeAndTransientTest {
         val longCaption = "OffscreenRow-" + "y".repeat(70)
         val list = node(
             fullClass = "androidx.recyclerview.widget.RecyclerView",
-            bounds = NodeBounds(0, 100, 1080, 2200),
+            bounds = BoundsBox(0, 100, 1080, 2200),
             children = listOf(
-                node(text = "Visible", bounds = NodeBounds(0, 120, 1080, 240)),
-                node(text = longCaption, bounds = NodeBounds.EMPTY, offscreenDirection = "below"),
+                node(text = "Visible", bounds = BoundsBox(0, 120, 1080, 240)),
+                node(text = longCaption, bounds = BoundsBox.EMPTY, offscreenDirection = "below"),
             ),
         )
         val rendered = TreeDumper.renderPreparedTree(
@@ -761,16 +742,16 @@ class TreeAndTransientTest {
         val buttonContainer = node(
             fullClass = "android.widget.LinearLayout",
             clickable = true,
-            bounds = NodeBounds(40, 200, 440, 320),
+            bounds = BoundsBox(40, 200, 440, 320),
             children = listOf(
                 node(
                     fullClass = "android.widget.ImageView",
-                    bounds = NodeBounds(60, 220, 120, 280),
+                    bounds = BoundsBox(60, 220, 120, 280),
                 ),
                 node(
                     fullClass = "android.widget.TextView",
                     text = "Settings",
-                    bounds = NodeBounds(140, 220, 400, 280),
+                    bounds = BoundsBox(140, 220, 400, 280),
                 ),
             ),
         )
@@ -788,7 +769,7 @@ class TreeAndTransientTest {
 
     @Test
     fun `isSemanticEmpty preserves containers carrying resourceId, hint, inputType, or state flags while hoisting blank wrappers`() {
-        val blankWrapper = node(fullClass = "android.widget.FrameLayout", bounds = NodeBounds(0, 0, 1080, 2400))
+        val blankWrapper = node(fullClass = "android.widget.FrameLayout", bounds = BoundsBox(0, 0, 1080, 2400))
         assertTrue(TreeDumper.isSemanticEmpty(blankWrapper))
 
         val semanticNodes = listOf(
@@ -808,23 +789,23 @@ class TreeAndTransientTest {
 
         val root = node(
             fullClass = "android.view.ViewGroup",
-            bounds = NodeBounds(0, 0, 1080, 2400),
+            bounds = BoundsBox(0, 0, 1080, 2400),
             children = listOf(
                 node(
                     fullClass = "android.widget.LinearLayout",
-                    bounds = NodeBounds(0, 100, 1080, 2200),
+                    bounds = BoundsBox(0, 100, 1080, 2200),
                     children = listOf(
                         node(
                             fullClass = "androidx.recyclerview.widget.RecyclerView",
                             id = "com.example.app:id/feed",
-                            bounds = NodeBounds(0, 100, 1080, 2200),
+                            bounds = BoundsBox(0, 100, 1080, 2200),
                             children = listOf(
                                 node(
                                     fullClass = "android.widget.FrameLayout",
                                     selected = true,
-                                    bounds = NodeBounds(0, 120, 1080, 260),
+                                    bounds = BoundsBox(0, 120, 1080, 260),
                                     children = listOf(
-                                        node(text = "Item 1", bounds = NodeBounds(20, 140, 400, 240)),
+                                        node(text = "Item 1", bounds = BoundsBox(20, 140, 400, 240)),
                                     ),
                                 ),
                             ),
@@ -852,13 +833,13 @@ class TreeAndTransientTest {
             fullClass = "android.widget.LinearLayout",
             id = "com.example.app:id/card",
             clickable = true,
-            windowMeta = WindowMeta("app", 1, NodeBounds(0, 0, 1080, 2400), focused = true),
-            bounds = NodeBounds(20, 200, 1060, 420),
+            windowMeta = WindowMeta("app", 1, BoundsBox(0, 0, 1080, 2400), focused = true),
+            bounds = BoundsBox(20, 200, 1060, 420),
             children = listOf(
                 node(
                     fullClass = "com.custom.LinearLayout",
                     text = "Nested child that must not be emitted",
-                    bounds = NodeBounds(40, 220, 600, 300),
+                    bounds = BoundsBox(40, 220, 600, 300),
                 ),
             ),
         )
@@ -866,7 +847,7 @@ class TreeAndTransientTest {
             fullClass = "android.widget.TextView",
             text = "退出登录",
             clickable = true,
-            bounds = NodeBounds.EMPTY,
+            bounds = BoundsBox.EMPTY,
             offscreenDirection = "below",
         )
         val rendered = TreeDumper.formatMatches(
@@ -887,11 +868,11 @@ class TreeAndTransientTest {
 
     @Test
     fun `compact tree preserves overlapping anonymous ImageView siblings with identical bounds`() {
-        val shared = NodeBounds(40, 40, 120, 120)
+        val shared = BoundsBox(40, 40, 120, 120)
         val root = node(
             fullClass = "android.widget.FrameLayout",
             clickable = true,
-            bounds = NodeBounds(0, 0, 1080, 2400),
+            bounds = BoundsBox(0, 0, 1080, 2400),
             children = listOf(
                 node(fullClass = "android.widget.ImageView", bounds = shared),
                 node(fullClass = "android.widget.ImageView", bounds = shared),

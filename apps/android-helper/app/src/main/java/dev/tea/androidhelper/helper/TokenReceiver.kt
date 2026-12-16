@@ -5,13 +5,24 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 
+/** In-memory session token pushed by the host (see [TokenReceiver]). Never persisted. */
+object TokenStore {
+    @Volatile
+    var token: String? = null
+        private set
+
+    val isSet: Boolean get() = !token.isNullOrBlank()
+
+    fun set(value: String?) {
+        token = value?.trim()?.takeIf { it.isNotEmpty() }
+    }
+}
+
 /**
  * Receives the host's session token (ARTEMIS-style protected push).
  *
- * The receiver is guarded in the manifest by
- * `android.permission.WRITE_SECURE_SETTINGS`, a permission ordinary apps cannot hold
- * but the adb shell user does, so only something with adb access to the device can
- * set (or clear) the token:
+ * Guarded in the manifest by `android.permission.WRITE_SECURE_SETTINGS`, which only
+ * `adb shell` / system can hold:
  *
  * ```
  * adb shell am broadcast -n dev.tea.androidhelper/.helper.TokenReceiver \
@@ -23,9 +34,11 @@ class TokenReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (ACTION_SET_TOKEN != intent.action) return
         val value = intent.getStringExtra(EXTRA_TOKEN)
-        TokenStore.set(value)
-        HelperAccessibilityService.instance?.onTokenChanged(TokenStore.isSet)
-        Log.i(HelperAccessibilityService.TAG, if (TokenStore.isSet) "Session token set" else "Session token cleared")
+        val active = HelperAccessibilityService.instance?.onTokenBroadcast(value) ?: run {
+            TokenStore.set(value)
+            TokenStore.isSet
+        }
+        Log.i(HelperAccessibilityService.TAG, if (active) "Session token set" else "Session token cleared")
     }
 
     companion object {

@@ -7,26 +7,17 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		CC0000000000000000000001 /* AppMain.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000001 /* AppMain.swift */; };
 		CC0000000000000000000003 /* XCTestDriver.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000005 /* XCTestDriver.swift */; };
 		CC0000000000000000000004 /* TeaHelperUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000006 /* TeaHelperUITests.swift */; };
 		CC0000000000000000000005 /* TeaIosCore in Frameworks */ = {isa = PBXBuildFile; productRef = 110000000000000000000002 /* TeaIosCore */; };
 		CC0000000000000000000007 /* SnapshotEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB000000000000000000000A /* SnapshotEngine.swift */; };
 		CC0000000000000000000008 /* AppAndAlertObserver.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB000000000000000000000B /* AppAndAlertObserver.swift */; };
-		CC0000000000000000000009 /* DeviceMediaAndSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB000000000000000000000C /* DeviceMediaAndSystem.swift */; };
 		CC000000000000000000000A /* WDABridge.m in Sources */ = {isa = PBXBuildFile; fileRef = BB000000000000000000000E /* WDABridge.m */; };
 		CC000000000000000000000B /* WebDriverAgentLib.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000011 /* WebDriverAgentLib.framework */; };
 		CC000000000000000000000C /* WebDriverAgentLib.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000011 /* WebDriverAgentLib.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
-		FF0000000000000000000001 /* PBXContainerItemProxy */ = {
-			isa = PBXContainerItemProxy;
-			containerPortal = AA0000000000000000000001 /* Project object */;
-			proxyType = 1;
-			remoteGlobalIDString = DD0000000000000000000001;
-			remoteInfo = TeaHelperHost;
-		};
 		FF0000000000000000000003 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = BB0000000000000000000010 /* WebDriverAgent.xcodeproj */;
@@ -58,16 +49,12 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
-		BB0000000000000000000001 /* AppMain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppMain.swift; sourceTree = "<group>"; };
-		BB0000000000000000000002 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		BB0000000000000000000003 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		BB0000000000000000000005 /* XCTestDriver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XCTestDriver.swift; sourceTree = "<group>"; };
 		BB0000000000000000000006 /* TeaHelperUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeaHelperUITests.swift; sourceTree = "<group>"; };
-		BB0000000000000000000007 /* TeaHelperHost.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = TeaHelperHost.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		BB0000000000000000000008 /* TeaHelperUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = TeaHelperUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		BB000000000000000000000A /* SnapshotEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnapshotEngine.swift; sourceTree = "<group>"; };
 		BB000000000000000000000B /* AppAndAlertObserver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppAndAlertObserver.swift; sourceTree = "<group>"; };
-		BB000000000000000000000C /* DeviceMediaAndSystem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceMediaAndSystem.swift; sourceTree = "<group>"; };
 		BB000000000000000000000D /* WDABridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = WDABridge.h; sourceTree = "<group>"; };
 		BB000000000000000000000E /* WDABridge.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = WDABridge.m; sourceTree = "<group>"; };
 		BB000000000000000000000F /* TeaHelperUITests-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "TeaHelperUITests-Bridging-Header.h"; sourceTree = "<group>"; };
@@ -75,13 +62,6 @@
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
-		EE0000000000000000000002 /* Frameworks */ = {
-			isa = PBXFrameworksBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
 		EE0000000000000000000005 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
@@ -97,20 +77,10 @@
 		AA0000000000000000000002 = {
 			isa = PBXGroup;
 			children = (
-				AA0000000000000000000003 /* Host */,
 				AA0000000000000000000004 /* Runner */,
 				BB0000000000000000000010 /* WebDriverAgent.xcodeproj */,
 				AA0000000000000000000005 /* Products */,
 			);
-			sourceTree = "<group>";
-		};
-		AA0000000000000000000003 /* Host */ = {
-			isa = PBXGroup;
-			children = (
-				BB0000000000000000000001 /* AppMain.swift */,
-				BB0000000000000000000002 /* Info.plist */,
-			);
-			path = Host;
 			sourceTree = "<group>";
 		};
 		AA0000000000000000000004 /* Runner */ = {
@@ -120,7 +90,6 @@
 				BB0000000000000000000006 /* TeaHelperUITests.swift */,
 				BB000000000000000000000A /* SnapshotEngine.swift */,
 				BB000000000000000000000B /* AppAndAlertObserver.swift */,
-				BB000000000000000000000C /* DeviceMediaAndSystem.swift */,
 				BB000000000000000000000D /* WDABridge.h */,
 				BB000000000000000000000E /* WDABridge.m */,
 				BB000000000000000000000F /* TeaHelperUITests-Bridging-Header.h */,
@@ -132,7 +101,6 @@
 		AA0000000000000000000005 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				BB0000000000000000000007 /* TeaHelperHost.app */,
 				BB0000000000000000000008 /* TeaHelperUITests.xctest */,
 			);
 			name = Products;
@@ -149,23 +117,6 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		DD0000000000000000000001 /* TeaHelperHost */ = {
-			isa = PBXNativeTarget;
-			buildConfigurationList = 220000000000000000000002 /* Build configuration list for PBXNativeTarget "TeaHelperHost" */;
-			buildPhases = (
-				EE0000000000000000000001 /* Sources */,
-				EE0000000000000000000002 /* Frameworks */,
-				EE0000000000000000000003 /* Resources */,
-			);
-			buildRules = (
-			);
-			dependencies = (
-			);
-			name = TeaHelperHost;
-			productName = TeaHelperHost;
-			productReference = BB0000000000000000000007 /* TeaHelperHost.app */;
-			productType = "com.apple.product-type.application";
-		};
 		DD0000000000000000000002 /* TeaHelperUITests */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = 220000000000000000000003 /* Build configuration list for PBXNativeTarget "TeaHelperUITests" */;
@@ -178,7 +129,6 @@
 			buildRules = (
 			);
 			dependencies = (
-				FF0000000000000000000002 /* PBXTargetDependency */,
 				FF0000000000000000000005 /* PBXTargetDependency */,
 			);
 			name = TeaHelperUITests;
@@ -199,12 +149,8 @@
 				LastSwiftUpdateCheck = 1600;
 				LastUpgradeCheck = 1600;
 				TargetAttributes = {
-					DD0000000000000000000001 = {
-						CreatedOnToolsVersion = 16.0;
-					};
 					DD0000000000000000000002 = {
 						CreatedOnToolsVersion = 16.0;
-						TestTargetID = DD0000000000000000000001;
 					};
 				};
 			};
@@ -214,6 +160,8 @@
 			hasScannedForEncodings = 0;
 			knownRegions = (
 				en,
+				"zh-Hans",
+				"zh-Hant",
 				Base,
 			);
 			mainGroup = AA0000000000000000000002;
@@ -230,7 +178,6 @@
 			);
 			projectRoot = "";
 			targets = (
-				DD0000000000000000000001 /* TeaHelperHost */,
 				DD0000000000000000000002 /* TeaHelperUITests */,
 			);
 		};
@@ -247,13 +194,6 @@
 /* End PBXReferenceProxy section */
 
 /* Begin PBXResourcesBuildPhase section */
-		EE0000000000000000000003 /* Resources */ = {
-			isa = PBXResourcesBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
 		EE0000000000000000000006 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -264,14 +204,6 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
-		EE0000000000000000000001 /* Sources */ = {
-			isa = PBXSourcesBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-				CC0000000000000000000001 /* AppMain.swift in Sources */,
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
 		EE0000000000000000000004 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -280,7 +212,6 @@
 				CC0000000000000000000004 /* TeaHelperUITests.swift in Sources */,
 				CC0000000000000000000007 /* SnapshotEngine.swift in Sources */,
 				CC0000000000000000000008 /* AppAndAlertObserver.swift in Sources */,
-				CC0000000000000000000009 /* DeviceMediaAndSystem.swift in Sources */,
 				CC000000000000000000000A /* WDABridge.m in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -288,11 +219,6 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
-		FF0000000000000000000002 /* PBXTargetDependency */ = {
-			isa = PBXTargetDependency;
-			target = DD0000000000000000000001 /* TeaHelperHost */;
-			targetProxy = FF0000000000000000000001 /* PBXContainerItemProxy */;
-		};
 		FF0000000000000000000005 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			name = WebDriverAgentLib;
@@ -363,58 +289,6 @@
 			};
 			name = Release;
 		};
-		220000000000000000000021 /* Debug */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				CODE_SIGNING_ALLOWED = NO;
-				CODE_SIGNING_REQUIRED = NO;
-				CODE_SIGN_IDENTITY = "";
-				CURRENT_PROJECT_VERSION = 102;
-				GENERATE_INFOPLIST_FILE = NO;
-				INFOPLIST_FILE = Host/Info.plist;
-				LD_RUNPATH_SEARCH_PATHS = (
-					"$(inherited)",
-					"@executable_path/Frameworks",
-				);
-				MARKETING_VERSION = 0.1.2;
-				PRODUCT_BUNDLE_IDENTIFIER = dev.tea.helper.host;
-				PRODUCT_NAME = "$(TARGET_NAME)";
-				SWIFT_EMIT_LOC_STRINGS = YES;
-			};
-			name = Debug;
-		};
-		220000000000000000000022 /* Release */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				CODE_SIGNING_ALLOWED = NO;
-				CODE_SIGNING_REQUIRED = NO;
-				CODE_SIGN_IDENTITY = "";
-				CURRENT_PROJECT_VERSION = 102;
-				DEAD_CODE_STRIPPING = YES;
-				DEBUG_INFORMATION_FORMAT = dwarf;
-				DEPLOYMENT_POSTPROCESSING = YES;
-				ENABLE_TESTABILITY = NO;
-				GCC_OPTIMIZATION_LEVEL = s;
-				GENERATE_INFOPLIST_FILE = NO;
-				INFOPLIST_FILE = Host/Info.plist;
-				LD_RUNPATH_SEARCH_PATHS = (
-					"$(inherited)",
-					"@executable_path/Frameworks",
-				);
-				LLVM_LTO = YES_THIN;
-				MARKETING_VERSION = 0.1.2;
-				PRODUCT_BUNDLE_IDENTIFIER = dev.tea.helper.host;
-				PRODUCT_NAME = "$(TARGET_NAME)";
-				STRIP_INSTALLED_PRODUCT = YES;
-				STRIP_STYLE = "non-global";
-				STRIP_SWIFT_SYMBOLS = YES;
-				SWIFT_COMPILATION_MODE = wholemodule;
-				SWIFT_EMIT_LOC_STRINGS = NO;
-				SWIFT_OPTIMIZATION_LEVEL = "-Osize";
-				SYMBOLS_HIDDEN_BY_DEFAULT = YES;
-			};
-			name = Release;
-		};
 		220000000000000000000031 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -441,7 +315,6 @@
 				PRODUCT_BUNDLE_IDENTIFIER = dev.tea.helper.uitests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_OBJC_BRIDGING_HEADER = "Runner/TeaHelperUITests-Bridging-Header.h";
-				TEST_TARGET_NAME = TeaHelperHost;
 				USES_XCTRUNNER = YES;
 			};
 			name = Debug;
@@ -484,7 +357,6 @@
 				SWIFT_OBJC_BRIDGING_HEADER = "Runner/TeaHelperUITests-Bridging-Header.h";
 				SWIFT_OPTIMIZATION_LEVEL = "-Osize";
 				SYMBOLS_HIDDEN_BY_DEFAULT = YES;
-				TEST_TARGET_NAME = TeaHelperHost;
 				USES_XCTRUNNER = YES;
 			};
 			name = Release;
@@ -497,15 +369,6 @@
 			buildConfigurations = (
 				220000000000000000000011 /* Debug */,
 				220000000000000000000012 /* Release */,
-			);
-			defaultConfigurationIsVisible = 0;
-			defaultConfigurationName = Debug;
-		};
-		220000000000000000000002 /* Build configuration list for PBXNativeTarget "TeaHelperHost" */ = {
-			isa = XCConfigurationList;
-			buildConfigurations = (
-				220000000000000000000021 /* Debug */,
-				220000000000000000000022 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;

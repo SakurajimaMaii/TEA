@@ -15,10 +15,9 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityWindowInfo
 import dev.tea.androidhelper.helper.protocol.HelperEventDto
 import dev.tea.androidhelper.helper.protocol.StateResponse
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Handle to cancel a single-shot scheduled callback. */
 internal fun interface CancellableTask {
@@ -75,21 +74,38 @@ internal class HelperLifecycleController(
     private var pendingShutdownTask: CancellableTask? = null
     private var shutdownInProgressForGen: Long? = null
 
+    private fun cancelTimersLocked(): Pair<CancellableTask?, CancellableTask?> {
+        val oldIdle = idleTask
+        idleTask = null
+        idleTimerToken += 1L
+        val oldShutdown = pendingShutdownTask
+        pendingShutdownTask = null
+        return oldIdle to oldShutdown
+    }
+
+    private fun deactivateIfMatching(expectedGen: Long) {
+        val shouldDisable = synchronized(lock) {
+            if (sessionGeneration.get() == expectedGen && !isTokenSet()) {
+                clearSessionState()
+                true
+            } else {
+                false
+            }
+        }
+        if (shouldDisable) {
+            setEventTypes(0)
+        }
+    }
+
     fun onServiceConnected() {
         val active: Boolean
         val gen: Long
-        val oldIdle: CancellableTask?
-        val oldShutdown: CancellableTask?
-        synchronized(lock) {
+        val (oldIdle, oldShutdown) = synchronized(lock) {
             connected = true
             shutdownInProgressForGen = null
             active = isTokenSet()
             gen = sessionGeneration.incrementAndGet()
-            oldIdle = idleTask
-            idleTask = null
-            idleTimerToken += 1L
-            oldShutdown = pendingShutdownTask
-            pendingShutdownTask = null
+            cancelTimersLocked()
         }
         oldIdle?.cancel()
         oldShutdown?.cancel()
@@ -106,90 +122,80 @@ internal class HelperLifecycleController(
     }
 
     fun onTokenChanged(active: Boolean) {
-        if (active) {
-            val gen: Long
-            val oldIdle: CancellableTask?
-            val oldShutdown: CancellableTask?
-            synchronized(lock) {
-                if (!connected) return
+        onTokenUpdated { active }
+    }
+
+    fun onTokenUpdated(applyToken: () -> Boolean): Boolean {
+        var gen = 0L
+        var active = false
+        var shouldArmIdle = false
+        var oldIdle: CancellableTask? = null
+        var oldShutdown: CancellableTask? = null
+        synchronized(lock) {
+            active = applyToken()
+            if (!connected) return active
+            if (active) {
                 gen = sessionGeneration.incrementAndGet()
                 shutdownInProgressForGen = null
-                oldIdle = idleTask
-                idleTask = null
-                idleTimerToken += 1L
-                oldShutdown = pendingShutdownTask
-                pendingShutdownTask = null
-            }
-            oldIdle?.cancel()
-            oldShutdown?.cancel()
-
-            clearSessionState()
-            initKeyboardState()
-            setEventTypes(HelperAccessibilityService.ACTIVE_ACCESSIBILITY_EVENT_TYPES)
-            ensureServerRunning()
-            armIdleWatchdog(gen)
-        } else {
-            val gen: Long
-            val shouldArmIdle: Boolean
-            synchronized(lock) {
-                if (!connected) return
+                val cancelled = cancelTimersLocked()
+                oldIdle = cancelled.first
+                oldShutdown = cancelled.second
+                clearSessionState()
+            } else {
                 gen = sessionGeneration.get()
                 shouldArmIdle =
                     idleTask == null &&
                     pendingShutdownTask == null &&
                     shutdownInProgressForGen == null
             }
-            if (sessionGeneration.get() == gen) {
-                clearSessionState()
-                setEventTypes(0)
-            }
+        }
+        if (active) {
+            oldIdle?.cancel()
+            oldShutdown?.cancel()
+            initKeyboardState()
+            setEventTypes(HelperAccessibilityService.ACTIVE_ACCESSIBILITY_EVENT_TYPES)
+            ensureServerRunning()
+            armIdleWatchdog(gen)
+        } else {
+            deactivateIfMatching(gen)
             if (shouldArmIdle) {
                 armIdleWatchdog(gen)
             }
         }
+        return active
     }
 
     fun onHostActivity() {
-        val gen: Long
-        synchronized(lock) {
+        val gen = synchronized(lock) {
             if (!connected || pendingShutdownTask != null || shutdownInProgressForGen != null) {
                 return
             }
-            gen = sessionGeneration.get()
+            sessionGeneration.get()
         }
         armIdleWatchdog(gen)
     }
 
     fun sessionLanding(): String {
         val expectedGen: Long
-        val oldIdle: CancellableTask?
-        val oldShutdown: CancellableTask?
-        synchronized(lock) {
+        val (oldIdle, oldShutdown) = synchronized(lock) {
             expectedGen = sessionGeneration.get()
             clearToken()
-            oldIdle = idleTask
-            idleTask = null
-            idleTimerToken += 1L
-            oldShutdown = pendingShutdownTask
-            pendingShutdownTask = null
+            val cancelled = cancelTimersLocked()
             if (connected && shutdownInProgressForGen != expectedGen) {
                 pendingShutdownTask = scheduler.schedule(landingFlushDelayMs) {
                     shutdownIfGenerationMatches(expectedGen)
                 }
             }
+            cancelled
         }
         oldIdle?.cancel()
         oldShutdown?.cancel()
-        if (sessionGeneration.get() == expectedGen && !isTokenSet()) {
-            clearSessionState()
-            setEventTypes(0)
-        }
+        deactivateIfMatching(expectedGen)
         return "landed"
     }
 
     internal fun shutdownIfGenerationMatches(expectedGen: Long) {
-        val staleIdle: CancellableTask?
-        synchronized(lock) {
+        val staleIdle = synchronized(lock) {
             if (!connected ||
                 sessionGeneration.get() != expectedGen ||
                 isTokenSet() ||
@@ -197,11 +203,9 @@ internal class HelperLifecycleController(
             ) {
                 return
             }
-            staleIdle = idleTask
-            idleTask = null
-            idleTimerToken += 1L
-            pendingShutdownTask = null
+            val (oldIdle, _) = cancelTimersLocked()
             shutdownInProgressForGen = expectedGen
+            oldIdle
         }
         staleIdle?.cancel()
         stopServerAsync {
@@ -224,17 +228,11 @@ internal class HelperLifecycleController(
     }
 
     fun onTeardown() {
-        val oldIdle: CancellableTask?
-        val oldShutdown: CancellableTask?
-        synchronized(lock) {
+        val (oldIdle, oldShutdown) = synchronized(lock) {
             connected = false
             sessionGeneration.incrementAndGet()
             shutdownInProgressForGen = null
-            oldIdle = idleTask
-            idleTask = null
-            idleTimerToken += 1L
-            oldShutdown = pendingShutdownTask
-            pendingShutdownTask = null
+            cancelTimersLocked()
         }
         oldIdle?.cancel()
         oldShutdown?.cancel()
@@ -243,8 +241,7 @@ internal class HelperLifecycleController(
     }
 
     private fun armIdleWatchdog(expectedGen: Long) {
-        var staleTask: CancellableTask? = null
-        synchronized(lock) {
+        val staleTask = synchronized(lock) {
             if (!connected ||
                 sessionGeneration.get() != expectedGen ||
                 pendingShutdownTask != null ||
@@ -252,11 +249,12 @@ internal class HelperLifecycleController(
             ) {
                 return
             }
-            staleTask = idleTask
+            val prev = idleTask
             val timerToken = ++idleTimerToken
             idleTask = scheduler.schedule(idleTimeoutMs) {
                 onIdleTimeout(expectedGen, timerToken)
             }
+            prev
         }
         staleTask?.cancel()
     }
@@ -274,10 +272,7 @@ internal class HelperLifecycleController(
             idleTask = null
             clearToken()
         }
-        if (sessionGeneration.get() == expectedGen && !isTokenSet()) {
-            clearSessionState()
-            setEventTypes(0)
-        }
+        deactivateIfMatching(expectedGen)
         shutdownIfGenerationMatches(expectedGen)
     }
 }
@@ -430,15 +425,11 @@ class HelperAccessibilityService : AccessibilityService() {
     }
 
     internal fun applyAccessibilityEventSubscription(active: Boolean) {
-        val mainLooper = Looper.getMainLooper()
-        if (mainLooper != null && Looper.myLooper() === mainLooper) {
+        if (Looper.myLooper() === Looper.getMainLooper() && Looper.getMainLooper() != null) {
             applyEventTypesOnMainThread(active)
         } else {
-            mainHandler.post {
-                // Re-read current token state on the main thread so an off-main landing downgrade
-                // can never overwrite a concurrent SET_TOKEN activation.
-                applyEventTypesOnMainThread(TokenStore.isSet)
-            }
+            // Re-read token on main thread so an off-main landing cannot overwrite a new SET_TOKEN.
+            mainHandler.post { applyEventTypesOnMainThread(TokenStore.isSet) }
         }
     }
 
@@ -523,6 +514,12 @@ class HelperAccessibilityService : AccessibilityService() {
         lifecycle.onTokenChanged(active)
     }
 
+    internal fun onTokenBroadcast(value: String?): Boolean =
+        lifecycle.onTokenUpdated {
+            TokenStore.set(value)
+            TokenStore.isSet
+        }
+
     /** End the session on the device: invalidate token, unsubscribe events, and schedule disableSelf(). */
     internal fun sessionLanding(): String = lifecycle.sessionLanding()
 
@@ -582,23 +579,29 @@ class HelperAccessibilityService : AccessibilityService() {
         predicate = predicate,
     )
 
-    internal fun stageClipboard(text: String): Boolean {
-        val latch = CountDownLatch(1)
-        val ok = AtomicBoolean(false)
-        mainHandler.post {
-            try {
+    internal suspend fun stageClipboard(text: String): Boolean {
+        val result = CompletableDeferred<Boolean>()
+        val runnable = Runnable {
+            val ok = try {
                 val cm = getSystemService(ClipboardManager::class.java)
                 if (cm != null) {
                     cm.setPrimaryClip(ClipData.newPlainText("tea", text))
-                    ok.set(true)
+                    true
+                } else {
+                    false
                 }
             } catch (_: Throwable) {
-            } finally {
-                latch.countDown()
+                false
             }
+            result.complete(ok)
         }
-        latch.await(1000L, TimeUnit.MILLISECONDS)
-        return ok.get()
+        val posted = mainHandler.post(runnable)
+        if (!posted) return false
+        return try {
+            withTimeoutOrNull(1000L) { result.await() } ?: false
+        } finally {
+            mainHandler.removeCallbacks(runnable)
+        }
     }
 
     companion object {

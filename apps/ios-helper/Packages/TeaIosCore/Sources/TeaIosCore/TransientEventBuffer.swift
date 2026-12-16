@@ -1,7 +1,6 @@
 import Foundation
 
-/// Pure-Swift bounded ring buffer for transient app-transition, keyboard, and notification banner events
-/// with injectable monotonic uptime for deterministic testing.
+/// Bounded ring buffer for transient app-transition, keyboard, and notification banner events.
 public final class TransientEventBuffer {
     private struct BufferedEvent {
         let seq: Int64
@@ -34,22 +33,14 @@ public final class TransientEventBuffer {
         self.lookbackSec = max(0, lookbackSec)
     }
 
-    /// Monotonically increasing sequence number of the last appended event (or 0 if none).
-    public var currentSeq: Int64 {
-        nextEventSeq - 1
-    }
+    public var currentSeq: Int64 { nextEventSeq - 1 }
 
-    /// Advances the action boundary so subsequent transient matching and deduplication scope from now,
-    /// and clears stale active banner edge-detection state so a repeated banner can re-emit after an action.
     public func markActionBoundary(nowUptime: TimeInterval? = nil) {
-        if let nowUptime {
-            evictExpiredEvents(nowUptime: nowUptime)
-        }
+        if let nowUptime { evictExpiredEvents(nowUptime: nowUptime) }
         actionBoundarySeq = nextEventSeq - 1
         activeBannerTexts.removeAll()
     }
 
-    /// Clears all buffered events and resets transient edge-detection state.
     public func clear() {
         eventBuffer.removeAll()
         lastDrainedSeq = nextEventSeq - 1
@@ -59,11 +50,6 @@ public final class TransientEventBuffer {
         activeBannerTexts.removeAll()
     }
 
-    /// Records observed foreground app transitions, keyboard visibility transitions, and newly appearing notification banners.
-    /// Pass `keyboardVisible: nil` when keyboard visibility was not freshly sampled (e.g. lightweight
-    /// `GET /state` without a hierarchy snapshot) to preserve edge-detection state without fabricating transitions.
-    /// Pass `banners: nil` when banners were not sampled (preserves active banner edge-detection state);
-    /// pass `banners: []` when banners were sampled and none were present (clears active banner state).
     public func recordObservations(
         activeBundleId: String? = nil,
         keyboardVisible: Bool?,
@@ -73,9 +59,9 @@ public final class TransientEventBuffer {
     ) {
         evictExpiredEvents(nowUptime: nowUptime)
 
-        let trimmedActiveBundleId = activeBundleId?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if let currentBundleId = trimmedActiveBundleId, !currentBundleId.isEmpty {
+        if let currentBundleId = activeBundleId?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !currentBundleId.isEmpty
+        {
             if let prev = lastActiveBundleId, prev != currentBundleId {
                 appendEvent(
                     kind: "app_changed",
@@ -91,9 +77,8 @@ public final class TransientEventBuffer {
 
         if let keyboardVisible {
             if let prev = lastKeyboardVisible, prev != keyboardVisible {
-                let kind = keyboardVisible ? "keyboard_shown" : "keyboard_hidden"
                 appendEvent(
-                    kind: kind,
+                    kind: keyboardVisible ? "keyboard_shown" : "keyboard_hidden",
                     pkg: activeBundleId,
                     text: "",
                     epochMs: nowEpochMs,
@@ -112,8 +97,7 @@ public final class TransientEventBuffer {
             let normalized = Self.normalizeEventText(bannerText)
             guard !normalized.isEmpty else { continue }
             currentBanners.insert(normalized)
-            guard seenBanners.insert(normalized).inserted else { continue }
-            guard !activeBannerTexts.contains(normalized) else { continue }
+            guard seenBanners.insert(normalized).inserted, !activeBannerTexts.contains(normalized) else { continue }
             appendEvent(
                 kind: TransientWaitResponse.transientKindNotification,
                 pkg: nil,
@@ -126,10 +110,9 @@ public final class TransientEventBuffer {
         activeBannerTexts = currentBanners
     }
 
-    /// Evicts expired events and returns all unseen events since the previous drain.
-    public func drainUnseenEvents(nowUptime: TimeInterval) -> [TransientEventDTO] {
+    public func drainUnseenEvents(nowUptime: TimeInterval) -> [HelperEventDto] {
         evictExpiredEvents(nowUptime: nowUptime)
-        var out: [TransientEventDTO] = []
+        var out: [HelperEventDto] = []
         for entry in eventBuffer where entry.seq > lastDrainedSeq {
             out.append(entry.dto)
             lastDrainedSeq = entry.seq
@@ -137,9 +120,25 @@ public final class TransientEventBuffer {
         return out
     }
 
-    /// Finds the most recent buffered event of `kind` matching `pattern` under `mode`.
-    /// By default scopes after `actionBoundarySeq` within `lookbackSec`; pass `afterSeq` and
-    /// `enforceLookback: false` when polling for fresh events during `/wait_transient`.
+    /// Finds the most recent matching event using a pre-compiled `TextMatcher` (zero per-tick regex recompile).
+    public func findMatchingEvent(
+        kind: String = TransientWaitResponse.transientKindNotification,
+        matcher: TextMatcher,
+        nowUptime: TimeInterval,
+        afterSeq: Int64? = nil,
+        enforceLookback: Bool = true
+    ) -> HelperEventDto? {
+        evictExpiredEvents(nowUptime: nowUptime)
+        let floorSeq = afterSeq ?? actionBoundarySeq
+        return eventBuffer.last(where: { entry in
+            entry.seq > floorSeq &&
+                (!enforceLookback || (nowUptime - entry.monotonicTime) <= lookbackSec) &&
+                entry.dto.kind == kind &&
+                matcher.matches(entry.dto.text)
+        })?.dto
+    }
+
+    /// Convenience wrapper compiling a `TextMatcher` once for single-shot callers and tests.
     public func findMatchingEvent(
         kind: String = TransientWaitResponse.transientKindNotification,
         mode: MatchMode,
@@ -147,43 +146,16 @@ public final class TransientEventBuffer {
         nowUptime: TimeInterval,
         afterSeq: Int64? = nil,
         enforceLookback: Bool = true
-    ) throws -> TransientEventDTO? {
-        let query = pattern.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else {
-            throw HelperCommandError(
-                code: .invalidSelector,
-                message: "text must be a non-empty string."
-            )
-        }
-
-        let regex: NSRegularExpression?
-        if mode == .regex {
-            do {
-                regex = try NSRegularExpression(
-                    pattern: query,
-                    options: [.caseInsensitive, .dotMatchesLineSeparators]
-                )
-            } catch {
-                throw HelperCommandError(
-                    code: .invalidSelector,
-                    message: "text=\"\(query)\" is not a valid regular expression: \(error.localizedDescription)"
-                )
-            }
-        } else {
-            regex = nil
-        }
-
-        evictExpiredEvents(nowUptime: nowUptime)
-        let floorSeq = afterSeq ?? actionBoundarySeq
-        return eventBuffer.last(where: { entry in
-            entry.seq > floorSeq &&
-                (!enforceLookback || (nowUptime - entry.monotonicTime) <= lookbackSec) &&
-                entry.dto.kind == kind &&
-                Self.matchesTransient(text: entry.dto.text, query: query, mode: mode, regex: regex)
-        })?.dto
+    ) throws -> HelperEventDto? {
+        let matcher = try TextMatcher(raw: pattern, mode: mode, field: "text", required: true)
+        return findMatchingEvent(
+            kind: kind,
+            matcher: matcher,
+            nowUptime: nowUptime,
+            afterSeq: afterSeq,
+            enforceLookback: enforceLookback
+        )
     }
-
-    // MARK: - Private Helpers
 
     private func evictExpiredEvents(nowUptime: TimeInterval) {
         eventBuffer.removeAll { (nowUptime - $0.monotonicTime) > ttlSec }
@@ -198,9 +170,7 @@ public final class TransientEventBuffer {
         allowEmptyText: Bool
     ) {
         let normalized = Self.normalizeEventText(text)
-        if !allowEmptyText && normalized.isEmpty {
-            return
-        }
+        if !allowEmptyText && normalized.isEmpty { return }
 
         if !allowEmptyText && eventBuffer.contains(where: {
             $0.seq > actionBoundarySeq &&
@@ -212,10 +182,7 @@ public final class TransientEventBuffer {
             return
         }
 
-        while eventBuffer.count >= maxEvents {
-            eventBuffer.removeFirst()
-        }
-
+        while eventBuffer.count >= maxEvents { eventBuffer.removeFirst() }
         let dto = HelperEventDto(kind: kind, epoch_ms: epochMs, pkg: pkg, text: normalized)
         eventBuffer.append(BufferedEvent(seq: nextEventSeq, monotonicTime: nowUptime, dto: dto))
         nextEventSeq += 1
@@ -227,24 +194,5 @@ public final class TransientEventBuffer {
             .replacingOccurrences(of: "\n", with: " ")
             .split(whereSeparator: \.isWhitespace)
             .joined(separator: " ")
-    }
-
-    private static func matchesTransient(
-        text: String,
-        query: String,
-        mode: MatchMode,
-        regex: NSRegularExpression?
-    ) -> Bool {
-        let normalized = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        switch mode {
-        case .exact:
-            return normalized.caseInsensitiveCompare(query) == .orderedSame
-        case .contains:
-            return normalized.localizedCaseInsensitiveContains(query)
-        case .regex:
-            guard let regex else { return false }
-            let range = NSRange(normalized.startIndex..<normalized.endIndex, in: normalized)
-            return regex.firstMatch(in: normalized, options: [], range: range) != nil
-        }
     }
 }

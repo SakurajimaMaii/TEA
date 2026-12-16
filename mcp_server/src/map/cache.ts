@@ -7,10 +7,11 @@ import {
   statSync,
 } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { normalizeOsFamily, type OsFamily } from "../device/types.js";
 import { parseFrontmatter } from "./frontmatter.js";
-import { FsAuditContext, ProjectGraph } from "./graph.js";
-import { ParsedDoc, parseMarkdownDoc } from "./parser.js";
+import { FsAuditContext, ProjectGraph, inferProjectPlatformFromName } from "./graph.js";
+import { IMAGE_EXTS, ParsedDoc, parseMarkdownDoc } from "./parser.js";
 
 interface CachedFile {
   mtimeNs: bigint;
@@ -32,24 +33,13 @@ export type MapOverviewLoad =
   | { kind: "multiple"; workspaceRoot: string; projects: MapProjectSummary[] };
 
 export function decodeFileUri(uri: string): string | null {
-  if (!uri.startsWith("file://")) return null;
-  const rest = uri.slice("file://".length);
-  let rawPath: string;
-  if (rest.startsWith("localhost/")) {
-    rawPath = `/${rest.slice("localhost/".length)}`;
-  } else if (rest.startsWith("/")) {
-    rawPath = rest;
-  } else {
-    return null;
-  }
-
-  let decoded: string;
   try {
-    decoded = decodeURIComponent(rawPath);
-  } catch {
-    return null;
-  }
-  try {
+    const parsed = new URL(uri);
+    if (parsed.protocol !== "file:") return null;
+    if (parsed.hostname !== "" && parsed.hostname.toLowerCase() !== "localhost") {
+      return null;
+    }
+    const decoded = fileURLToPath(parsed);
     return statSync(decoded).isDirectory() ? decoded : null;
   } catch {
     return null;
@@ -69,14 +59,14 @@ export function resolveWorkspaceRoot(
   }
   try {
     if (!statSync(raw).isDirectory()) {
-      throw new Error(`workspaceRoot 不存在或不是目录：${raw}`);
+      throw new Error(`workspaceRoot does not exist or is not a directory: ${raw}`);
     }
     return realpathSync(raw);
   } catch (err) {
-    if (err instanceof Error && err.message.includes("workspaceRoot 不存在")) {
+    if (err instanceof Error && err.message.includes("workspaceRoot does not exist")) {
       throw err;
     }
-    throw new Error(`workspaceRoot 不存在或不是目录：${raw}`);
+    throw new Error(`workspaceRoot does not exist or is not a directory: ${raw}`);
   }
 }
 
@@ -108,12 +98,7 @@ function readIndexAppId(projectDir: string): string | null {
 }
 
 function inferProjectPlatform(projectDir: string): OsFamily | null {
-  const base = path.basename(projectDir).normalize("NFC").toLowerCase();
-  if (base.endsWith("-ios") && base.slice(0, -"-ios".length).trim().length > 0) return "ios";
-  if (base.endsWith("-android") && base.slice(0, -"-android".length).trim().length > 0) {
-    return "android";
-  }
-  return null;
+  return inferProjectPlatformFromName(path.basename(projectDir), true);
 }
 
 function narrowByPlatform(
@@ -138,7 +123,7 @@ function verifyInsideWorkspace(workspaceRoot: string, projectDir: string): strin
     !canonical.startsWith(`${workspaceRoot}${path.sep}`)
   ) {
     throw new Error(
-      `项目路径越界：${canonical} 不在工作区 ${workspaceRoot} 内。`,
+      `project path escapes workspaceRoot: ${canonical} is outside ${workspaceRoot}.`,
     );
   }
   return canonical;
@@ -186,7 +171,7 @@ function resolveProjectDir(
 ): string {
   const projectsDir = path.join(workspaceRoot, "projects");
   if (!existsSync(projectsDir) || !statSync(projectsDir).isDirectory()) {
-    throw new Error(`工作区 ${workspaceRoot} 下不存在 projects/ 目录。`);
+    throw new Error(`projects/ directory does not exist under workspace ${workspaceRoot}.`);
   }
 
   const candidates = listProjectCandidates(projectsDir);
@@ -213,12 +198,12 @@ function resolveProjectDir(
         .map((d) => path.basename(d).normalize("NFC"))
         .join(", ");
       throw new Error(
-        `app_id \`${trimmedProj}\` 匹配到多个项目（${matchedNames}），请传入完整项目目录名以消歧。`,
+        `app_id \`${trimmedProj}\` matched multiple projects (${matchedNames}); pass the full project directory name to disambiguate.`,
       );
     }
     const available = candidates.map((d) => path.basename(d).normalize("NFC")).join(", ");
     throw new Error(
-      `找不到项目 \`${trimmedProj}\`；${workspaceRoot}/projects/ 下可用项目：${available}`,
+      `project \`${trimmedProj}\` not found; available projects under ${workspaceRoot}/projects/: ${available}`,
     );
   }
 
@@ -231,13 +216,32 @@ function resolveProjectDir(
     return verifyInsideWorkspace(workspaceRoot, candidates[0]!);
   }
   if (candidates.length === 0) {
-    throw new Error(`${workspaceRoot}/projects/ 下暂无任何项目目录。`);
+    throw new Error(`no project directories found under ${workspaceRoot}/projects/.`);
   }
   const available = candidates.map((d) => path.basename(d).normalize("NFC")).join(", ");
-  throw new Error(`请传入 project 参数以消歧；当前可用项目：${available}`);
+  throw new Error(`pass the project parameter to disambiguate; available projects: ${available}`);
 }
 
-const IMAGE_EXTS = [".png", ".jpg", ".jpeg", ".webp", ".gif"];
+const ALLOWED_PROJECT_TOP_FILES = new Set(["index.md"]);
+const ALLOWED_PROJECT_TOP_DIRS = new Set(["pages", "features", "domain", "screenshots", "notes"]);
+const MAX_UNEXPECTED_WARNINGS = 8;
+
+function appendCappedWarnings(
+  target: string[],
+  items: readonly string[],
+  overflowPrefix: string,
+  overflowLabel: string,
+): void {
+  for (const item of items.slice(0, MAX_UNEXPECTED_WARNINGS)) {
+    target.push(item);
+  }
+  const extra = items.length - MAX_UNEXPECTED_WARNINGS;
+  if (extra > 0) {
+    target.push(
+      `${overflowPrefix} ... (+${extra} more ${overflowLabel}; inspect and archive in the proper location or remove)`,
+    );
+  }
+}
 
 export function scanProjectTree(projectDir: string): {
   mdFiles: string[];
@@ -247,6 +251,9 @@ export function scanProjectTree(projectDir: string): {
   const existingImages = new Set<string>();
   const structureErrors: string[] = [];
   const structureWarnings: string[] = [];
+  const projUnexpected: string[] = [];
+  const nonMdUnexpected: string[] = [];
+  const shotsUnexpected: string[] = [];
 
   const stack: string[] = [projectDir];
   while (stack.length > 0) {
@@ -254,8 +261,17 @@ export function scanProjectTree(projectDir: string): {
     const childDirs: string[] = [];
     const childMds: string[] = [];
     let hasNonHiddenFiles = false;
+    const isRoot = dir === projectDir;
+    const dirRelStr = isRoot
+      ? ""
+      : path
+          .relative(projectDir, dir)
+          .split(path.sep)
+          .join("/")
+          .normalize("NFC");
+    const topDir = isRoot ? "" : (dirRelStr.split("/")[0] ?? "");
 
-    for (const name of readdirSync(dir)) {
+    for (const name of readdirSync(dir).sort()) {
       if (name.startsWith(".")) continue;
       const p = path.join(dir, name);
       let lst;
@@ -264,38 +280,76 @@ export function scanProjectTree(projectDir: string): {
       } catch {
         continue;
       }
+      const normName = name.normalize("NFC");
+      if (isRoot && normName === "notes") {
+        structureErrors.push(
+          "notes/ deprecated notes/ directory; migrate domain terms to domain/glossary.md, cross-page rules/guardrails to domain/rules.md, single-page interaction contracts to `## Interaction Constraints` in pages/ or features/ (or app-wide UI contracts to `## Global Interaction Constraints` in index.md), then delete notes/",
+        );
+      }
       if (lst.isSymbolicLink()) continue;
 
+      const rel = path
+        .relative(projectDir, p)
+        .split(path.sep)
+        .join("/")
+        .normalize("NFC");
+
       if (lst.isDirectory()) {
+        if (isRoot) {
+          if (ALLOWED_PROJECT_TOP_DIRS.has(normName)) {
+            childDirs.push(p);
+          } else {
+            projUnexpected.push(
+              `${normName}/ unexpected directory in project archive (suspected misplaced artifact; inspect and archive in the proper location or remove)`,
+            );
+          }
+          continue;
+        }
+        if (topDir === "screenshots") {
+          shotsUnexpected.push(
+            `${rel}/ unexpected subdirectory in screenshots/ (suspected misplaced directory; inspect and move screenshots to screenshots/ or remove)`,
+          );
+        }
         childDirs.push(p);
       } else if (lst.isFile()) {
         hasNonHiddenFiles = true;
         const lower = name.toLowerCase();
+        if (isRoot) {
+          if (ALLOWED_PROJECT_TOP_FILES.has(normName)) {
+            childMds.push(p);
+            mdFiles.push(p);
+          } else {
+            projUnexpected.push(
+              `${normName} unexpected file in project archive (suspected misplaced artifact; inspect and archive in the proper location or remove)`,
+            );
+          }
+          continue;
+        }
+        if (topDir === "screenshots") {
+          if (IMAGE_EXTS.some((ext) => lower.endsWith(ext))) {
+            existingImages.add(rel);
+          } else {
+            shotsUnexpected.push(
+              `${rel} unexpected non-image file in screenshots/ (suspected misplaced artifact; inspect and archive in the proper location or remove)`,
+            );
+          }
+          continue;
+        }
         if (lower.endsWith(".md")) {
           childMds.push(p);
           mdFiles.push(p);
-        } else if (IMAGE_EXTS.some((ext) => lower.endsWith(ext))) {
-          const rel = path
-            .relative(projectDir, p)
-            .split(path.sep)
-            .join("/")
-            .normalize("NFC");
-          if (rel.startsWith("screenshots/")) {
-            existingImages.add(rel);
-          }
+        } else if (topDir === "pages" || topDir === "features" || topDir === "domain") {
+          nonMdUnexpected.push(
+            `${rel} unexpected non-markdown file in ${topDir}/ (suspected misplaced artifact; inspect and archive in the proper location or remove)`,
+          );
         }
       }
     }
 
-    if (dir !== projectDir) {
-      const relStr = path
-        .relative(projectDir, dir)
-        .split(path.sep)
-        .join("/")
-        .normalize("NFC");
-      if (relStr.startsWith("pages/")) {
+    if (!isRoot) {
+      if (dirRelStr.startsWith("pages/")) {
         const dirName = path.basename(dir);
-        const siblingMdRel = `${relStr}.md`;
+        const siblingMdRel = `${dirRelStr}.md`;
         const hasSiblingMd = existsSync(path.join(path.dirname(dir), `${dirName}.md`)) &&
           statSync(path.join(path.dirname(dir), `${dirName}.md`)).isFile();
         const hasContent =
@@ -306,32 +360,39 @@ export function scanProjectTree(projectDir: string): {
           if (hasContent) {
             if (isSubpages) {
               structureErrors.push(
-                `${relStr}/ 缺少同级父页面 ${siblingMdRel}（旧版 subPages/ 目录已废弃，请将子页直接迁入上级同名目录并移除 subPages/）`,
+                `${dirRelStr}/ is missing sibling parent file ${siblingMdRel} (legacy subPages/ is deprecated; move child pages into the parent directory and remove subPages/)`,
               );
             } else {
               structureErrors.push(
-                `${relStr}/ 非空子目录缺少同级父页面 ${siblingMdRel}`,
+                `${dirRelStr}/ non-empty subdirectory is missing sibling parent file ${siblingMdRel}`,
               );
             }
           } else if (isSubpages) {
             structureWarnings.push(
-              `${relStr}/ 是空目录（旧版 subPages/ 目录已废弃，建议删除）`,
+              `${dirRelStr}/ is an empty directory (legacy subPages/ is deprecated; remove it)`,
             );
           } else {
             structureWarnings.push(
-              `${relStr}/ 是空子目录（且缺少同级父页面 ${siblingMdRel}），建议删除或补充父页面`,
+              `${dirRelStr}/ is an empty subdirectory (and missing sibling parent file ${siblingMdRel}); remove it or add the parent page`,
             );
           }
         } else if (!hasContent) {
           structureWarnings.push(
-            `${relStr}/ 是空子目录，如暂无子页面建议删除`,
+            `${dirRelStr}/ is an empty subdirectory; remove it if no child pages exist`,
           );
         }
-      } else if (relStr === "features") {
+      } else if (dirRelStr === "features") {
         for (const sub of childDirs) {
           const subName = path.basename(sub).normalize("NFC");
           structureErrors.push(
-            `features/${subName}/ 不允许在 features/ 下创建子目录（features/ 仅支持单层平铺）`,
+            `features/${subName}/ nested subdirectories are not allowed under features/ (features/ must be flat)`,
+          );
+        }
+      } else if (dirRelStr === "domain") {
+        for (const sub of childDirs) {
+          const subName = path.basename(sub).normalize("NFC");
+          structureErrors.push(
+            `domain/${subName}/ nested subdirectories are not allowed under domain/ (domain/ must be flat)`,
           );
         }
       }
@@ -339,6 +400,25 @@ export function scanProjectTree(projectDir: string): {
 
     stack.push(...childDirs);
   }
+
+  appendCappedWarnings(
+    structureWarnings,
+    projUnexpected,
+    path.basename(projectDir).normalize("NFC"),
+    "unexpected top-level entries in project archive",
+  );
+  appendCappedWarnings(
+    structureWarnings,
+    nonMdUnexpected,
+    path.basename(projectDir).normalize("NFC"),
+    "unexpected non-markdown files",
+  );
+  appendCappedWarnings(
+    structureWarnings,
+    shotsUnexpected,
+    "screenshots/",
+    "unexpected entries in screenshots/",
+  );
 
   mdFiles.sort();
   return {
@@ -376,28 +456,27 @@ export class MapCache {
       if (candidates.length === 0) {
         return { kind: "uninitialized", workspaceRoot };
       }
-      if (
-        candidates.length > 1 &&
-        !matchProjectByCurrentPage(candidates, currentPageId, activePlatform)
-      ) {
+      if (candidates.length === 1) {
+        return {
+          kind: "graph",
+          graph: this.loadProjectDir(verifyInsideWorkspace(workspaceRoot, candidates[0]!)),
+        };
+      }
+      const matched = matchProjectByCurrentPage(candidates, currentPageId, activePlatform);
+      if (!matched) {
         return {
           kind: "multiple",
           workspaceRoot,
           projects: summarizeProjects(workspaceRoot, candidates),
         };
       }
+      return {
+        kind: "graph",
+        graph: this.loadProjectDir(verifyInsideWorkspace(workspaceRoot, matched)),
+      };
     }
-    return {
-      kind: "graph",
-      graph: this.loadProject(
-        workspaceRoot,
-        projectArg,
-        activeWorkspace,
-        clientRoot,
-        currentPageId,
-        activePlatform,
-      ),
-    };
+    const projectDir = resolveProjectDir(workspaceRoot, projectArg, currentPageId, activePlatform);
+    return { kind: "graph", graph: this.loadProjectDir(projectDir) };
   }
 
   loadProject(

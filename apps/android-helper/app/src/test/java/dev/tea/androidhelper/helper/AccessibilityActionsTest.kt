@@ -488,49 +488,6 @@ class AccessibilityActionsTest {
     }
 
     @Test
-    fun `isRelevantUpperWindowCandidate enforces target window layer even for IME windows`() {
-        // IME at layer 30 above app target at layer 10 -> relevant candidate.
-        assertTrue(
-            AccessibilityActions.isRelevantUpperWindowCandidate(
-                targetWindowId = 1,
-                targetWindowLayer = 10,
-                windowId = 2,
-                windowLayer = 30,
-                isAccessibilityOverlay = false,
-                isSystemWindow = false,
-                isFocusedOrActive = false,
-                intersectsTarget = true,
-            ),
-        )
-        // IME at layer 30 BELOW dialog/system overlay at layer 40 -> NOT a relevant candidate.
-        assertFalse(
-            AccessibilityActions.isRelevantUpperWindowCandidate(
-                targetWindowId = 3,
-                targetWindowLayer = 40,
-                windowId = 2,
-                windowLayer = 30,
-                isAccessibilityOverlay = false,
-                isSystemWindow = false,
-                isFocusedOrActive = false,
-                intersectsTarget = true,
-            ),
-        )
-        // Unknown target window layer -> NOT a relevant candidate.
-        assertFalse(
-            AccessibilityActions.isRelevantUpperWindowCandidate(
-                targetWindowId = 3,
-                targetWindowLayer = null,
-                windowId = 2,
-                windowLayer = 30,
-                isAccessibilityOverlay = false,
-                isSystemWindow = false,
-                isFocusedOrActive = false,
-                intersectsTarget = true,
-            ),
-        )
-    }
-
-    @Test
     fun `buildAmbiguousWarning caps preview items at 4 and appends remaining count`() {
         val warning = AccessibilityActions.buildAmbiguousWarning(
             selector = ElementSelector(text = "Item"),

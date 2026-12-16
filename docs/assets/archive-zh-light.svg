@@ -52,7 +52,7 @@
       <circle cx="196" cy="12" r="3.2" fill="#A855F7"/>
       <text x="203" y="15.5" fill="#475569" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="9.5">功能</text>
       <circle cx="240" cy="12" r="3.2" fill="#F59E0B"/>
-      <text x="247" y="15.5" fill="#475569" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="9.5">笔记</text>
+      <text x="247" y="15.5" fill="#475569" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="9.5">领域</text>
 
         <!-- Wikilink Edges (drawn beneath nodes) -->
         <!-- Entry -> Layout Hub -->
@@ -114,7 +114,7 @@
         <!-- 8. General Notes (Amber) -->
         <circle cx="214" cy="152" r="11.5" fill="#FBBF24" opacity="0.2"/>
         <circle cx="214" cy="152" r="6.8" fill="#F59E0B" stroke="#FFFFFF" stroke-width="1.5"/>
-        <text x="214" y="171" text-anchor="middle" fill="#D97706" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10" font-weight="600" paint-order="stroke" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round">通用笔记</text>
+        <text x="214" y="171" text-anchor="middle" fill="#D97706" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10" font-weight="600" paint-order="stroke" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round">领域契约</text>
 
         <!-- 9. Feature Leaf 2 (Purple) -->
         <circle cx="249" cy="115" r="12" fill="#C084FC" opacity="0.2"/>
@@ -129,7 +129,7 @@
         <rect x="116" y="191" width="110" height="20" rx="5" fill="#F3E8FF"/>
         <text x="171" y="204.5" text-anchor="middle" fill="#7E22CE" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.5" font-weight="600">[[features/浮层]]</text>
         <rect x="232" y="191" width="54" height="20" rx="5" fill="#FEF3C7"/>
-        <text x="259" y="204.5" text-anchor="middle" fill="#B45309" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.5" font-weight="600">[[notes]]</text>
+        <text x="259" y="204.5" text-anchor="middle" fill="#B45309" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.5" font-weight="600">[[domain]]</text>
       </g>
       <rect x="0" y="0" width="294" height="218" rx="10" fill="none" stroke="#BAE6FD" stroke-width="1.2"/>
     </g>

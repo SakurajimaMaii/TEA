@@ -251,22 +251,7 @@ class HelperCommandExecutorTest {
         assertEquals(500L, HelperCommandExecutor.resolveClickTimeoutMs(3000L))
     }
 
-    // ----- geometry & API < 30 screenshot -----
-
-    @Test
-    fun `pinch stays aligned with physical display dimensions`() {
-        val pinch = HelperCommandExecutor.pinchCoords(
-            width = 1080f,
-            height = 2400f,
-            scale = 8f,
-            x = null,
-            y = null,
-        )
-        assertEquals(540f, pinch.cx, 0.01f)
-        assertEquals(1200f, pinch.cy, 0.01f)
-        assertEquals(129.6f, pinch.r, 0.01f)
-        assertEquals(508f, pinch.rEnd, 0.01f)
-    }
+    // ----- API < 30 screenshot -----
 
     @Test
     fun `screenshotImage rejects pre-R devices with SCREENSHOT_UNSUPPORTED`() {

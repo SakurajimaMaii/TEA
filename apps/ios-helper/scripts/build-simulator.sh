@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 IOS_HELPER_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 REPO_ROOT="$(cd "${IOS_HELPER_DIR}/../.." && pwd)"
 PROJECT_PATH="${IOS_HELPER_DIR}/TeaHelper.xcodeproj"
-HOST_PLIST="${IOS_HELPER_DIR}/Host/Info.plist"
+RUNNER_PLIST="${IOS_HELPER_DIR}/Runner/Info.plist"
 MCP_PACKAGE_JSON="${REPO_ROOT}/mcp_server/package.json"
 SCHEME="TeaHelperUITests"
 
@@ -30,10 +30,10 @@ PY
       return 0
     fi
   fi
-  /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${HOST_PLIST}" 2>/dev/null || echo "0.1.2"
+  /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${RUNNER_PLIST}" 2>/dev/null || echo "0.1.2"
 }
 
-HELPER_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${HOST_PLIST}" 2>/dev/null || echo "0.1.2")"
+HELPER_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${RUNNER_PLIST}" 2>/dev/null || echo "0.1.2")"
 HOST_ARCH="$(uname -m)"
 XCODE_RAW="$(xcodebuild -version | awk 'NR==1{ver=$2} NR==2{bld=$NF} END{printf "%s-%s", ver, bld}')"
 XCODE_TAG="$(printf '%s' "${XCODE_RAW}" | tr -cs 'A-Za-z0-9._-' '-' | sed 's/^-//; s/-$//')"
@@ -45,7 +45,6 @@ import hashlib, os, sys
 
 root = sys.argv[1]
 tracked_dirs = [
-    os.path.join(root, "Host"),
     os.path.join(root, "Runner"),
     os.path.join(root, "Packages", "TeaIosCore", "Sources"),
 ]
@@ -54,8 +53,9 @@ tracked_files = [
     os.path.join(root, "TeaHelper.xcodeproj", "project.pbxproj"),
     os.path.join(root, "TeaHelper.xcodeproj", "xcshareddata", "xcschemes", "TeaHelperUITests.xcscheme"),
     os.path.join(root, "scripts", "ensure-wda.sh"),
+    os.path.join(root, "scripts", "localize-runner.sh"),
 ]
-exts = (".swift", ".h", ".m", ".plist", ".pbxproj")
+exts = (".swift", ".h", ".m", ".plist", ".pbxproj", ".strings")
 
 paths = []
 for d in tracked_dirs:
@@ -173,7 +173,7 @@ Modes:
       <out-dir>/tea-ios-helper-simulator-v<ver>.zip
       <out-dir>/tea-ios-helper-simulator-v<ver>.zip.sha256
     If --version is omitted, reads version from mcp_server/package.json (falling back to
-    Host/Info.plist).
+    Runner/Info.plist).
 EOF
 }
 
@@ -281,10 +281,6 @@ if [[ -n "${PACKAGE_OUT_DIR}" ]]; then
     echo "error: build succeeded but no .xctestrun found under ${BUILT_PRODUCTS_DIR}" >&2
     exit 1
   fi
-  if [[ ! -d "${BUILT_SIM_DIR}/TeaHelperHost.app" ]]; then
-    echo "error: missing TeaHelperHost.app under ${BUILT_SIM_DIR}" >&2
-    exit 1
-  fi
   if [[ ! -d "${BUILT_SIM_DIR}/TeaHelperUITests-Runner.app" ]]; then
     echo "error: missing TeaHelperUITests-Runner.app under ${BUILT_SIM_DIR}" >&2
     exit 1
@@ -292,10 +288,8 @@ if [[ -n "${PACKAGE_OUT_DIR}" ]]; then
 
   STAGED_XCTESTRUN="${STAGE_PRODUCTS_DIR}/TeaHelperUITests_iphonesimulator.xctestrun"
   cp "${BUILT_XCTESTRUN}" "${STAGED_XCTESTRUN}"
-  cp -R "${BUILT_SIM_DIR}/TeaHelperHost.app" "${STAGE_SIM_DIR}/TeaHelperHost.app"
   cp -R "${BUILT_SIM_DIR}/TeaHelperUITests-Runner.app" "${STAGE_SIM_DIR}/TeaHelperUITests-Runner.app"
 
-  HOST_APP="${STAGE_SIM_DIR}/TeaHelperHost.app"
   RUNNER_APP="${STAGE_SIM_DIR}/TeaHelperUITests-Runner.app"
   XCTEST_DIR="${RUNNER_APP}/PlugIns/TeaHelperUITests.xctest"
   WDA_FW="${XCTEST_DIR}/Frameworks/WebDriverAgentLib.framework"
@@ -327,23 +321,33 @@ if [[ -n "${PACKAGE_OUT_DIR}" ]]; then
   fi
   strip -x "${WDA_BIN}"
 
+  "${SCRIPT_DIR}/localize-runner.sh" "${RUNNER_APP}"
+
   patch_xctestrun "${STAGED_XCTESTRUN}" "package"
   plutil -lint "${STAGED_XCTESTRUN}" >/dev/null
 
   # Integrity assertions
-  HOST_BIN="${HOST_APP}/TeaHelperHost"
   RUNNER_BIN="${RUNNER_APP}/TeaHelperUITests-Runner"
+  RUNNER_OUTER_PLIST="${RUNNER_APP}/Info.plist"
   XCTEST_BIN="${XCTEST_DIR}/TeaHelperUITests"
   XCTEST_PLIST="${XCTEST_DIR}/Info.plist"
 
-  for req_file in "${HOST_BIN}" "${RUNNER_BIN}" "${XCTEST_BIN}" "${XCTEST_PLIST}" "${WDA_BIN}"; do
+  for req_file in \
+    "${RUNNER_BIN}" \
+    "${RUNNER_OUTER_PLIST}" \
+    "${RUNNER_APP}/en.lproj/InfoPlist.strings" \
+    "${RUNNER_APP}/zh-Hans.lproj/InfoPlist.strings" \
+    "${RUNNER_APP}/zh-Hant.lproj/InfoPlist.strings" \
+    "${XCTEST_BIN}" \
+    "${XCTEST_PLIST}" \
+    "${WDA_BIN}"; do
     if [[ ! -f "${req_file}" ]]; then
       echo "error: missing required packaged artifact: ${req_file}" >&2
       exit 1
     fi
   done
 
-  for bin in "${HOST_BIN}" "${RUNNER_BIN}" "${XCTEST_BIN}" "${WDA_BIN}"; do
+  for bin in "${RUNNER_BIN}" "${XCTEST_BIN}" "${WDA_BIN}"; do
     lipo_archs="$(lipo -archs "${bin}")"
     if [[ " ${lipo_archs} " != *" arm64 "* || " ${lipo_archs} " != *" x86_64 "* ]]; then
       echo "error: expected universal (arm64 + x86_64) binary for ${bin}, got: ${lipo_archs}" >&2
@@ -426,8 +430,11 @@ fi
 
 patch_xctestrun "${built_xctestrun}" "local"
 
-WDA_FW="${PRODUCTS_DIR}/Release-iphonesimulator/TeaHelperUITests-Runner.app/PlugIns/TeaHelperUITests.xctest/Frameworks/WebDriverAgentLib.framework"
-XCTEST_BIN="${PRODUCTS_DIR}/Release-iphonesimulator/TeaHelperUITests-Runner.app/PlugIns/TeaHelperUITests.xctest/TeaHelperUITests"
+RUNNER_APP="${PRODUCTS_DIR}/Release-iphonesimulator/TeaHelperUITests-Runner.app"
+"${SCRIPT_DIR}/localize-runner.sh" "${RUNNER_APP}"
+
+WDA_FW="${RUNNER_APP}/PlugIns/TeaHelperUITests.xctest/Frameworks/WebDriverAgentLib.framework"
+XCTEST_BIN="${RUNNER_APP}/PlugIns/TeaHelperUITests.xctest/TeaHelperUITests"
 if [[ ! -f "${WDA_FW}/WebDriverAgentLib" ]]; then
   echo "error: missing embedded WebDriverAgentLib.framework at ${WDA_FW}" >&2
   exit 1

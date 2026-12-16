@@ -1,5 +1,58 @@
 import Foundation
 
+/// Pre-compiled case-insensitive text matcher shared by `SelectorMatcher` and `TransientEventBuffer`.
+public struct TextMatcher: Sendable {
+    private let lowered: String?
+    private let mode: MatchMode
+    private let regex: NSRegularExpression?
+
+    public var isActive: Bool { lowered != nil }
+
+    public init(raw: String?, mode: MatchMode, field: String, required: Bool = false) throws {
+        self.mode = mode
+        if let raw, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.lowered = trimmed.lowercased()
+            if mode == .regex {
+                do {
+                    self.regex = try NSRegularExpression(
+                        pattern: trimmed,
+                        options: [.caseInsensitive, .dotMatchesLineSeparators]
+                    )
+                } catch {
+                    throw HelperCommandError(
+                        code: .invalidSelector,
+                        message: "\(field)=\"\(trimmed)\" is not a valid regular expression: \(error.localizedDescription)"
+                    )
+                }
+            } else {
+                self.regex = nil
+            }
+        } else if required {
+            throw HelperCommandError(code: .invalidSelector, message: "\(field) must be a non-empty string.")
+        } else {
+            self.lowered = nil
+            self.regex = nil
+        }
+    }
+
+    public func matches(_ actual: String?) -> Bool {
+        guard let lowered else { return true }
+        guard let actual else { return false }
+        let value = actual.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch mode {
+        case .exact:
+            return value.lowercased() == lowered
+        case .contains:
+            return value.lowercased().contains(lowered)
+        case .regex:
+            guard let regex else { return false }
+            let range = NSRange(value.startIndex..<value.endIndex, in: value)
+            return regex.firstMatch(in: value, options: [], range: range) != nil
+        }
+    }
+}
+
 /// A single UI node matched by `SelectorMatcher` along with its resolved physical pixel geometry.
 public struct MatchedNode: Equatable, Sendable {
     public let node: IosUiNode
@@ -61,7 +114,6 @@ public struct MatchedNode: Equatable, Sendable {
         self.path = path
     }
 
-    /// Concise description matching TEA's ambiguity summary format.
     public var description: String {
         var bits: [String] = ["type=\(normalizedType)"]
         if let id = CompactTreeFormatter.normalizeIdentifier(node.identifier) {
@@ -78,32 +130,14 @@ public struct MatchedNode: Equatable, Sendable {
     }
 }
 
-/// Result of running `SelectorMatcher.match`.
 public enum MatchOutcome: Equatable, Sendable {
     case invalidSelector(message: String)
     case matched(MatchedNode)
-    case ambiguous(matches: [MatchedNode], summary: String)
+    case ambiguous(matches: [MatchedNode])
     case indexOutOfRange(index: Int, matches: [MatchedNode], closest: [String], message: String)
     case notFound(anchorCount: Int?, closest: [String], message: String)
-
-    public var selectedMatch: MatchedNode? {
-        if case .matched(let m) = self { return m }
-        return nil
-    }
-
-    public var errorCode: HelperErrorCode? {
-        switch self {
-        case .invalidSelector: return .invalidSelector
-        case .matched: return nil
-        case .ambiguous: return nil
-        case .indexOutOfRange: return .elementIndexOutOfRange
-        case .notFound: return .elementNotFound
-        }
-    }
 }
 
-/// Action-level selection resolved from a `MatchOutcome`: defaults ambiguous multi-match
-/// selectors to `matchIndex=0` with a diagnostic warning instead of hard-failing.
 public enum ActionSelection: Equatable, Sendable {
     case selected(match: MatchedNode, warning: String?)
     case retryableNotFound(message: String)
@@ -115,10 +149,8 @@ public enum ActionSelection: Equatable, Sendable {
 public enum SelectorMatcher {
     private static let maxClosestWalkNodes = 4000
     private static let maxClimbDepth = 6
-    private static let ambiguityLimit = 8
     public static let ambiguityWarningPreviewLimit = 4
 
-    /// Evaluates `selector` across inspectable windows using physical pixel scaling.
     public static func match(
         selector: ElementSelector,
         windows: [IosWindowSnapshot],
@@ -170,12 +202,11 @@ public enum SelectorMatcher {
         let anchorCount: Int?
 
         if compiled.anchor != nil {
-            let resolution = resolveAnchorContainers(
+            switch resolveAnchorContainers(
                 nodes: flatNodes,
                 screenWidthPx: safeScreenWidthPx,
                 screenHeightPx: safeScreenHeightPx
-            )
-            switch resolution {
+            ) {
             case .anchorNotFound:
                 anchorCount = 0
                 rawMatched = []
@@ -193,68 +224,39 @@ public enum SelectorMatcher {
         let matched = deduplicateMatches(rawMatched, visibleOnly: visibleOnly)
 
         if let index = selector.index {
-            if index < matched.count {
-                return .matched(matched[index])
-            }
+            if index < matched.count { return .matched(matched[index]) }
             if matched.isEmpty {
                 let (closestList, message) = buildNotFound(
-                    selector: selector,
-                    mode: mode,
-                    flatNodes: flatNodes,
-                    anchorCount: anchorCount
+                    selector: selector, mode: mode, flatNodes: flatNodes, anchorCount: anchorCount
                 )
                 return .notFound(anchorCount: anchorCount, closest: closestList, message: message)
             }
             let closestList = closestSuggestions(selector: selector, mode: mode, flatNodes: flatNodes)
             let suffix = closestList.isEmpty ? "" : "\nClosest: " + closestList.joined(separator: "; ")
-            let msg =
-                "index \(index) is out of range: \(matched.count) element(s) match " +
-                "\(describeSelector(selector))\(suffix)."
+            let msg = "index \(index) is out of range: \(matched.count) element(s) match \(describeSelector(selector))\(suffix)."
             return .indexOutOfRange(index: index, matches: matched, closest: closestList, message: msg)
         }
 
-        if matched.count == 1 {
-            return .matched(matched[0])
-        }
-
-        if matched.count > 1 {
-            let sample = matched.prefix(ambiguityLimit).enumerated().map { idx, m in
-                "  [\(idx)] \(m.description)"
-            }.joined(separator: "\n")
-            let summary =
-                "\(matched.count) elements match \(describeSelector(selector)); " +
-                "the target is ambiguous.\n\(sample)"
-            return .ambiguous(matches: matched, summary: summary)
-        }
+        if matched.count == 1 { return .matched(matched[0]) }
+        if matched.count > 1 { return .ambiguous(matches: matched) }
 
         let (closestList, message) = buildNotFound(
-            selector: selector,
-            mode: mode,
-            flatNodes: flatNodes,
-            anchorCount: anchorCount
+            selector: selector, mode: mode, flatNodes: flatNodes, anchorCount: anchorCount
         )
         return .notFound(anchorCount: anchorCount, closest: closestList, message: message)
     }
 
-    /// Resolves a `MatchOutcome` for selector-based actions (`click_element`, `long_press_element`):
-    /// selects `matches[0]` with an ambiguity warning when multiple distinct elements match without
-    /// an explicit `index`, while keeping `element_not_found`, `element_index_out_of_range`, and
-    /// `invalid_selector` intact.
-    public static func selectForAction(
-        outcome: MatchOutcome,
-        selector: ElementSelector
-    ) -> ActionSelection {
+    public static func selectForAction(outcome: MatchOutcome, selector: ElementSelector) -> ActionSelection {
         switch outcome {
         case .invalidSelector(let message):
             return .invalidSelector(message: message)
         case .matched(let matched):
             return .selected(match: matched, warning: nil)
-        case .ambiguous(let matches, _):
+        case .ambiguous(let matches):
             guard let first = matches.first else {
                 return .retryableNotFound(message: "No element matches \(describeSelector(selector)).")
             }
-            let warning = buildAmbiguousWarning(selector: selector, matches: matches)
-            return .selected(match: first, warning: warning)
+            return .selected(match: first, warning: buildAmbiguousWarning(selector: selector, matches: matches))
         case .indexOutOfRange(_, _, _, let message):
             return .retryableIndexOutOfRange(message: message)
         case .notFound(_, _, let message):
@@ -262,17 +264,13 @@ public enum SelectorMatcher {
         }
     }
 
-    /// Formats the cross-platform ambiguity warning emitted when a multi-match selector action
-    /// defaults to `matchIndex=0`.
     public static func buildAmbiguousWarning(
         selector: ElementSelector,
         matches: [MatchedNode],
         previewLimit: Int = ambiguityWarningPreviewLimit
     ) -> String {
         let shown = matches.prefix(max(1, previewLimit))
-        let preview = shown.enumerated().map { idx, m in
-            "[\(idx)] \(m.description)"
-        }.joined(separator: "; ")
+        let preview = shown.enumerated().map { idx, m in "[\(idx)] \(m.description)" }.joined(separator: "; ")
         let remaining = max(0, matches.count - shown.count)
         let more = remaining > 0 ? "; +\(remaining) more" : ""
         let detailPart = preview.isEmpty ? "" : " (\(preview)\(more))"
@@ -280,12 +278,7 @@ public enum SelectorMatcher {
             "acted on matchIndex=0 by default. Narrow selector or specify matchIndex if another target was intended."
     }
 
-    /// Removes identical-bounds ghost duplicates in order while preserving distinct-position nodes
-    /// and cross-window / cross-type / semantically distinct nodes.
-    internal static func deduplicateMatches(
-        _ matches: [MatchedNode],
-        visibleOnly: Bool
-    ) -> [MatchedNode] {
+    internal static func deduplicateMatches(_ matches: [MatchedNode], visibleOnly: Bool) -> [MatchedNode] {
         guard matches.count > 1 else { return matches }
         var seen: Set<GhostNodeKey> = []
         seen.reserveCapacity(matches.count)
@@ -305,9 +298,7 @@ public enum SelectorMatcher {
                 bounds: dedupBounds
             )
             if let key {
-                if seen.insert(key).inserted {
-                    kept.append(match)
-                }
+                if seen.insert(key).inserted { kept.append(match) }
             } else {
                 kept.append(match)
             }
@@ -442,8 +433,9 @@ public enum SelectorMatcher {
 
         var childrenByParent: [Int: [Int]] = [:]
         for idx in nodes.indices {
-            guard let parent = nodes[idx].parentIndex else { continue }
-            childrenByParent[parent, default: []].append(idx)
+            if let parent = nodes[idx].parentIndex {
+                childrenByParent[parent, default: []].append(idx)
+            }
         }
 
         var collected: [Int] = []
@@ -457,15 +449,11 @@ public enum SelectorMatcher {
                 let type = candidate.resolved.fields.normalizedType
 
                 if depth > 0 {
-                    if CompactTreeFormatter.scrollContainerTypes.contains(type) {
-                        break
-                    }
+                    if CompactTreeFormatter.scrollContainerTypes.contains(type) { break }
                     let bounds = candidate.effectiveContainerBounds
                     let h = Double(bounds.height)
                     let w = Double(bounds.width)
-                    if screenHeightPx > 0 && h > Double(screenHeightPx) * 0.75 {
-                        break
-                    }
+                    if screenHeightPx > 0 && h > Double(screenHeightPx) * 0.75 { break }
                     if depth >= 2 && screenHeightPx > 0 && screenWidthPx > 0 &&
                         h > Double(screenHeightPx) * 0.65 && w > Double(screenWidthPx) * 0.85
                     {
@@ -478,32 +466,17 @@ public enum SelectorMatcher {
                     }
                 }
 
-                let subMatches = collectTargetsInSubtree(
-                    rootIdx: currentIdx,
-                    nodes: nodes,
-                    childrenByParent: childrenByParent
-                )
+                let subMatches = collectTargetsInSubtree(rootIdx: currentIdx, nodes: nodes, childrenByParent: childrenByParent)
                 let siblingOrDescMatches = subMatches.filter { $0 != anchorIdx }
                 if !siblingOrDescMatches.isEmpty {
-                    for hit in siblingOrDescMatches where !seen.contains(hit) {
-                        seen.insert(hit)
-                        collected.append(hit)
-                    }
+                    for hit in siblingOrDescMatches where seen.insert(hit).inserted { collected.append(hit) }
                     break
                 }
                 if depth == 0 && !subMatches.isEmpty {
-                    for hit in subMatches where !seen.contains(hit) {
-                        seen.insert(hit)
-                        collected.append(hit)
-                    }
+                    for hit in subMatches where seen.insert(hit).inserted { collected.append(hit) }
                     break
                 }
-
-                // Stop at the row Cell containing the anchor so sibling Cells never leak in.
-                if type == "Cell" {
-                    break
-                }
-
+                if type == "Cell" { break }
                 cur = candidate.parentIndex
                 depth += 1
             }
@@ -519,94 +492,31 @@ public enum SelectorMatcher {
     ) -> [Int] {
         var out: [Int] = []
         func dfs(_ idx: Int) {
-            let node = nodes[idx]
-            if node.isVisible && node.isTargetMatch {
-                out.append(idx)
-            }
-            for childIdx in childrenByParent[idx] ?? [] {
-                dfs(childIdx)
-            }
+            if nodes[idx].isVisible && nodes[idx].isTargetMatch { out.append(idx) }
+            for childIdx in childrenByParent[idx] ?? [] { dfs(childIdx) }
         }
         dfs(rootIdx)
         return out
     }
 
-    // MARK: - Field Matching
-
-    private struct FieldMatcher {
-        private let query: String?
-        private let lowered: String?
-        private let mode: MatchMode
-        private let regex: NSRegularExpression?
-
-        init(raw: String?, mode: MatchMode, field: String) throws {
-            self.mode = mode
-            if let raw, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                self.query = trimmed
-                self.lowered = trimmed.lowercased()
-                if mode == .regex {
-                    do {
-                        self.regex = try NSRegularExpression(
-                            pattern: trimmed,
-                            options: [.caseInsensitive, .dotMatchesLineSeparators]
-                        )
-                    } catch {
-                        throw HelperCommandError(
-                            code: .invalidSelector,
-                            message: "\(field)=\"\(trimmed)\" is not a valid regular expression: \(error.localizedDescription)"
-                        )
-                    }
-                } else {
-                    self.regex = nil
-                }
-            } else {
-                self.query = nil
-                self.lowered = nil
-                self.regex = nil
-            }
-        }
-
-        func matches(_ actual: String?) -> Bool {
-            guard let query else { return true }
-            guard let actual else { return false }
-            let value = actual.trimmingCharacters(in: .whitespacesAndNewlines)
-            switch mode {
-            case .exact:
-                return value.lowercased() == (lowered ?? query.lowercased())
-            case .contains:
-                return value.lowercased().contains(lowered ?? query.lowercased())
-            case .regex:
-                guard let regex else { return false }
-                let range = NSRange(value.startIndex..<value.endIndex, in: value)
-                return regex.firstMatch(in: value, options: [], range: range) != nil
-            }
-        }
-    }
-
     private struct CompiledSelector {
-        let id: FieldMatcher
-        let text: FieldMatcher
-        let label: FieldMatcher
-        let elementType: FieldMatcher
-        let anchor: FieldMatcher?
+        let id: TextMatcher
+        let text: TextMatcher
+        let label: TextMatcher
+        let elementType: TextMatcher
+        let anchor: TextMatcher?
 
         init(selector: ElementSelector, mode: MatchMode) throws {
-            self.id = try FieldMatcher(raw: selector.id, mode: mode, field: "id")
-            self.text = try FieldMatcher(raw: selector.text, mode: mode, field: "text")
-            self.label = try FieldMatcher(raw: selector.label, mode: mode, field: "label")
-            self.elementType = try FieldMatcher(raw: selector.element_type, mode: mode, field: "element_type")
-            if let anchorRaw = selector.anchor_text,
-               !anchorRaw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            {
-                self.anchor = try FieldMatcher(raw: anchorRaw, mode: mode, field: "anchor_text")
-            } else {
-                self.anchor = nil
-            }
+            self.id = try TextMatcher(raw: selector.id, mode: mode, field: "id")
+            self.text = try TextMatcher(raw: selector.text, mode: mode, field: "text")
+            self.label = try TextMatcher(raw: selector.label, mode: mode, field: "label")
+            self.elementType = try TextMatcher(raw: selector.element_type, mode: mode, field: "element_type")
+            let anchorMatcher = try TextMatcher(raw: selector.anchor_text, mode: mode, field: "anchor_text")
+            self.anchor = anchorMatcher.isActive ? anchorMatcher : nil
         }
 
         func matches(resolved: ResolvedTreeNode, effectiveLabel: String?) -> Bool {
-            id.matches(CompactTreeFormatter.normalizeIdentifier(resolved.raw.identifier)) &&
+            id.matches(resolved.fields.normalizedIdentifier) &&
                 text.matches(resolved.fields.text) &&
                 label.matches(effectiveLabel) &&
                 elementType.matches(resolved.fields.normalizedType)
@@ -625,20 +535,15 @@ public enum SelectorMatcher {
             let count = anchorCount ?? 0
             if count == 0 {
                 let closestAnchors = closestForRaw(raw: anchorQuery, mode: mode, flatNodes: flatNodes)
-                let suffix = closestAnchors.isEmpty
-                    ? ""
-                    : "\nClosest anchors: " + closestAnchors.joined(separator: "; ")
-                return (
-                    closestAnchors,
-                    "No anchor element matches anchor_text=\"\(anchorQuery)\".\(suffix)"
-                )
+                let suffix = closestAnchors.isEmpty ? "" : "\nClosest anchors: " + closestAnchors.joined(separator: "; ")
+                return (closestAnchors, "No anchor element matches anchor_text=\"\(anchorQuery)\".\(suffix)")
             }
             let closestList = closestSuggestions(selector: selector, mode: mode, flatNodes: flatNodes)
             let suffix = closestList.isEmpty ? "" : "\nClosest: " + closestList.joined(separator: "; ")
             return (
                 closestList,
                 "Found \(count) anchor(s) matching anchor_text=\"\(anchorQuery)\", " +
-                    "but no target matches \(describeSelectorWithoutAnchor(selector)) in the same container.\(suffix)"
+                    "but no target matches \(describeSelector(selector, includeAnchor: false)) in the same container.\(suffix)"
             )
         }
 
@@ -672,23 +577,24 @@ public enum SelectorMatcher {
         let needle = normalizeCaption(raw)
         if needle.isEmpty { return [] }
 
-        var candidates: [(score: Double, caption: String, id: String)] = []
+        var candidates: [(score: Double, caption: String, idSuffix: String)] = []
         for (walked, item) in flatNodes.enumerated() {
             if walked >= maxClosestWalkNodes { break }
             guard item.isVisible else { continue }
 
             let textVal = item.resolved.fields.text.flatMap(CompactTreeFormatter.nonBlank)
-            let rawLabel = CompactTreeFormatter.nonBlank(item.resolved.raw.label)
             let semanticLabel = item.resolved.fields.label.flatMap(CompactTreeFormatter.nonBlank)
+            let rawLabel = CompactTreeFormatter.nonBlank(item.resolved.raw.label)
             let candidateLabel = semanticLabel ?? rawLabel
             let labelVal = (candidateLabel != textVal) ? candidateLabel : nil
-            let id = CompactTreeFormatter.normalizeIdentifier(item.resolved.raw.identifier) ?? ""
+            let idVal = item.resolved.fields.normalizedIdentifier
 
-            for (field, value) in [("text", textVal), ("label", labelVal)] {
+            for (field, value) in [("text", textVal), ("label", labelVal), ("id", idVal)] {
                 guard let value else { continue }
                 let score = similarity(needle, normalizeCaption(value))
                 if score >= 0.45 {
-                    candidates.append((score, "\(field)=\"\(value)\"", id))
+                    let idSuffix = (field == "id") ? "" : (idVal ?? "")
+                    candidates.append((score, "\(field)=\"\(value)\"", idSuffix))
                 }
             }
         }
@@ -696,8 +602,8 @@ public enum SelectorMatcher {
         return candidates
             .sorted { $0.score > $1.score }
             .prefix(limit)
-            .map { _, caption, id in
-                id.isEmpty ? caption : "\(caption) (\(id))"
+            .map { _, caption, idSuffix in
+                idSuffix.isEmpty ? caption : "\(caption) (\(idSuffix))"
             }
     }
 
@@ -710,19 +616,13 @@ public enum SelectorMatcher {
         let longest = max(a.count, b.count)
         if longest == 0 { return 1.0 }
         let edit = 1.0 - Double(levenshtein(a, b)) / Double(longest)
-        // Combine edit distance and character-bigram Dice so longer captions differing in one word still surface.
         return max(edit, dice(a, b))
     }
 
     private static func dice(_ a: [Character], _ b: [Character]) -> Double {
-        if a.count < 2 || b.count < 2 {
-            return a == b ? 1.0 : 0.0
-        }
+        if a.count < 2 || b.count < 2 { return a == b ? 1.0 : 0.0 }
         var pool: [String: Int] = [:]
-        for i in 0..<(a.count - 1) {
-            let gram = String([a[i], a[i + 1]])
-            pool[gram, default: 0] += 1
-        }
+        for i in 0..<(a.count - 1) { pool[String([a[i], a[i + 1]]), default: 0] += 1 }
         var hits = 0
         for i in 0..<(b.count - 1) {
             let gram = String([b[i], b[i + 1]])
@@ -748,23 +648,13 @@ public enum SelectorMatcher {
         return previous[b.count]
     }
 
-    private static func describeSelectorWithoutAnchor(_ selector: ElementSelector) -> String {
+    private static func describeSelector(_ selector: ElementSelector, includeAnchor: Bool = true) -> String {
         var parts: [String] = []
         if let id = selector.id { parts.append("id=\"\(id)\"") }
         if let text = selector.text { parts.append("text=\"\(text)\"") }
         if let label = selector.label { parts.append("label=\"\(label)\"") }
         if let elementType = selector.element_type { parts.append("element_type=\"\(elementType)\"") }
-        if let mode = selector.match_mode { parts.append("mode=\(mode.rawValue)") }
-        return parts.isEmpty ? "an empty selector" : parts.joined(separator: " + ")
-    }
-
-    private static func describeSelector(_ selector: ElementSelector) -> String {
-        var parts: [String] = []
-        if let id = selector.id { parts.append("id=\"\(id)\"") }
-        if let text = selector.text { parts.append("text=\"\(text)\"") }
-        if let label = selector.label { parts.append("label=\"\(label)\"") }
-        if let elementType = selector.element_type { parts.append("element_type=\"\(elementType)\"") }
-        if let anchor = CompactTreeFormatter.nonBlank(selector.anchor_text) {
+        if includeAnchor, let anchor = CompactTreeFormatter.nonBlank(selector.anchor_text) {
             parts.append("anchor_text=\"\(anchor)\"")
         }
         if let mode = selector.match_mode { parts.append("mode=\(mode.rawValue)") }

@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""TEA 项目档案校验与辅助工具（零第三方依赖，仅使用 Python 标准库）。
+"""TEA project archive validator and helper CLI (zero third-party dependencies, Python stdlib only).
 
-默认用法：
-  python3 check_notes.py projects/<项目名>-<platform> [--limit 3000] [--credentials <路径>] [--run <运行目录>]
-  python3 check_notes.py --run runs/<run_id> [--credentials <路径>]
+Usage:
+  python3 check_archive.py projects/<project>-<platform> [--credentials <path>] [--run <run_dir>]
+  python3 check_archive.py --run runs/<run_id> [--credentials <path>]
 
-辅助子命令：
-  python3 check_notes.py --init projects/<项目名>-<platform> --name "<应用名>" --app-id "<应用标识>"
-  python3 check_notes.py --move <旧相对路径> <新相对路径> projects/<项目名>-<platform>
+Subcommands:
+  python3 check_archive.py --init projects/<project>-<platform> --name "<app_name>" --app-id "<app_id>"
+  python3 check_archive.py --move <old_rel> <new_rel> projects/<project>-<platform>
 """
 
 import argparse
@@ -25,9 +25,17 @@ def _nfc(text: str) -> str:
     return unicodedata.normalize("NFC", text)
 
 INDEX = Path("index.md")
-LIMIT = 3000
+ALLOWED_DOMAIN_FILES = {"glossary.md", "rules.md"}
+ALLOWED_PROJECT_TOP_FILES = frozenset({"index.md"})
+ALLOWED_PROJECT_TOP_DIRS = frozenset({"pages", "features", "domain", "screenshots", "notes"})
+ALLOWED_MD_TOP_DIRS = frozenset({"pages", "features", "domain", "notes"})
+ALLOWED_RUN_TOP_FILES = frozenset({"result.md", "trace.jsonl", "journal.md"})
+ALLOWED_RUN_TOP_DIRS = frozenset({"shots", "trees", "logs"})
+ALLOWED_WORKSPACE_TOP_FILES = frozenset({"credentials.yaml"})
+ALLOWED_WORKSPACE_TOP_DIRS = frozenset({"projects", "runs"})
+MAX_UNEXPECTED_WARNINGS = 8
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
-REQUIRED_PAGE_SECTIONS = ("参考截图", "UI 示意", "页面功能", "页面跳转")
+REQUIRED_PAGE_SECTIONS = ("Reference Screenshots", "UI Layout", "Capabilities", "Navigation")
 VALID_STATUSES = {"verified", "stub", "broken"}
 VALID_ROUTES = {"layout", "branch", "modal", "external"}
 VALID_FEATURE_KINDS = {"panel", "section", "overlay"}
@@ -83,12 +91,12 @@ def is_valid_iso_timestamp(value: str) -> bool:
 def _timestamp_error_message(key: str, val_str: str) -> str:
     if TZ_SUFFIX_TIMESTAMP_RE.match(val_str):
         return (
-            f"{key} `{val_str}` 请直接写电脑本地时间（如 2026-12-03T12:00:00 或 2026-12-03 12:00:00），"
-            "不要带 UTC（Z）或时区偏移后缀"
+            f"{key} `{val_str}` must use local wall-clock time (e.g. 2026-12-03T12:00:00 or 2026-12-03 12:00:00) "
+            "without UTC (Z) or timezone offset suffixes"
         )
     return (
-        f"{key} `{val_str}` 须为合法的电脑本地时间戳"
-        "（如 2026-12-03T12:00:00 或 2026-12-03 12:00:00，不带时区后缀）"
+        f"{key} `{val_str}` must be a valid local timestamp "
+        "(e.g. 2026-12-03T12:00:00 or 2026-12-03 12:00:00, no timezone suffix)"
     )
 
 
@@ -112,10 +120,10 @@ def is_valid_project_dir_name(name: str) -> bool:
 
 
 def _project_dir_name_error(name: str) -> str:
-    base = f"项目目录名必须以 -android 或 -ios 结尾（例如 projects/示例应用-android），当前为：{name}"
+    base = f"project directory name must end with -android or -ios (e.g. projects/example-android); got: {name}"
     if name.endswith(("-ios-simulator", "-ios-device")):
         return (
-            f"{base}（归档目录按 OS 家族统一使用 -ios，ios-simulator 与 ios-device 共享 projects/<项目名>-ios）"
+            f"{base} (archive directories use OS family -ios; ios-simulator and ios-device share projects/<project>-ios)"
         )
     return base
 
@@ -250,7 +258,7 @@ def resolve_credentials_path(target_dir: Path, explicit: Path | None) -> tuple[P
         resolved = explicit.resolve()
         if resolved.is_file():
             return resolved, None
-        return None, f"指定的凭据文件不存在：{explicit}，已跳过凭据反查"
+        return None, f"specified credentials file not found: {explicit}; skipped credential scan"
 
     resolved_target = target_dir.resolve()
     for cand in (resolved_target.parent.parent / "credentials.yaml", resolved_target.parent / "credentials.yaml"):
@@ -304,12 +312,12 @@ def find_credential_value_warnings(
     warnings: list[tuple[int, str]] = []
     for idx, raw_line in enumerate(lines):
         if any(_line_contains_literal_value(raw_line, val) for val in values):
-            warnings.append((idx + 1, "可能存在明文凭据泄露"))
+            warnings.append((idx + 1, "possible plaintext credential leak"))
     return warnings
 
 DEFAULT_GRAPH_JSON = {
     "collapse-filter": False,
-    "search": r"-path:/^notes\//",
+    "search": r"-path:/^domain\//",
     "showTags": False,
     "showAttachments": False,
     "hideUnresolved": False,
@@ -412,7 +420,7 @@ def unquote_scalar(raw: str) -> str:
 def parse_inline_list(raw: str) -> tuple[list[str] | None, str | None]:
     inner = raw.strip()
     if not (inner.startswith("[") and inner.endswith("]")):
-        return None, "行内数组缺少闭合方括号 ]"
+        return None, "inline array is missing closing bracket ]"
     content = inner[1:-1].strip()
     if not content:
         return [], None
@@ -472,7 +480,7 @@ def parse_inline_list(raw: str) -> tuple[list[str] | None, str | None]:
         cur.append(ch)
         i += 1
     if quote:
-        return None, "行内数组引号未闭合"
+        return None, "inline array has an unclosed quote"
     tail = unquote_scalar("".join(cur))
     if tail:
         items.append(tail)
@@ -489,7 +497,7 @@ def parse_frontmatter(lines: list[str], rel: Path) -> tuple[dict[str, object], i
 
     end = next((i for i in range(1, len(lines)) if lines[i].rstrip(" \t") == "---"), None)
     if end is None:
-        return {}, 0, [(f"{rel}:1", "YAML 头部缺少结束行 ---")]
+        return {}, 0, [(f"{rel}:1", "YAML frontmatter is missing closing delimiter ---")]
 
     data: dict[str, object] = {}
     errors: list[tuple[str, str]] = []
@@ -501,7 +509,7 @@ def parse_frontmatter(lines: list[str], rel: Path) -> tuple[dict[str, object], i
         if not raw_line.strip() or raw_line.lstrip().startswith("#"):
             continue
         if "\t" in raw_line[: len(raw_line) - len(raw_line.lstrip())]:
-            errors.append((f"{rel}:{lineno}", "YAML 头部缩进不能使用 Tab"))
+            errors.append((f"{rel}:{lineno}", "YAML frontmatter indentation cannot use Tab"))
             continue
 
         stripped = raw_line.lstrip(" ")
@@ -510,7 +518,7 @@ def parse_frontmatter(lines: list[str], rel: Path) -> tuple[dict[str, object], i
         if indent > 0 or stripped.startswith("- "):
             if stripped.startswith("- "):
                 if current_list_key is None:
-                    errors.append((f"{rel}:{lineno}", "列表项 `- ...` 缺少所属的键"))
+                    errors.append((f"{rel}:{lineno}", "list item `- ...` has no parent key"))
                     continue
                 item_raw = strip_unquoted_comment(stripped[2:].strip())
                 item_val = unquote_scalar(item_raw)
@@ -519,18 +527,18 @@ def parse_frontmatter(lines: list[str], rel: Path) -> tuple[dict[str, object], i
                     existing = []
                     data[current_list_key] = existing
                 elif not isinstance(existing, list):
-                    errors.append((f"{rel}:{lineno}", f"键 `{current_list_key}` 既写了标量又写了列表项"))
+                    errors.append((f"{rel}:{lineno}", f"key `{current_list_key}` has both a scalar value and list items"))
                     continue
                 if item_val:
                     existing.append(item_val)
                 continue
-            errors.append((f"{rel}:{lineno}", f"不支持的 YAML 缩进写法：{stripped}"))
+            errors.append((f"{rel}:{lineno}", f"unsupported YAML indentation: {stripped}"))
             continue
 
         current_list_key = None
         m = YAML_KEY_RE.match(raw_line)
         if not m:
-            errors.append((f"{rel}:{lineno}", f"无效的 YAML 键值对：{raw_line}"))
+            errors.append((f"{rel}:{lineno}", f"invalid YAML key-value pair: {raw_line}"))
             continue
 
         key = m.group(1).strip()
@@ -833,26 +841,26 @@ def _yaml_scalar(value: str) -> str:
 def init_project(project_dir: Path, name: str, app_id: str) -> int:
     """Initialize a new App Map project skeleton and silently generate default .obsidian/graph.json config if missing."""
     if not name.strip() or not app_id.strip():
-        print("错误：--init 需要提供非空的 --name 与 --app-id。", file=sys.stderr)
+        print("Error: --init requires non-empty --name and --app-id.", file=sys.stderr)
         return 2
 
     resolved = project_dir.resolve()
     skill_root = Path(__file__).resolve().parents[1]
     if resolved == skill_root or skill_root in resolved.parents:
         print(
-            f"错误：禁止在 Skill 目录内初始化项目（{resolved}）；请保持工作目录在 workspace_root 下执行，或传入工作区绝对路径。",
+            f"Error: cannot initialize project inside skill directory ({resolved}); run from workspace_root or pass a workspace path.",
             file=sys.stderr,
         )
         return 2
 
     if not is_valid_project_dir_name(resolved.name):
         print(
-            f"错误：{_project_dir_name_error(resolved.name)}",
+            f"Error: {_project_dir_name_error(resolved.name)}",
             file=sys.stderr,
         )
         return 2
 
-    for sub in ("pages", "features", "screenshots", "notes", ".obsidian"):
+    for sub in ("pages", "features", "screenshots", ".obsidian"):
         (resolved / sub).mkdir(parents=True, exist_ok=True)
 
     graph_path = resolved / ".obsidian" / "graph.json"
@@ -863,18 +871,11 @@ def init_project(project_dir: Path, name: str, app_id: str) -> int:
     if not index_path.exists():
         clean_name = name.strip()
         index_path.write_text(
-            f"---\nname: {_yaml_scalar(clean_name)}\napp_id: {_yaml_scalar(app_id)}\n---\n\n# {clean_name}\n\n应用一句话简介。\n\n## 入口页\n",
+            f"---\nname: {_yaml_scalar(clean_name)}\napp_id: {_yaml_scalar(app_id)}\n---\n\n# {clean_name}\n\nOne-line app summary.\n\n## Entry Pages\n",
             encoding="utf-8",
         )
 
-    notes_path = resolved / "notes" / "general.md"
-    if not notes_path.exists():
-        notes_path.write_text(
-            "# 应用级通用笔记\n\n仅记录跨页面、全应用级成立的长期通用经验与环境约束。\n",
-            encoding="utf-8",
-        )
-
-    print(f"已初始化项目目录：{resolved}")
+    print(f"Initialized project directory: {resolved}")
     return 0
 
 
@@ -947,43 +948,43 @@ def _rename_path(src: Path, dst: Path, case_only: bool) -> None:
 def move_entry(old_rel: str, new_rel: str, project_dir: Path) -> int:
     project = project_dir.resolve()
     if not project.is_dir():
-        print(f"错误：找不到项目目录 {project_dir}", file=sys.stderr)
+        print(f"Error: project directory not found: {project_dir}", file=sys.stderr)
         return 1
 
     old_clean = normalize_rel_arg(old_rel)
     new_clean = normalize_rel_arg(new_rel)
     if _has_invalid_rel_segments(old_clean):
-        print(f"错误：非法的源路径 {old_rel}", file=sys.stderr)
+        print(f"Error: invalid source path: {old_rel}", file=sys.stderr)
         return 1
     if _has_invalid_rel_segments(new_clean):
-        print(f"错误：非法的目标路径 {new_rel}", file=sys.stderr)
+        print(f"Error: invalid target path: {new_rel}", file=sys.stderr)
         return 1
 
     old_parts = tuple(old_clean.split("/"))
     new_parts = tuple(new_clean.split("/"))
     if old_parts[0] not in ("pages", "features") or len(old_parts) < 2:
         print(
-            f"错误：不支持移动源路径 {old_rel}（仅支持 pages/<...> 或 features/<功能名>）",
+            f"Error: unsupported source path {old_rel} (only pages/<...> or features/<name> is supported)",
             file=sys.stderr,
         )
         return 1
     if new_parts[0] not in ("pages", "features") or len(new_parts) < 2:
         print(
-            f"错误：目标路径 {new_rel} 不符合规范（仅支持 pages/<...> 或 features/<功能名>）",
+            f"Error: invalid target path {new_rel} (only pages/<...> or features/<name> is supported)",
             file=sys.stderr,
         )
         return 1
     if old_parts[0] != new_parts[0]:
-        print("错误：不支持跨顶级目录（pages/ 与 features/ 之间）移动。", file=sys.stderr)
+        print("Error: moving across top-level directories (pages/ vs features/) is not supported.", file=sys.stderr)
         return 1
     if new_parts[0] == "features" and len(new_parts) != 2:
-        print(f"错误：features/ 仅支持单层平铺，禁止嵌套子目录：{new_rel}", file=sys.stderr)
+        print(f"Error: features/ must be flat (nested subdirectories are not allowed): {new_rel}", file=sys.stderr)
         return 1
     if old_clean == new_clean:
-        print("错误：源路径与目标路径相同，无需移动。", file=sys.stderr)
+        print("Error: source and target paths are identical.", file=sys.stderr)
         return 1
     if new_clean.startswith(old_clean + "/"):
-        print(f"错误：不能将节点移动到其自身子目录下（{old_clean} -> {new_clean}）。", file=sys.stderr)
+        print(f"Error: cannot move a node inside its own subtree ({old_clean} -> {new_clean}).", file=sys.stderr)
         return 1
 
     old_file_parts = old_parts[:-1] + (f"{old_parts[-1]}.md",)
@@ -992,11 +993,11 @@ def move_entry(old_rel: str, new_rel: str, project_dir: Path) -> int:
         probe_src = project / f"{old_clean}.md"
         if probe_src.is_file() and not probe_src.is_symlink():
             print(
-                f"错误：源文件 {old_clean}.md 的路径大小写与磁盘实际文件不一致，请传入精确大小写路径。",
+                f"Error: source path {old_clean}.md does not match on-disk casing; pass the exact case.",
                 file=sys.stderr,
             )
         else:
-            print(f"错误：找不到源文件 {old_clean}.md", file=sys.stderr)
+            print(f"Error: source file not found: {old_clean}.md", file=sys.stderr)
         return 1
 
     src_file = resolved_src_file
@@ -1014,7 +1015,7 @@ def move_entry(old_rel: str, new_rel: str, project_dir: Path) -> int:
             except OSError:
                 same_file = False
         if not same_file:
-            print(f"错误：目标文件 {new_clean}.md 已存在。", file=sys.stderr)
+            print(f"Error: target file already exists: {new_clean}.md", file=sys.stderr)
             return 1
 
     same_dir = False
@@ -1025,7 +1026,7 @@ def move_entry(old_rel: str, new_rel: str, project_dir: Path) -> int:
             except OSError:
                 same_dir = False
         if not same_dir:
-            print(f"错误：目标同名子目录 {new_clean}/ 已存在。", file=sys.stderr)
+            print(f"Error: target sibling directory already exists: {new_clean}/", file=sys.stderr)
             return 1
 
     if has_subtree:
@@ -1035,7 +1036,7 @@ def move_entry(old_rel: str, new_rel: str, project_dir: Path) -> int:
                 try:
                     if os.path.samefile(src_dir, anc):
                         print(
-                            f"错误：不能将节点移动到其自身子目录下（{old_clean} -> {new_clean}）。",
+                            f"Error: cannot move a node inside its own subtree ({old_clean} -> {new_clean}).",
                             file=sys.stderr,
                         )
                         return 1
@@ -1050,7 +1051,7 @@ def move_entry(old_rel: str, new_rel: str, project_dir: Path) -> int:
         if resolved_parent is None or not resolved_parent.is_file():
             target_parent_rel = f"{'/'.join(parent_parts)}.md"
             print(
-                f"错误：目标父页面 {target_parent_rel} 不存在（请先创建目标父页面）。",
+                f"Error: target parent page does not exist: {target_parent_rel} (create the parent page first).",
                 file=sys.stderr,
             )
             return 1
@@ -1092,7 +1093,7 @@ def move_entry(old_rel: str, new_rel: str, project_dir: Path) -> int:
                     dst_file.parent.rmdir()
             except OSError:
                 pass
-        print(f"错误：移动失败：{exc}", file=sys.stderr)
+        print(f"Error: move failed: {exc}", file=sys.stderr)
         return 1
 
     stop_root = project / old_parts[0]
@@ -1110,10 +1111,10 @@ def move_entry(old_rel: str, new_rel: str, project_dir: Path) -> int:
     updated = rewrite_project_links(project, rewrites)
     if has_subtree:
         print(
-            f"已移动：{old_clean}.md -> {new_clean}.md（含同名子目录 {new_clean}/，共 {len(rewrites)} 个节点）；已同步更新 {updated} 份文档中的链接引用。"
+            f"Moved: {old_clean}.md -> {new_clean}.md (with sibling directory {new_clean}/, {len(rewrites)} nodes); updated links in {updated} files."
         )
     else:
-        print(f"已移动：{old_clean}.md -> {new_clean}.md；已同步更新 {updated} 份文档中的链接引用。")
+        print(f"Moved: {old_clean}.md -> {new_clean}.md; updated links in {updated} files.")
 
     if new_parts[0] == "pages":
         dst_lines = dst_file.read_text(encoding="utf-8-sig").split("\n")
@@ -1125,7 +1126,7 @@ def move_entry(old_rel: str, new_rel: str, project_dir: Path) -> int:
         if route == "branch":
             if new_parent_id is None:
                 print(
-                    f"提示：{new_clean}.md 声明了 route: branch，但已位于顶层 pages/（无父 layout）；请确认是否应改为默认 page 路由或移入 route: layout 子目录下。"
+                    f"Hint: {new_clean}.md declares route: branch at top-level pages/ (no parent layout); consider omitting route or moving it under a route: layout directory."
                 )
             else:
                 parent_file = project / f"{new_parent_id}.md"
@@ -1136,7 +1137,7 @@ def move_entry(old_rel: str, new_rel: str, project_dir: Path) -> int:
                     p_route = p_route_raw.strip() if isinstance(p_route_raw, str) else ""
                     if p_route != "layout":
                         print(
-                            f"提示：{new_clean}.md 声明了 route: branch，但新父页面 {new_parent_id}.md 的路由为 {p_route or 'page'}（非 layout）；请确认是否需要调整 route。"
+                            f"Hint: {new_clean}.md declares route: branch, but its new parent {new_parent_id}.md has route `{p_route or 'page'}` (not layout); verify route."
                         )
 
         if (
@@ -1145,7 +1146,7 @@ def move_entry(old_rel: str, new_rel: str, project_dir: Path) -> int:
             and route not in ("modal", "external")
         ):
             print(
-                f"提示：{new_clean}.md 已位于顶层 pages/ 且仍保留了 back_action；顶层常规页面无固定父页，如无固定返回关系请清理 back_action，或移入父页面子目录下。"
+                f"Hint: {new_clean}.md is at top-level pages/ with back_action; top-level regular pages have no fixed parent, so consider removing back_action or moving under a parent page."
             )
 
     return 0
@@ -1166,6 +1167,63 @@ def _extract_md_link_target(raw_target: str) -> str:
     return s
 
 
+def _emit_capped_unexpected(
+    items: list[tuple[str, str]],
+    overflow_loc: str,
+    overflow_label: str,
+    warn,
+) -> None:
+    for loc, msg in items[:MAX_UNEXPECTED_WARNINGS]:
+        warn(loc, msg)
+    extra = len(items) - MAX_UNEXPECTED_WARNINGS
+    if extra > 0:
+        warn(
+            overflow_loc,
+            f"... (+{extra} more {overflow_label}; inspect and archive in the proper location or remove)",
+        )
+
+
+def _scan_unexpected_workspace_root(
+    workspace_root: Path,
+    credentials_path: Path | None,
+    warn,
+) -> None:
+    if not workspace_root.is_dir():
+        return
+    exempt_names: set[str] = set()
+    if credentials_path is not None:
+        try:
+            rel_cred = credentials_path.resolve().relative_to(workspace_root.resolve())
+            if rel_cred.parts:
+                exempt_names.add(_nfc(rel_cred.parts[0]))
+        except ValueError:
+            pass
+    unexpected: list[str] = []
+    try:
+        entries = sorted(workspace_root.iterdir(), key=lambda p: p.name)
+    except OSError:
+        return
+    for entry in entries:
+        if entry.name.startswith(".") or entry.is_symlink():
+            continue
+        norm_name = _nfc(entry.name)
+        if norm_name in exempt_names:
+            continue
+        if entry.is_dir():
+            if norm_name not in ALLOWED_WORKSPACE_TOP_DIRS:
+                unexpected.append(f"{norm_name}/")
+        elif norm_name not in ALLOWED_WORKSPACE_TOP_FILES:
+            unexpected.append(norm_name)
+    if unexpected:
+        shown = unexpected[:MAX_UNEXPECTED_WARNINGS]
+        extra = len(unexpected) - len(shown)
+        listing = ", ".join(shown) + (f", ... (+{extra} more)" if extra > 0 else "")
+        warn(
+            "workspace",
+            f"unexpected top-level entries ({listing}): suspected misplaced files or directories; inspect and archive them in the proper location or remove if unintended",
+        )
+
+
 def _scan_run_result_md(
     run_dir: Path,
     cred_values: list[str],
@@ -1175,24 +1233,54 @@ def _scan_run_result_md(
     """Strictly validate runs/<run_id>/result.md (run_dir and result.md must exist). Returns (files_scanned, headers_found)."""
     resolved_run = run_dir.resolve()
     if not resolved_run.is_dir():
-        error(run_dir, "指定的运行目录不存在或不是目录（请传入运行目录 runs/<run_id>）")
+        error(run_dir, "run directory does not exist or is not a directory (pass runs/<run_id>)")
         return 0, 0
     res_file = resolved_run / "result.md"
     workspace_root = resolved_run.parent.parent if resolved_run.parent.name == "runs" else resolved_run.parent
     try:
+        run_label = _nfc(resolved_run.relative_to(workspace_root).as_posix())
+    except ValueError:
+        run_label = _nfc(run_dir.as_posix())
+    try:
         res_label = _nfc(res_file.relative_to(workspace_root).as_posix())
     except ValueError:
         res_label = _nfc((run_dir / "result.md").as_posix())
+
+    run_unexpected: list[tuple[str, str]] = []
+    try:
+        run_entries = sorted(resolved_run.iterdir(), key=lambda p: p.name)
+    except OSError:
+        run_entries = []
+    for entry in run_entries:
+        if entry.name.startswith(".") or entry.is_symlink():
+            continue
+        norm_name = _nfc(entry.name)
+        if entry.is_dir():
+            if norm_name not in ALLOWED_RUN_TOP_DIRS:
+                run_unexpected.append(
+                    (
+                        f"{run_label}/{norm_name}/",
+                        "unexpected directory in run directory (suspected misplaced artifact; inspect and archive in the proper location or remove)",
+                    )
+                )
+        elif norm_name not in ALLOWED_RUN_TOP_FILES:
+            run_unexpected.append(
+                (
+                    f"{run_label}/{norm_name}",
+                    "unexpected file in run directory (suspected misplaced artifact; inspect and archive in the proper location or remove)",
+                )
+            )
+    _emit_capped_unexpected(run_unexpected, run_label, "unexpected entries in run directory", warn)
     if res_file.is_symlink():
-        error(res_label, "result.md 不能为符号链接")
+        error(res_label, "result.md must not be a symlink")
         return 0, 0
     if not res_file.is_file():
-        error(res_label, "指定的运行目录缺少 result.md")
+        error(res_label, "run directory is missing result.md")
         return 0, 0
     try:
         res_lines = res_file.read_text(encoding="utf-8-sig").split("\n")
     except (OSError, UnicodeError) as exc:
-        error(res_label, f"无法读取 result.md：{exc}")
+        error(res_label, f"failed to read result.md: {exc}")
         return 1, 0
 
     headers_found = 0
@@ -1200,7 +1288,7 @@ def _scan_run_result_md(
     if not res_lines or res_lines[0].strip() != "---":
         error(
             f"{res_label}:1",
-            "result.md 必须包含 YAML 头部（必填字段：run_id、created_at、status、project、platform、goal）",
+            "result.md must include YAML frontmatter (required: run_id, created_at, status, project, platform, goal)",
         )
     else:
         fm, body_start, fm_errors = parse_frontmatter(res_lines, Path(res_label))
@@ -1213,48 +1301,48 @@ def _scan_run_result_md(
                     lineno = find_frontmatter_key_line(res_lines, body_start, key)
                     loc = f"{res_label}:{lineno}" if lineno else res_label
                     allowed_str = " / ".join(RESULT_REQUIRED_FIELDS + RESULT_OPTIONAL_FIELDS)
-                    error(loc, f"result.md YAML 不支持的字段 `{key}`（允许字段：{allowed_str}）")
+                    error(loc, f"unsupported result.md YAML field `{key}` (allowed: {allowed_str})")
 
             for req_key in RESULT_REQUIRED_FIELDS:
                 lineno = find_frontmatter_key_line(res_lines, body_start, req_key)
                 loc = f"{res_label}:{lineno}" if lineno else res_label
                 if req_key not in fm:
-                    error(loc, f"result.md YAML 缺少必填字段 `{req_key}`")
+                    error(loc, f"result.md YAML is missing required field `{req_key}`")
                     continue
                 raw_val = fm[req_key]
                 if isinstance(raw_val, list):
-                    error(loc, f"`{req_key}` 必须是单行标量字符串，不能是列表")
+                    error(loc, f"`{req_key}` must be a single-line scalar string, not a list")
                     continue
                 val_str = raw_val.strip() if isinstance(raw_val, str) else ""
                 if not val_str:
                     if has_quoted_empty_frontmatter_scalar(res_lines, body_start, req_key):
-                        error(loc, f"`{req_key}` 不能为空字符串")
+                        error(loc, f"`{req_key}` cannot be an empty string")
                     else:
-                        error(loc, f"result.md YAML 必填字段 `{req_key}` 不能为空")
+                        error(loc, f"result.md YAML required field `{req_key}` cannot be empty")
                     continue
                 if req_key == "run_id":
                     if not is_valid_run_id(val_str):
-                        error(loc, f"run_id `{val_str}` 格式非法（需为 YYYY-MM-DD-<10位小写十六进制>）")
+                        error(loc, f"invalid run_id `{val_str}` (expected YYYY-MM-DD-<10 lowercase hex chars>)")
                     elif is_valid_run_id(resolved_run.name) and val_str != resolved_run.name:
-                        error(loc, f"run_id `{val_str}` 与所在运行目录 `{resolved_run.name}` 不一致")
+                        error(loc, f"run_id `{val_str}` does not match run directory `{resolved_run.name}`")
                 elif req_key == "created_at":
                     if not is_valid_iso_timestamp(val_str):
                         error(loc, _timestamp_error_message("created_at", val_str))
                 elif req_key == "status":
                     if val_str not in VALID_RESULT_STATUSES:
-                        error(loc, f"status `{val_str}` 非法（仅允许：{' / '.join(sorted(VALID_RESULT_STATUSES))}）")
+                        error(loc, f"invalid status `{val_str}` (allowed: {' / '.join(sorted(VALID_RESULT_STATUSES))})")
                 elif req_key == "platform":
                     if val_str not in VALID_RESULT_PLATFORMS:
                         if val_str in {"ios-simulator", "ios-device"}:
                             error(
                                 loc,
                                 (
-                                    f"platform `{val_str}` 非法（仅允许：{' / '.join(sorted(VALID_RESULT_PLATFORMS))}；"
-                                    "archive reports use OS family 'ios' — 运行期 ios-simulator / ios-device 归档均写 platform: ios）"
+                                    f"invalid platform `{val_str}` (allowed: {' / '.join(sorted(VALID_RESULT_PLATFORMS))}; "
+                                    "archive reports use OS family 'ios' for both ios-simulator and ios-device)"
                                 ),
                             )
                         else:
-                            error(loc, f"platform `{val_str}` 非法（仅允许：{' / '.join(sorted(VALID_RESULT_PLATFORMS))}）")
+                            error(loc, f"invalid platform `{val_str}` (allowed: {' / '.join(sorted(VALID_RESULT_PLATFORMS))})")
 
             for opt_key in RESULT_OPTIONAL_FIELDS:
                 if opt_key not in fm:
@@ -1263,14 +1351,14 @@ def _scan_run_result_md(
                 loc = f"{res_label}:{lineno}" if lineno else res_label
                 raw_val = fm[opt_key]
                 if isinstance(raw_val, list):
-                    error(loc, f"`{opt_key}` 必须是单行标量字符串，不能是列表")
+                    error(loc, f"`{opt_key}` must be a single-line scalar string, not a list")
                     continue
                 val_str = raw_val.strip() if isinstance(raw_val, str) else ""
                 if not val_str:
                     if has_quoted_empty_frontmatter_scalar(res_lines, body_start, opt_key):
-                        error(loc, f"`{opt_key}` 不能为空字符串（不需要时直接省略）")
+                        error(loc, f"`{opt_key}` cannot be an empty string (omit when unused)")
                     else:
-                        error(loc, f"`{opt_key}` 为空（不需要时直接省略）")
+                        error(loc, f"`{opt_key}` is empty (omit when unused)")
                     continue
                 if opt_key in ("started_at", "ended_at") and not is_valid_iso_timestamp(val_str):
                     error(loc, _timestamp_error_message(opt_key, val_str))
@@ -1278,7 +1366,7 @@ def _scan_run_result_md(
     # Body non-empty & relative Markdown link / image target existence check
     has_body = any(line.strip() for line in res_lines[body_start:])
     if not has_body:
-        error(res_label, "result.md 缺少正文内容")
+        error(res_label, "result.md body cannot be empty")
 
     for lineno, line, in_fence, _ in iter_markdown_lines(res_lines, body_start):
         if in_fence:
@@ -1294,7 +1382,7 @@ def _scan_run_result_md(
             if lower.startswith("file://") or target.startswith("/"):
                 error(
                     f"{res_label}:{lineno}",
-                    f"result.md 请使用相对路径引用附件或项目文档（如 shots/...、trees/...、logs/...、../../projects/...），不要写绝对路径：{target}",
+                    f"result.md must use relative paths for attachments and archive links (e.g. shots/..., trees/..., logs/..., ../../projects/...), not absolute path: {target}",
                 )
                 continue
             clean_path = urllib.parse.unquote(target.split("#", 1)[0].split("?", 1)[0]).strip()
@@ -1304,10 +1392,10 @@ def _scan_run_result_md(
             try:
                 resolved_target.relative_to(workspace_root.resolve())
             except ValueError:
-                error(f"{res_label}:{lineno}", f"相对链接越出工作区范围：{target}")
+                error(f"{res_label}:{lineno}", f"relative link escapes workspace root: {target}")
                 continue
             if not resolved_target.exists():
-                error(f"{res_label}:{lineno}", f"引用的文件不存在：{target}")
+                error(f"{res_label}:{lineno}", f"referenced file does not exist: {target}")
 
     if cred_values:
         for cred_lineno, cred_msg in find_credential_value_warnings(res_lines, cred_values):
@@ -1317,7 +1405,6 @@ def _scan_run_result_md(
 
 def validate_project(
     project_dir: Path,
-    limit: int,
     credentials_path: Path | None = None,
     run_dir: Path | None = None,
 ) -> int:
@@ -1333,12 +1420,12 @@ def validate_project(
     def error(location, message):
         nonlocal errors
         errors += 1
-        print(f"错误 {location}：{message}", file=sys.stderr)
+        print(f"Error {location}: {message}", file=sys.stderr)
 
     def warn(location, message):
         nonlocal warnings
         warnings += 1
-        print(f"警告 {location}：{message}")
+        print(f"Warning {location}: {message}")
 
     cred_values: list[str] = []
     if is_app_project or credentials_path is not None:
@@ -1355,16 +1442,21 @@ def validate_project(
         )
 
     if is_app_project and not (project / INDEX).is_file():
-        error(INDEX, "缺少项目入口文件 index.md")
+        error(INDEX, "missing project entry file index.md")
 
     for directory, dirs, names in os.walk(project, onerror=lambda e: error(e.filename, e.strerror)):
+        at_project_root = Path(directory) == project
         dirs[:] = [
             d
             for d in sorted(dirs)
-            if not d.startswith(".") and not Path(directory, d).is_symlink()
+            if not d.startswith(".")
+            and not Path(directory, d).is_symlink()
+            and (not is_app_project or not at_project_root or _nfc(d) in ALLOWED_MD_TOP_DIRS)
         ]
         for name in sorted(names):
             if name.startswith("."):
+                continue
+            if is_app_project and at_project_root and _nfc(name) != INDEX.name:
                 continue
             path = Path(directory, name)
             if path.suffix.lower() != ".md" or path.is_symlink():
@@ -1385,36 +1477,49 @@ def validate_project(
 
             if is_app_project and rel == INDEX:
                 if body == 0 and not fm_errors:
-                    error(rel, "index.md 必须包含 YAML 头部（至少包含 name 与 app_id）")
+                    error(rel, "index.md must include YAML frontmatter (required: name, app_id)")
                 elif not fm_errors:
                     name_raw = fm.get("name")
                     app_id_raw = fm.get("app_id")
                     if isinstance(name_raw, list) or isinstance(app_id_raw, list):
-                        error(rel, "index.md 的 name 与 app_id 均必须为标量字符串且不能为空")
+                        error(rel, "index.md name and app_id must be non-empty scalar strings")
                     else:
                         app_name = name_raw.strip() if isinstance(name_raw, str) else ""
                         app_id = app_id_raw.strip() if isinstance(app_id_raw, str) else ""
                         if not app_name or not app_id:
-                            error(rel, "index.md 的 name 与 app_id 均不能为空")
-
-            if rel == Path("notes/general.md"):
-                count = sum(not c.isspace() for line in lines[body:] for c in line)
-                if count > limit:
-                    warn(
-                        rel,
-                        f"正文 {count} 字，上限 {limit} 字，超出 {count - limit} 字（请将仅适用于单页/单功能的条目下沉回对应 pages/ 或 features/ 的「## 测试注意」，合并同类项并删除已失效旧条目）。",
-                    )
-                else:
-                    print(f"{rel}：正文 {count}/{limit} 字。")
+                            error(rel, "index.md name and app_id cannot be empty")
 
             headings_cache[rel] = collect_headings(lines, body)
             known_rel_paths.add(rel.as_posix())
             parsed_files.append((rel, fm, lines, body))
-            if rel.parts[0] in ("pages", "features", "notes"):
+            if rel.parts[0] in ("pages", "features", "domain"):
                 all_page_stems.setdefault(rel.stem, []).append(rel.with_suffix(""))
 
     if is_app_project:
-        # 1. Model 2 目录不变量（pages/ 任意深度嵌套，features/ 单层平铺）
+        # 1. Directory invariants & unexpected file/directory warnings
+        proj_unexpected: list[tuple[str, str]] = []
+        for entry in sorted(project.iterdir(), key=lambda p: p.name):
+            if entry.name.startswith(".") or entry.is_symlink():
+                continue
+            norm_name = _nfc(entry.name)
+            if entry.is_dir():
+                if norm_name not in ALLOWED_PROJECT_TOP_DIRS:
+                    proj_unexpected.append(
+                        (
+                            f"{norm_name}/",
+                            "unexpected directory in project archive (suspected misplaced artifact; inspect and archive in the proper location or remove)",
+                        )
+                    )
+            elif norm_name not in ALLOWED_PROJECT_TOP_FILES:
+                proj_unexpected.append(
+                    (
+                        norm_name,
+                        "unexpected file in project archive (suspected misplaced artifact; inspect and archive in the proper location or remove)",
+                    )
+                )
+        _emit_capped_unexpected(proj_unexpected, project.name, "unexpected top-level entries in project archive", warn)
+
+        non_md_unexpected: list[tuple[str, str]] = []
         pages_root = project / "pages"
         if pages_root.is_dir():
             for directory, dirs, names in os.walk(pages_root):
@@ -1425,13 +1530,22 @@ def validate_project(
                 ]
                 dir_path = Path(directory)
                 rel_dir = dir_path.relative_to(project)
-                if len(rel_dir.parts) == 1:
-                    continue
                 visible_names = [
                     n
                     for n in sorted(names)
                     if not n.startswith(".") and not Path(directory, n).is_symlink()
                 ]
+                for n in visible_names:
+                    file_path = Path(directory, n)
+                    if file_path.is_file() and file_path.suffix.lower() != ".md":
+                        non_md_unexpected.append(
+                            (
+                                _nfc((rel_dir / n).as_posix()),
+                                "unexpected non-markdown file in pages/ (suspected misplaced artifact; inspect and archive in the proper location or remove)",
+                            )
+                        )
+                if len(rel_dir.parts) == 1:
+                    continue
                 has_content = bool(visible_names) or bool(dirs)
                 parent_file = dir_path.parent / f"{dir_path.name}.md"
                 parent_rel_str = f"{rel_dir.as_posix()}.md"
@@ -1440,30 +1554,30 @@ def validate_project(
                     if is_subpages_dir:
                         error(
                             rel_dir,
-                            f"子目录 {rel_dir.as_posix()}/ 缺少同级父文件 {parent_rel_str}（已取消 subPages/ 目录，请将子页直接移入父页同名目录并删除 subPages/）",
+                            f"subdirectory {rel_dir.as_posix()}/ is missing sibling parent file {parent_rel_str} (legacy subPages/ is deprecated; move child pages into the parent directory and remove subPages/)",
                         )
                     else:
                         error(
                             rel_dir,
-                            f"子目录 {rel_dir.as_posix()}/ 缺少同级父文件 {parent_rel_str}",
+                            f"subdirectory {rel_dir.as_posix()}/ is missing sibling parent file {parent_rel_str}",
                         )
                 elif not has_content:
                     if is_subpages_dir:
                         warn(
                             rel_dir,
-                            f"空目录 {rel_dir.as_posix()}/（已取消 subPages/ 目录，建议删除该空目录）",
+                            f"empty directory {rel_dir.as_posix()}/ (legacy subPages/ is deprecated; remove it)",
                         )
                     else:
                         warn(
                             rel_dir,
-                            f"空目录 {rel_dir.as_posix()}/（无子页面或资源，建议清理或补充子文档）",
+                            f"empty directory {rel_dir.as_posix()}/ (no child pages or assets; remove or add child docs)",
                         )
 
                 dup_file = dir_path / f"{dir_path.name}.md"
                 if parent_file.is_file() and dup_file.is_file() and not dup_file.is_symlink():
                     warn(
                         rel_dir / f"{dir_path.name}.md",
-                        f"已存在同级父文件 {parent_rel_str}，无需在同名子目录内重复创建 {dir_path.name}.md",
+                        f"sibling parent file {parent_rel_str} already exists; do not duplicate {dir_path.name}.md inside the same-name subdirectory",
                     )
 
         features_root = project / "features"
@@ -1474,10 +1588,48 @@ def validate_project(
                 if entry.is_dir():
                     error(
                         entry.relative_to(project),
-                        "features/ 仅支持单层平铺，禁止嵌套子目录",
+                        "features/ must be flat; nested subdirectories are not allowed",
+                    )
+                elif entry.is_file() and entry.suffix.lower() != ".md":
+                    non_md_unexpected.append(
+                        (
+                            _nfc(entry.relative_to(project).as_posix()),
+                            "unexpected non-markdown file in features/ (suspected misplaced artifact; inspect and archive in the proper location or remove)",
+                        )
                     )
 
-        # 2. Pass 1: 单文档元数据校验与路由/子节点索引构建
+        notes_root = project / "notes"
+        if notes_root.exists() or notes_root.is_symlink():
+            error(
+                Path("notes"),
+                "deprecated notes/ directory; migrate domain terms to domain/glossary.md, cross-page rules/guardrails to domain/rules.md, single-page interaction contracts to `## Interaction Constraints` in pages/ or features/ (or app-wide UI contracts to `## Global Interaction Constraints` in index.md), then delete notes/",
+            )
+
+        domain_root = project / "domain"
+        if domain_root.is_dir() and not domain_root.is_symlink():
+            for entry in sorted(domain_root.iterdir()):
+                if entry.name.startswith(".") or entry.is_symlink():
+                    continue
+                if entry.is_dir():
+                    error(
+                        entry.relative_to(project),
+                        "domain/ must be flat; nested subdirectories are not allowed",
+                    )
+                elif entry.is_file() and entry.suffix.lower() != ".md":
+                    non_md_unexpected.append(
+                        (
+                            _nfc(entry.relative_to(project).as_posix()),
+                            "unexpected non-markdown file in domain/ (suspected misplaced artifact; inspect and archive in the proper location or remove)",
+                        )
+                    )
+                elif entry.suffix.lower() == ".md" and _nfc(entry.name) not in ALLOWED_DOMAIN_FILES:
+                    error(
+                        entry.relative_to(project),
+                        f"domain/ only allows glossary.md and rules.md; unsupported file: {entry.name} (group sub-domains with ## headings inside glossary.md or rules.md)",
+                    )
+        _emit_capped_unexpected(non_md_unexpected, project.name, "unexpected non-markdown files", warn)
+
+        # 2. Pass 1: single-document metadata validation & route/child index
         page_routes: dict[str, str] = {}
         page_statuses: dict[str, str] = {}
         direct_children: dict[str, list[str]] = {}
@@ -1486,32 +1638,33 @@ def validate_project(
         for rel, fm, lines, body in parsed_files:
             is_page_doc = rel.parts[0] == "pages"
             is_feature_doc = rel.parts[0] == "features"
+            is_domain_doc = rel.parts[0] == "domain"
 
             if "parent" in fm:
                 lineno = find_frontmatter_key_line(lines, body, "parent")
                 loc = f"{rel}:{lineno}" if lineno else rel
                 error(
                     loc,
-                    "YAML parent 字段已废弃，请删去并用目录层级（pages/<父>/<子>.md）表达归属",
+                    "YAML parent field is deprecated; remove it and express hierarchy via directory nesting (pages/<parent>/<child>.md)",
                 )
 
             if not is_page_doc and "route" in fm:
                 lineno = find_frontmatter_key_line(lines, body, "route")
                 loc = f"{rel}:{lineno}" if lineno else rel
-                error(loc, "仅 pages/ 下的页面文档允许声明 route 字段")
+                error(loc, "route field is only allowed in pages/ documents")
 
             if not is_feature_doc:
                 for fk in ("kind", "trigger", "dismiss"):
                     if fk in fm:
                         lineno = find_frontmatter_key_line(lines, body, fk)
                         loc = f"{rel}:{lineno}" if lineno else rel
-                        error(loc, f"{fk} 字段仅允许写在 features/ 文档中")
+                        error(loc, f"{fk} field is only allowed in features/ documents")
 
             for raw_tag in coerce_string_list(fm.get("tags")):
                 if any(c.isspace() for c in raw_tag) or "#" in raw_tag:
                     lineno = find_frontmatter_key_line(lines, body, "tags")
                     loc = f"{rel}:{lineno}" if lineno else rel
-                    error(loc, f"tags 中的 `{raw_tag}` 不能包含空白或 `#`")
+                    error(loc, f"tag `{raw_tag}` must not contain whitespace or `#`")
 
             status_val = "verified"
             if (is_page_doc or is_feature_doc) and "status" in fm:
@@ -1519,18 +1672,18 @@ def validate_project(
                 lineno = find_frontmatter_key_line(lines, body, "status")
                 loc = f"{rel}:{lineno}" if lineno else rel
                 if isinstance(status_raw, list):
-                    error(loc, f"status 不能是列表，可选值：{sorted(VALID_STATUSES)}")
+                    error(loc, f"status must be a scalar string, not a list (allowed: {sorted(VALID_STATUSES)})")
                 elif isinstance(status_raw, str):
                     s = status_raw.strip()
                     if s:
                         if s not in VALID_STATUSES:
-                            error(loc, f"不支持的 status `{s}`，可选值：{sorted(VALID_STATUSES)}")
+                            error(loc, f"unsupported status `{s}` (allowed: {sorted(VALID_STATUSES)})")
                         else:
                             status_val = s
                     elif has_quoted_empty_frontmatter_scalar(lines, body, "status"):
                         error(
                             loc,
-                            f"status 不能为空字符串，可选值：{sorted(VALID_STATUSES)}（默认可省略）",
+                            f"status cannot be an empty string (allowed: {sorted(VALID_STATUSES)}; omit for default)",
                         )
 
             route_val = "page"
@@ -1542,20 +1695,20 @@ def validate_project(
                     if isinstance(route_raw, list):
                         error(
                             loc,
-                            f"route 不能是列表，可选值：{sorted(VALID_ROUTES)}（常规页请省略 route）",
+                            f"route must be a scalar string, not a list (allowed: {sorted(VALID_ROUTES)}; omit for regular page)",
                         )
                     elif isinstance(route_raw, str):
                         r = route_raw.strip()
                         if r == "":
                             route_val = "page"
                         elif r == "page":
-                            error(loc, "常规页面无需显式声明 route: page，请直接省略 route")
+                            error(loc, "regular pages must omit route instead of declaring route: page")
                         elif r in VALID_ROUTES:
                             route_val = r
                         else:
                             error(
                                 loc,
-                                f"不支持的 route `{r}`，可选值：{sorted(VALID_ROUTES)}（常规页请省略 route）",
+                                f"unsupported route `{r}` (allowed: {sorted(VALID_ROUTES)}; omit for regular page)",
                             )
 
                 node_id = rel.with_suffix("").as_posix()
@@ -1566,11 +1719,11 @@ def validate_project(
                     direct_children.setdefault(parent_id, []).append(node_id)
             elif is_feature_doc:
                 if len(rel.parts) > 2:
-                    error(rel, "features/ 仅支持单层平铺，禁止嵌套子目录")
+                    error(rel, "features/ must be flat; nested subdirectories are not allowed")
                 if "back_action" in fm:
                     lineno = find_frontmatter_key_line(lines, body, "back_action")
                     loc = f"{rel}:{lineno}" if lineno else rel
-                    error(loc, "features/ 下的功能文档禁止声明 back_action 字段")
+                    error(loc, "back_action field is forbidden in features/ documents")
                 if "kind" in fm:
                     kind_raw = fm.get("kind")
                     lineno = find_frontmatter_key_line(lines, body, "kind")
@@ -1578,7 +1731,7 @@ def validate_project(
                     if isinstance(kind_raw, list):
                         error(
                             loc,
-                            f"kind 字段必须为标量字符串，不支持列表（可选值：{sorted(VALID_FEATURE_KINDS)}；也可省略）",
+                            f"kind must be a scalar string, not a list (allowed: {sorted(VALID_FEATURE_KINDS)}; optional)",
                         )
                     elif isinstance(kind_raw, str):
                         k = kind_raw.strip()
@@ -1586,12 +1739,12 @@ def validate_project(
                             if k not in VALID_FEATURE_KINDS:
                                 error(
                                     loc,
-                                    f"不支持的 feature kind `{k}`，可选值：{sorted(VALID_FEATURE_KINDS)}",
+                                    f"unsupported feature kind `{k}` (allowed: {sorted(VALID_FEATURE_KINDS)})",
                                 )
                         elif has_quoted_empty_frontmatter_scalar(lines, body, "kind"):
                             error(
                                 loc,
-                                f"kind 不能为空字符串（可选值：{sorted(VALID_FEATURE_KINDS)}；也可省略）",
+                                f"kind cannot be an empty string (allowed: {sorted(VALID_FEATURE_KINDS)}; optional)",
                             )
                 for fk in ("trigger", "dismiss"):
                     if fk in fm:
@@ -1599,10 +1752,15 @@ def validate_project(
                         lineno = find_frontmatter_key_line(lines, body, fk)
                         loc = f"{rel}:{lineno}" if lineno else rel
                         if isinstance(fk_raw, list):
-                            error(loc, f"{fk} 字段必须为标量字符串，不支持列表")
+                            error(loc, f"{fk} must be a scalar string, not a list")
                         elif isinstance(fk_raw, str):
                             if not fk_raw.strip() and has_quoted_empty_frontmatter_scalar(lines, body, fk):
-                                error(loc, f"{fk} 不能为空字符串（可省略不写）")
+                                error(loc, f"{fk} cannot be an empty string (omit when unused)")
+
+            if is_domain_doc and "back_action" in fm:
+                lineno = find_frontmatter_key_line(lines, body, "back_action")
+                loc = f"{rel}:{lineno}" if lineno else rel
+                error(loc, "back_action field is forbidden in domain/ documents")
 
             if is_page_doc or is_feature_doc:
                 for req_key in ("updated_at", "source_run"):
@@ -1611,27 +1769,28 @@ def validate_project(
                     fmt_hint = (
                         "YYYY-MM-DD"
                         if req_key == "updated_at"
-                        else "runs/YYYY-MM-DD-<10位小写十六进制>"
+                        else "runs/YYYY-MM-DD-<10 lowercase hex chars>"
                     )
                     if req_key not in fm:
-                        error(loc, f"缺少必填字段 {req_key}（格式：{fmt_hint}）")
+                        error(loc, f"missing required field {req_key} (format: {fmt_hint})")
                         continue
                     raw_val = fm.get(req_key)
                     if isinstance(raw_val, list):
-                        error(loc, f"{req_key} 字段必须为标量字符串，不支持列表")
+                        error(loc, f"{req_key} must be a scalar string, not a list")
                         continue
                     val_str = raw_val.strip() if isinstance(raw_val, str) else ""
                     if not val_str:
-                        error(loc, f"{req_key} 不能为空（格式：{fmt_hint}）")
+                        error(loc, f"{req_key} cannot be empty (format: {fmt_hint})")
                     elif req_key == "updated_at" and not is_valid_iso_date(val_str):
-                        error(loc, f"updated_at `{val_str}` 不是合法公历日期（格式：{fmt_hint}）")
+                        error(loc, f"updated_at `{val_str}` is not a valid calendar date (format: {fmt_hint})")
                     elif req_key == "source_run" and not is_valid_source_run(val_str):
-                        error(loc, f"source_run `{val_str}` 格式非法（需为 {fmt_hint}）")
+                        error(loc, f"invalid source_run `{val_str}` (expected {fmt_hint})")
 
             doc_meta.append((rel, fm, lines, body, route_val, status_val))
 
-        # 3. Pass 2: 跨节点路由约束与正文/HTML/Wikilink/截图校验
+        # 3. Pass 2: cross-node routing constraints, body/HTML/Wikilink/screenshot validation
         existing_images: set[str] = set()
+        shots_unexpected: list[tuple[str, str]] = []
         shots_dir = project / "screenshots"
         if shots_dir.is_dir() and not shots_dir.is_symlink():
             for directory, dirs, names in os.walk(shots_dir):
@@ -1640,17 +1799,31 @@ def validate_project(
                     for d in sorted(dirs)
                     if not d.startswith(".") and not Path(directory, d).is_symlink()
                 ]
+                for d in dirs:
+                    sub_rel = _nfc(Path(directory, d).relative_to(project).as_posix())
+                    shots_unexpected.append(
+                        (
+                            f"{sub_rel}/",
+                            "unexpected subdirectory in screenshots/ (suspected misplaced directory; inspect and move screenshots to screenshots/ or remove)",
+                        )
+                    )
                 for name in sorted(names):
                     if name.startswith("."):
                         continue
                     img_path = Path(directory, name)
-                    if (
-                        img_path.is_symlink()
-                        or not img_path.is_file()
-                        or img_path.suffix.lower() not in IMAGE_EXTS
-                    ):
+                    if img_path.is_symlink() or not img_path.is_file():
                         continue
-                    existing_images.add(_nfc(img_path.relative_to(project).as_posix()))
+                    rel_img = _nfc(img_path.relative_to(project).as_posix())
+                    if img_path.suffix.lower() not in IMAGE_EXTS:
+                        shots_unexpected.append(
+                            (
+                                rel_img,
+                                "unexpected non-image file in screenshots/ (suspected misplaced artifact; inspect and archive in the proper location or remove)",
+                            )
+                        )
+                        continue
+                    existing_images.add(rel_img)
+        _emit_capped_unexpected(shots_unexpected, "screenshots/", "unexpected entries in screenshots/", warn)
 
         referenced_images: set[str] = set()
         linked_page_targets: set[Path] = set()
@@ -1668,12 +1841,12 @@ def validate_project(
 
                 if route_val == "branch":
                     if parent_id is None:
-                        error(rel, "route: branch 不能位于顶层 pages/，必须直接位于 route: layout 的子目录下")
+                        error(rel, "route: branch cannot be placed at top-level pages/; it must be a direct child of a route: layout directory")
                     elif parent_id not in page_routes or page_routes[parent_id] != "layout":
-                        parent_route = page_routes.get(parent_id, "缺失")
+                        parent_route = page_routes.get(parent_id, "missing")
                         error(
                             rel,
-                            f"route: branch 必须直接位于 route: layout 的子目录下（当前父节点 {parent_id} 的路由为 {parent_route}）",
+                            f"route: branch must be a direct child of a route: layout directory (parent {parent_id} has route `{parent_route}`)",
                         )
 
                 if route_val == "layout" and status_val != "stub":
@@ -1681,20 +1854,20 @@ def validate_project(
                     if not any(page_routes.get(c) in ("branch", "layout") for c in children):
                         warn(
                             rel,
-                            "route: layout 页面当前没有任何直属 branch 或嵌套 layout 子页面（若仍在探索中可标为 status: stub）",
+                            "route: layout page has no direct branch or nested layout child pages (mark status: stub if still exploring)",
                         )
 
                 ba_raw = fm.get("back_action")
                 if isinstance(ba_raw, list):
                     lineno = find_frontmatter_key_line(lines, body, "back_action")
                     loc = f"{rel}:{lineno}" if lineno else rel
-                    error(loc, "back_action 字段必须为标量字符串，不支持列表")
+                    error(loc, "back_action must be a scalar string, not a list")
                 ba_str = ba_raw.strip() if isinstance(ba_raw, str) else ""
                 page_has_back[rel] = bool(parent_id is not None and parent_id in page_routes and ba_str)
                 if parent_id is None and ba_str and route_val not in ("modal", "external"):
                     warn(
                         rel,
-                        "顶层常规/布局页面写了 back_action，但顶层无固定父页，图谱寻路不会据此生成回退边（如仅返回来源页可删去 back_action；若为全局弹窗或外部边界页请声明 route: modal / route: external）",
+                        "top-level page/layout declares back_action with no fixed parent page, so routing will not synthesize a back edge (remove back_action, or declare route: modal / route: external for global overlays/external boundaries)",
                     )
 
             current_h2 = ""
@@ -1712,7 +1885,7 @@ def validate_project(
                         if first_token in ("html", "htm", "xml") or "<div" in line.lower():
                             error(
                                 f"{rel}:{lineno}",
-                                "严禁使用代码围栏（如 ```html）包裹 UI 示意图；请去掉围栏直接裸写 <div style=\"...\">...</div>",
+                                "do not wrap UI layout HTML in code fences (e.g. ```html); write bare <div style=\"...\">...</div> directly",
                             )
                             fence_reported = True
                     continue
@@ -1727,19 +1900,19 @@ def validate_project(
                 closes = len(DIV_CLOSE_RE.findall(line))
                 if opens > 0 and div_depth == 0:
                     div_open_line = lineno
-                    if current_h2 == "UI 示意":
+                    if current_h2 == "UI Layout":
                         ui_has_bare_div = True
 
                 if div_depth > 0 and line.strip() == "":
                     error(
                         f"{rel}:{lineno}",
-                        "HTML 示意图 <div ...>...</div> 闭合前内部严禁留空行（空行会截断 Markdown 的 HTML 块渲染）",
+                        "blank lines are forbidden inside HTML layout <div ...>...</div> blocks (blank lines terminate Markdown HTML blocks)",
                     )
 
                 if (div_depth > 0 or opens > 0) and WIKILINK_RE.search(strip_inline_code(line)):
                     error(
                         f"{rel}:{lineno}",
-                        "HTML 块内部不会渲染 Wikilink；请将 [[...]] 链接移到 HTML 块外的正文中",
+                        "Wikilinks do not render inside HTML blocks; move [[...]] links outside the HTML block",
                     )
 
                 prev_div_depth = div_depth
@@ -1752,7 +1925,7 @@ def validate_project(
                         inner = match.group(2).replace("\\|", "|")
                         raw_target = inner.split("|", 1)[0].strip()
                         if not raw_target:
-                            error(f"{rel}:{lineno}", "空的 Wikilink [[]]")
+                            error(f"{rel}:{lineno}", "empty Wikilink [[]]")
                             continue
 
                         if "#" in raw_target:
@@ -1765,7 +1938,7 @@ def validate_project(
                         if not file_part:
                             if anchor_part and not anchor_part.startswith("^"):
                                 if anchor_part not in headings_cache.get(rel, set()):
-                                    error(f"{rel}:{lineno}", f"本页不存在标题 #{anchor_part}")
+                                    error(f"{rel}:{lineno}", f"heading #{anchor_part} does not exist in this document")
                             continue
 
                         ext = Path(file_part).suffix.lower()
@@ -1777,10 +1950,10 @@ def validate_project(
                             if not img_norm.startswith("screenshots/"):
                                 error(
                                     f"{rel}:{lineno}",
-                                    f"图片嵌入必须使用项目内完整路径 ![[screenshots/<文件名>]]，当前为 ![[{img_norm}]]",
+                                    f"image embeds must use full project path ![[screenshots/<file>]]; got ![[{img_norm}]]",
                                 )
                             elif img_norm not in existing_images:
-                                error(f"{rel}:{lineno}", f"找不到嵌入的图片文件：{img_norm}")
+                                error(f"{rel}:{lineno}", f"embedded image file not found: {img_norm}")
                             else:
                                 referenced_images.add(img_norm)
                             continue
@@ -1798,15 +1971,15 @@ def validate_project(
                         if "/" not in clean_file_norm and stem != "index":
                             candidates = all_page_stems.get(stem, [])
                             if candidates:
-                                hint_paths = " 或 ".join(f"[[{c.as_posix()}]]" for c in candidates[:3])
+                                hint_paths = " or ".join(f"[[{c.as_posix()}]]" for c in candidates[:3])
                                 error(
                                     f"{rel}:{lineno}",
-                                    f"链接必须写带目录的项目内完整路径 {hint_paths}，不能简写为 [[{file_part}]]",
+                                    f"Wikilinks must include directory prefix {hint_paths}; shorthand [[{file_part}]] is not allowed",
                                 )
                             else:
                                 error(
                                     f"{rel}:{lineno}",
-                                    f"断链 [[{raw_target}]]：目标不存在或缺少目录前缀（未建档入口请记入 unexplored 或普通文字）",
+                                    f"broken link [[{raw_target}]]: target does not exist or is missing directory prefix (list undocumented entries under unexplored or plain text)",
                                 )
                             continue
 
@@ -1814,14 +1987,14 @@ def validate_project(
                         if target_rel is None:
                             error(
                                 f"{rel}:{lineno}",
-                                f"断链 [[{raw_target}]]：目标文件 {file_part}.md 不存在（请先保存目标文档再建立链接）",
+                                f"broken link [[{raw_target}]]: target file {file_part}.md does not exist",
                             )
                             continue
 
                         if not is_embed and is_feature_doc and target_rel.parts[0] == "pages":
                             error(
                                 f"{rel}:{lineno}",
-                                f"features/ 不允许反向链接到 pages/（禁止 [[{raw_target}]] 串联页面）；请改为由宿主页的 ## 页面功能 单向链接到当前 feature，跨页跳转统一记入宿主页的 ## 页面跳转",
+                                f"features/ cannot link back to pages/ (forbidden [[{raw_target}]]); mount features one-way from the host page under `## Capabilities` and record cross-page transitions under `## Navigation`",
                             )
                             continue
 
@@ -1830,62 +2003,73 @@ def validate_project(
                             and is_page_doc
                             and target_rel.parts[0] == "features"
                         ):
-                            if current_h2 == "页面跳转":
+                            if current_h2 == "Navigation":
                                 error(
                                     f"{rel}:{lineno}",
-                                    f"「## 页面跳转」仅用于 Page -> Page 路由跳转，禁止挂载功能文档 [[{raw_target}]]（请在「## 页面功能」中单向链接）",
+                                    f"`## Navigation` is strictly for Page -> Page transitions; do not link feature doc [[{raw_target}]] here (link it under `## Capabilities`)",
                                 )
                             linked_feature_targets.add(target_rel)
 
                         if (
                             not is_embed
+                            and is_page_doc
+                            and target_rel.parts[0] == "domain"
+                            and current_h2 == "Navigation"
+                        ):
+                            error(
+                                f"{rel}:{lineno}",
+                                f"`## Navigation` is strictly for Page -> Page transitions; do not link domain doc [[{raw_target}]] here (reference it under `## Capabilities` or `## Interaction Constraints`)",
+                            )
+
+                        if (
+                            not is_embed
                             and target_rel.parts[0] == "pages"
-                            and (rel == INDEX or (is_page_doc and current_h2 == "页面跳转"))
+                            and (rel == INDEX or (is_page_doc and current_h2 == "Navigation"))
                         ):
                             if target_rel != rel:
                                 linked_page_targets.add(target_rel)
-                            if is_page_doc and current_h2 == "页面跳转" and target_rel != rel:
+                            if is_page_doc and current_h2 == "Navigation" and target_rel != rel:
                                 out_nav_pages.setdefault(rel, set()).add(target_rel)
 
                         if anchor_part and not anchor_part.startswith("^"):
                             if anchor_part not in headings_cache.get(target_rel, set()):
                                 error(
                                     f"{rel}:{lineno}",
-                                    f"链接 [[{raw_target}]] 指向的标题 #{anchor_part} 在 {target_rel} 中不存在",
+                                    f"link [[{raw_target}]] references missing heading #{anchor_part} in {target_rel}",
                                 )
 
             if is_page_doc or is_feature_doc:
                 if div_depth > 0:
-                    error(f"{rel}:{div_open_line}", "HTML 示意图 <div> 标签未闭合")
+                    error(f"{rel}:{div_open_line}", "unclosed HTML layout <div> tag")
                 if is_page_doc and status_val != "stub":
                     if route_val != "external":
                         for req_sec in REQUIRED_PAGE_SECTIONS:
                             if req_sec not in h2_seen:
-                                error(rel, f"页面文档缺少必含小节「## {req_sec}」")
-                        if "UI 示意" in h2_seen and not ui_has_bare_div:
-                            error(rel, "「## UI 示意」小节缺少裸写的 <div style=\"...\">...</div> 静态示意图")
+                                error(rel, f"page document is missing required section `## {req_sec}`")
+                        if "UI Layout" in h2_seen and not ui_has_bare_div:
+                            error(rel, "`## UI Layout` section is missing a bare <div style=\"...\">...</div> layout wireframe")
                         if image_embed_count < 1:
-                            error(rel, "页面文档至少需要嵌入 1 张参考截图（![[screenshots/<文件名>.jpg]] 或 .png）")
+                            error(rel, "page document must embed at least 1 reference screenshot (![[screenshots/<file>.jpg]] or .png)")
                     if image_embed_count > 3:
                         node_id = rel.with_suffix("").as_posix()
                         warn(
                             rel,
-                            f"当前嵌入了 {image_embed_count} 张参考截图（建议 ≤ 3 张）；若页面包含多个子视图或独立功能块，建议拆入 {node_id}/ 或 features/；若精简或替换截图，请同步删除不再引用的旧副本文件",
+                            f"embeds {image_embed_count} reference screenshots (recommended <= 3); consider splitting subviews or panels into {node_id}/ or features/ and deleting unused screenshot copies",
                         )
                 elif is_feature_doc and status_val != "stub":
-                    if "UI 示意" in h2_seen and not ui_has_bare_div:
-                        error(rel, "「## UI 示意」小节缺少裸写的 <div style=\"...\">...</div> 静态示意图")
+                    if "UI Layout" in h2_seen and not ui_has_bare_div:
+                        error(rel, "`## UI Layout` section is missing a bare <div style=\"...\">...</div> layout wireframe")
                     if image_embed_count > 3:
                         warn(
                             rel,
-                            f"当前嵌入了 {image_embed_count} 张参考截图（建议 ≤ 3 张）；建议按独立功能拆分或精简截图数量，并同步删除不再引用的旧副本文件",
+                            f"embeds {image_embed_count} reference screenshots (recommended <= 3); consider splitting or trimming screenshots and deleting unused copies",
                         )
 
-        # 4. 孤儿截图与孤儿页面告警
+        # 4. Orphan screenshot, orphan page, dead-end page, and orphan feature warnings
         for img_rel in sorted(existing_images - referenced_images):
             warn(
                 img_rel,
-                "未被引用的孤儿截图（projects/.../screenshots/ 仅为参考副本，原始实拍图永久保留在对应 runs/<run_id>/shots/ 中；不再引用可直接删除，或在对应文档中引用）",
+                "unreferenced orphan screenshot (projects/.../screenshots/ holds reference copies only; originals remain in runs/<run_id>/shots/; delete or reference it)",
             )
 
         for rel, _, _, _, route_val, status_val in doc_meta:
@@ -1893,7 +2077,7 @@ def validate_project(
                 if rel not in linked_page_targets:
                     warn(
                         rel,
-                        "孤儿页面：未被 index.md 或任何页面的「## 页面跳转」链接（请补充入口链接或确认是否废弃）",
+                        "orphan page: not linked from index.md or any page `## Navigation` section (add an entry link or remove if obsolete)",
                     )
                 node_id = rel.with_suffix("").as_posix()
                 parent_id = derive_parent_id(node_id)
@@ -1923,12 +2107,12 @@ def validate_project(
                 if not exempt_dead_end and not (has_nav_out or has_back_edge or has_lateral_edge):
                     warn(
                         rel,
-                        "死胡同页面：既无「## 页面跳转」出边，也无目录父页的 back_action 或同布局容器横向切换边（若仍在探索中可标为 status: stub，全局弹窗或外链请标为 route: modal / route: external）",
+                        "dead-end page: no `## Navigation` outgoing edges, parent back_action, or sibling layout lateral edge (mark status: stub if exploring, or route: modal / route: external if applicable)",
                     )
             elif rel.parts[0] == "features" and rel not in linked_feature_targets:
                 warn(
                     rel,
-                    "孤儿功能：未被任何页面的正文（如「## 页面功能」）链接（请由宿主页单向挂载或确认是否废弃）",
+                    "orphan feature: not linked from any page body (mount one-way from its host page or remove if obsolete)",
                 )
 
     if cred_values:
@@ -1936,12 +2120,30 @@ def validate_project(
             for cred_lineno, cred_msg in find_credential_value_warnings(lines, cred_values):
                 warn(f"{rel}:{cred_lineno}", cred_msg)
 
+    if is_app_project and project.parent.name == "projects":
+        projects_dir_unexpected: list[tuple[str, str]] = []
+        try:
+            container_entries = sorted(project.parent.iterdir(), key=lambda p: p.name)
+        except OSError:
+            container_entries = []
+        for entry in container_entries:
+            if entry.name.startswith(".") or entry.is_symlink() or entry.is_dir():
+                continue
+            projects_dir_unexpected.append(
+                (
+                    f"projects/{_nfc(entry.name)}",
+                    "unexpected file directly under projects/ (suspected misplaced artifact; inspect and archive in the proper location or remove)",
+                )
+            )
+        _emit_capped_unexpected(projects_dir_unexpected, "projects/", "unexpected files in projects/", warn)
+        _scan_unexpected_workspace_root(project.parent.parent, credentials_path, warn)
+
     if run_dir is not None:
         run_files, run_headers = _scan_run_result_md(run_dir, cred_values, error, warn)
         files += run_files
         headers += run_headers
 
-    print(f"共扫描 {files} 份 Markdown，含 YAML 头部 {headers} 份；{errors} 个错误，{warnings} 个警告。")
+    print(f"Scanned {files} markdown files ({headers} with YAML frontmatter): {errors} errors, {warnings} warnings.")
     return int(errors > 0)
 
 
@@ -1954,12 +2156,12 @@ def validate_run_only(
     def error(location, message):
         nonlocal errors
         errors += 1
-        print(f"错误 {location}：{message}", file=sys.stderr)
+        print(f"Error {location}: {message}", file=sys.stderr)
 
     def warn(location, message):
         nonlocal warnings
         warnings += 1
-        print(f"警告 {location}：{message}")
+        print(f"Warning {location}: {message}")
 
     resolved_run = run_dir.resolve()
     cred_values: list[str] = []
@@ -1971,34 +2173,35 @@ def validate_run_only(
             cred_values = parse_credentials_values(cred_path)
 
     files, headers = _scan_run_result_md(run_dir, cred_values, error, warn)
-    print(f"共扫描 {files} 份 Markdown，含 YAML 头部 {headers} 份；{errors} 个错误，{warnings} 个警告。")
+    if resolved_run.is_dir() and resolved_run.parent.name == "runs":
+        _scan_unexpected_workspace_root(resolved_run.parent.parent, credentials_path, warn)
+    print(f"Scanned {files} markdown files ({headers} with YAML frontmatter): {errors} errors, {warnings} warnings.")
     return int(errors > 0)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("project", nargs="?", type=Path, help="默认校验模式：单个测试项目的根目录（如 projects/<项目名>-<platform>）")
-    parser.add_argument("--limit", type=int, default=LIMIT, help="notes/general.md 警告阈值，默认 3000")
+    parser.add_argument("project", nargs="?", type=Path, help="Default validation mode: project root directory (e.g. projects/<project>-<platform>)")
     parser.add_argument(
         "--credentials",
         type=Path,
         default=None,
-        help="显式指定工作区 credentials.yaml 路径；默认自动探测工作区根目录",
+        help="Explicit path to workspace credentials.yaml; auto-detected from workspace root by default",
     )
     parser.add_argument(
         "--run",
         type=Path,
         default=None,
-        help="可选指定本次运行目录（如 runs/<run_id>），同步对 result.md 执行 YAML 契约、相对链接与凭据字面值校验",
+        help="Optional run directory (e.g. runs/<run_id>) to validate result.md YAML contract, relative links, and credential leaks",
     )
-    parser.add_argument("--init", type=Path, metavar="PROJECT", help="初始化新项目目录并写入默认 .obsidian/graph.json")
-    parser.add_argument("--name", default="", help="与 --init 连用：应用名称")
-    parser.add_argument("--app-id", default="", help="与 --init 连用：应用标识")
+    parser.add_argument("--init", type=Path, metavar="PROJECT", help="Initialize a new project directory and write default .obsidian/graph.json")
+    parser.add_argument("--name", default="", help="With --init: application display name")
+    parser.add_argument("--app-id", default="", help="With --init: application identifier")
     parser.add_argument(
         "--move",
         nargs=3,
         metavar=("OLD_REL", "NEW_REL", "PROJECT"),
-        help="原子移动或重命名页面（含同名子目录整棵子树）或功能文档，跳过代码块与行内代码全库重写 Wikilink",
+        help="Atomically move/rename a page (including its sibling subtree) or feature doc and rewrite all Wikilinks outside code blocks",
     )
     args = parser.parse_args()
 
@@ -2012,10 +2215,10 @@ def main():
     if args.project is None and args.run is not None:
         return validate_run_only(args.run, args.credentials)
 
-    if args.project is None or not args.project.is_dir() or args.limit < 1:
-        parser.error("需要已存在的项目目录与正整数阈值（或使用 --init / --move / --run）")
+    if args.project is None or not args.project.is_dir():
+        parser.error("an existing project directory is required (or use --init / --move / --run)")
 
-    return validate_project(args.project, args.limit, args.credentials, args.run)
+    return validate_project(args.project, args.credentials, args.run)
 
 
 if __name__ == "__main__":

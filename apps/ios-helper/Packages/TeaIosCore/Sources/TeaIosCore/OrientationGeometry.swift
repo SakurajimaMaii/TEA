@@ -49,4 +49,68 @@ public enum OrientationGeometry {
             return pointPt
         }
     }
+
+    /// Converts a point in SpringBoard's unrotated portrait logical-point space (such as raw
+    /// `attributesForElement:` `XC_kAXXCAttributeVisiblePoint`) into the foreground application's
+    /// rotated logical-point coordinate space. Exact inverse of `toSpringboardPortraitPt`.
+    public static func fromSpringboardPortraitPt(
+        portraitPt: IosPointPt,
+        appWidthPt: Double,
+        appHeightPt: Double,
+        rotationDegrees: Int
+    ) -> IosPointPt {
+        let normalized = ((rotationDegrees % 360) + 360) % 360
+        switch normalized {
+        case 90:
+            // portraitX = appHeightPt - y, portraitY = x  =>  x = portraitY, y = appHeightPt - portraitX
+            return IosPointPt(x: portraitPt.y, y: appHeightPt - portraitPt.x)
+        case 270:
+            // portraitX = y, portraitY = appWidthPt - x  =>  x = appWidthPt - portraitY, y = portraitX
+            return IosPointPt(x: appWidthPt - portraitPt.y, y: portraitPt.x)
+        case 180:
+            return IosPointPt(x: appWidthPt - portraitPt.x, y: appHeightPt - portraitPt.y)
+        default:
+            return portraitPt
+        }
+    }
+
+    /// Converts a rect in SpringBoard's unrotated portrait logical-point space (such as raw
+    /// `attributesForElement:` `XC_kAXXCAttributeFrame`) into the foreground application's
+    /// rotated logical-point coordinate space (mirrors WDA `FBRectFromPortraitCoordinates`).
+    public static func fromSpringboardPortraitRect(
+        portraitRect: IosRectPt,
+        appWidthPt: Double,
+        appHeightPt: Double,
+        rotationDegrees: Int
+    ) -> IosRectPt {
+        guard !portraitRect.isEmpty else { return portraitRect }
+        let maxX = portraitRect.x + portraitRect.width
+        let maxY = portraitRect.y + portraitRect.height
+        let normalized = ((rotationDegrees % 360) + 360) % 360
+        switch normalized {
+        case 90:
+            return IosRectPt(
+                x: portraitRect.y,
+                y: appHeightPt - maxX,
+                width: portraitRect.height,
+                height: portraitRect.width
+            )
+        case 270:
+            return IosRectPt(
+                x: appWidthPt - maxY,
+                y: portraitRect.x,
+                width: portraitRect.height,
+                height: portraitRect.width
+            )
+        case 180:
+            return IosRectPt(
+                x: appWidthPt - maxX,
+                y: appHeightPt - maxY,
+                width: portraitRect.width,
+                height: portraitRect.height
+            )
+        default:
+            return portraitRect
+        }
+    }
 }

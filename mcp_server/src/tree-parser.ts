@@ -19,6 +19,8 @@ export interface ParsedUiWindow {
   roots: ParsedUiNode[];
   find(predicate: (node: ParsedUiNode) => unknown): ParsedUiNode | null;
   filter(predicate: (node: ParsedUiNode) => unknown): ParsedUiNode[];
+  some(predicate: (node: ParsedUiNode) => unknown): boolean;
+  every(predicate: (node: ParsedUiNode) => unknown): boolean;
 }
 
 export interface ParsedUiNode {
@@ -50,6 +52,8 @@ export interface ParsedUiNode {
   readonly window: ParsedUiWindow | null;
   find(predicate: (node: ParsedUiNode) => unknown): ParsedUiNode | null;
   filter(predicate: (node: ParsedUiNode) => unknown): ParsedUiNode[];
+  some(predicate: (node: ParsedUiNode) => unknown): boolean;
+  every(predicate: (node: ParsedUiNode) => unknown): boolean;
 }
 
 export interface ParseCompactTreeOptions {
@@ -64,6 +68,8 @@ export interface ParsedUiTree {
   roots: ParsedUiNode[];
   find(predicate: (node: ParsedUiNode) => unknown): ParsedUiNode | null;
   filter(predicate: (node: ParsedUiNode) => unknown): ParsedUiNode[];
+  some(predicate: (node: ParsedUiNode) => unknown): boolean;
+  every(predicate: (node: ParsedUiNode) => unknown): boolean;
 }
 
 /**
@@ -143,86 +149,69 @@ const parseCompactTree = (function () {
     return { unquoted, attrs };
   }
 
-  function findInNode(startNode, predicate) {
+  function walkRoots(roots, predicate, mode) {
     if (typeof predicate !== "function") {
       throw new TypeError("predicate must be a function");
     }
-    const stack = [startNode];
-    while (stack.length > 0) {
-      const cur = stack.pop();
-      if (predicate(cur)) return cur;
-      const children = cur.children;
-      for (let i = children.length - 1; i >= 0; i -= 1) {
-        stack.push(children[i]);
+    const out = mode === "filter" ? [] : null;
+    for (let r = 0; r < roots.length; r += 1) {
+      const stack = [roots[r]];
+      while (stack.length > 0) {
+        const cur = stack.pop();
+        const hit = Boolean(predicate(cur));
+        if (mode === "find" && hit) return cur;
+        if (mode === "every" && !hit) return false;
+        if (out !== null && hit) out.push(cur);
+        const children = cur.children;
+        for (let i = children.length - 1; i >= 0; i -= 1) {
+          stack.push(children[i]);
+        }
       }
     }
-    return null;
-  }
-
-  function filterInNode(startNode, predicate) {
-    if (typeof predicate !== "function") {
-      throw new TypeError("predicate must be a function");
-    }
-    const out = [];
-    const stack = [startNode];
-    while (stack.length > 0) {
-      const cur = stack.pop();
-      if (predicate(cur)) out.push(cur);
-      const children = cur.children;
-      for (let i = children.length - 1; i >= 0; i -= 1) {
-        stack.push(children[i]);
-      }
-    }
-    return out;
-  }
-
-  function findInRoots(roots, predicate) {
-    if (typeof predicate !== "function") {
-      throw new TypeError("predicate must be a function");
-    }
-    for (let i = 0; i < roots.length; i += 1) {
-      const hit = findInNode(roots[i], predicate);
-      if (hit !== null) return hit;
-    }
-    return null;
-  }
-
-  function filterInRoots(roots, predicate) {
-    if (typeof predicate !== "function") {
-      throw new TypeError("predicate must be a function");
-    }
-    const out = [];
-    for (let i = 0; i < roots.length; i += 1) {
-      const hits = filterInNode(roots[i], predicate);
-      for (let j = 0; j < hits.length; j += 1) {
-        out.push(hits[j]);
-      }
-    }
-    return out;
+    if (mode === "every") return true;
+    return out !== null ? out : null;
   }
 
   function UiNode() {}
   UiNode.prototype.find = function find(predicate) {
-    return findInNode(this, predicate);
+    return walkRoots([this], predicate, "find");
   };
   UiNode.prototype.filter = function filter(predicate) {
-    return filterInNode(this, predicate);
+    return walkRoots([this], predicate, "filter");
+  };
+  UiNode.prototype.some = function some(predicate) {
+    return walkRoots([this], predicate, "find") !== null;
+  };
+  UiNode.prototype.every = function every(predicate) {
+    return walkRoots([this], predicate, "every");
   };
 
   function UiWindow() {}
   UiWindow.prototype.find = function find(predicate) {
-    return findInRoots(this.roots, predicate);
+    return walkRoots(this.roots, predicate, "find");
   };
   UiWindow.prototype.filter = function filter(predicate) {
-    return filterInRoots(this.roots, predicate);
+    return walkRoots(this.roots, predicate, "filter");
+  };
+  UiWindow.prototype.some = function some(predicate) {
+    return walkRoots(this.roots, predicate, "find") !== null;
+  };
+  UiWindow.prototype.every = function every(predicate) {
+    return walkRoots(this.roots, predicate, "every");
   };
 
   function UiTree() {}
   UiTree.prototype.find = function find(predicate) {
-    return findInRoots(this.roots, predicate);
+    return walkRoots(this.roots, predicate, "find");
   };
   UiTree.prototype.filter = function filter(predicate) {
-    return filterInRoots(this.roots, predicate);
+    return walkRoots(this.roots, predicate, "filter");
+  };
+  UiTree.prototype.some = function some(predicate) {
+    return walkRoots(this.roots, predicate, "find") !== null;
+  };
+  UiTree.prototype.every = function every(predicate) {
+    return walkRoots(this.roots, predicate, "every");
   };
 
   function makeBounds(left, top, right, bottom) {

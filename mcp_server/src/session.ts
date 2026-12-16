@@ -16,6 +16,7 @@ import {
   TargetPlatform,
   basePackageName,
   emptyEnvBaseline,
+  emptyUiSignals,
   formatAnrDetail,
   formatAnrLogFile,
   formatCrashDetail,
@@ -24,7 +25,6 @@ import {
   formatWatchdogLogFile,
   isIosPlatform,
 } from "./device/types.js";
-import { ObservationState } from "./observation.js";
 import { PreflightParams } from "./params.js";
 import { RunDir } from "./run-dir.js";
 import { formatPageTransition, TimelineBuffer, TimelineEvent } from "./timeline.js";
@@ -48,11 +48,11 @@ export class Session {
   readonly workspaceDir: string;
   readonly goal: string;
   readonly timeline: TimelineBuffer;
-  readonly observation: ObservationState;
   readonly trackedPackages: Set<string>;
   readonly observedPages = new Set<string>();
   readonly warnings: string[];
 
+  geometry: { width: number; height: number } | null = null;
   currentPage: string | null = null;
   eventBaselinePage: string | null = null;
   private pageObservedEpochMs = 0;
@@ -68,10 +68,6 @@ export class Session {
   private readonly issuedShots = new Map<string, IssuedShotMeta>();
   private chain: Promise<unknown> = Promise.resolve();
   private disposePromise: Promise<void> | null = null;
-
-  get currentApp(): string | null {
-    return isIosPlatform(this.platform) ? this.currentPage : null;
-  }
 
   constructor(opts: {
     id: string;
@@ -94,10 +90,19 @@ export class Session {
     this.trackedPackages = opts.trackedPackages;
     this.warnings = opts.warnings;
     this.timeline = new TimelineBuffer();
-    this.observation = new ObservationState();
     this.crashWatermarkMs = opts.epochMs;
     this.eventWatermarkMs = opts.epochMs;
     this.clockOffsetMs = opts.epochMs - Date.now();
+  }
+
+  recordGeometry(width: number, height: number): void {
+    if (width > 0 && height > 0) {
+      this.geometry = { width, height };
+    }
+  }
+
+  clearGeometry(): void {
+    this.geometry = null;
   }
 
   toDeviceEpochMs(hostEpochMs: number): number {
@@ -237,14 +242,7 @@ export class Session {
     }
     const prevBaseline = this.eventBaselinePage;
     const signalsPromise = opts?.skipUiSignals
-      ? Promise.resolve().then(
-          () =>
-            this.provider.drainBufferedUiSignals?.(this.connection) ?? {
-              nowEpochMs: null,
-              keyboardVisible: null,
-              events: [],
-            },
-        )
+      ? Promise.resolve(emptyUiSignals())
       : this.provider.uiSignals(this.connection);
     const [crashSettled, sysSettled, signalsSettled] = await Promise.allSettled([
       this.provider.pollCrashes(this.connection, this.crashWatermarkMs),
@@ -356,111 +354,77 @@ export class Session {
         sysBatch.updatedEnv.orientation !== prevOrientation) ||
       collected.some((ev) => ev.kind === "orientation_changed")
     ) {
-      this.observation.clearGeometry();
+      this.clearGeometry();
     }
 
-    if (isIosPlatform(this.platform)) {
-      const signalApp =
-        typeof signals.activeApp === "string" && signals.activeApp.trim().length > 0
-          ? signals.activeApp.trim()
-          : null;
-      const liveApp =
-        signalApp ??
-        (observedLivePage && observedLivePage.length > 0
-          ? observedLivePage
-          : this.currentPage && this.currentPage.length > 0
-            ? this.currentPage
-            : null);
+    const isIos = isIosPlatform(this.platform);
+    const transitionKind = isIos ? "app_changed" : "page_changed";
+    const signalApp =
+      isIos && typeof signals.activeApp === "string" && signals.activeApp.trim().length > 0
+        ? signals.activeApp.trim()
+        : null;
+    const liveTarget =
+      signalApp ??
+      (observedLivePage && observedLivePage.length > 0
+        ? observedLivePage
+        : this.currentPage && this.currentPage.length > 0
+          ? this.currentPage
+          : null);
 
-      if (liveApp) {
-        this.observedPages.add(liveApp);
-      }
-
-      let lastApp = prevBaseline;
-      let lastAppEventEpochMs = 0;
-      for (const ev of collected) {
-        if (ev.kind === "app_changed" && ev.component) {
-          this.observedPages.add(ev.component);
-          lastApp = ev.component;
-          if (ev.epochMs > lastAppEventEpochMs) {
-            lastAppEventEpochMs = ev.epochMs;
-          }
-        }
-      }
-
-      if (liveApp && prevBaseline !== null && liveApp !== lastApp) {
-        const synthesizedEpochMs =
-          this.pageObservedEpochMs > lastAppEventEpochMs
-            ? this.pageObservedEpochMs
-            : (signals.nowEpochMs ?? this.estimateDeviceEpochMs());
-        collected.push({
-          epochMs: synthesizedEpochMs,
-          kind: "app_changed",
-          pkg: basePackageName(liveApp),
-          component: liveApp,
-          pid: null,
-          detail: formatPageTransition(lastApp, liveApp),
-        });
-        lastApp = liveApp;
-        collected.sort((a, b) => a.epochMs - b.epochMs);
-      }
-
-      if (liveApp) {
-        this.eventBaselinePage = liveApp;
-        this.currentPage = liveApp;
-      } else if (lastApp) {
-        this.eventBaselinePage = lastApp;
-        this.currentPage = lastApp;
-      }
-      this.pageObservedEpochMs = 0;
-    } else {
-      let lastKnownEventPage = prevBaseline;
-      let lastPageEventEpochMs = 0;
-      for (const ev of collected) {
-        if (ev.kind === "page_changed" && ev.component) {
-          this.observedPages.add(ev.component);
-          lastKnownEventPage = ev.component;
-          if (ev.epochMs > lastPageEventEpochMs) {
-            lastPageEventEpochMs = ev.epochMs;
-          }
-        }
-      }
-
-      const liveTarget =
-        observedLivePage && observedLivePage.length > 0
-          ? observedLivePage
-          : this.currentPage && this.currentPage.length > 0
-            ? this.currentPage
-            : null;
-      if (
-        liveTarget &&
-        prevBaseline !== null &&
-        liveTarget !== lastKnownEventPage &&
-        this.pageObservedEpochMs > lastPageEventEpochMs
-      ) {
-        const slashIdx = liveTarget.indexOf("/");
-        const rawPkg = slashIdx > 0 ? liveTarget.slice(0, slashIdx) : liveTarget;
-        collected.push({
-          epochMs: this.pageObservedEpochMs,
-          kind: "page_changed",
-          pkg: basePackageName(rawPkg),
-          component: liveTarget,
-          pid: null,
-          detail: formatPageTransition(lastKnownEventPage, liveTarget),
-        });
-        this.observedPages.add(liveTarget);
-        lastKnownEventPage = liveTarget;
-        collected.sort((a, b) => a.epochMs - b.epochMs);
-      }
-
-      if (lastKnownEventPage) {
-        this.eventBaselinePage = lastKnownEventPage;
-        this.currentPage = lastKnownEventPage;
-      } else if (this.eventBaselinePage === null && liveTarget) {
-        this.eventBaselinePage = liveTarget;
-      }
-      this.pageObservedEpochMs = 0;
+    if (isIos && liveTarget) {
+      this.observedPages.add(liveTarget);
     }
+
+    let lastTarget = prevBaseline;
+    let lastEventEpochMs = 0;
+    for (const ev of collected) {
+      if (ev.kind === transitionKind && ev.component) {
+        this.observedPages.add(ev.component);
+        lastTarget = ev.component;
+        if (ev.epochMs > lastEventEpochMs) {
+          lastEventEpochMs = ev.epochMs;
+        }
+      }
+    }
+
+    if (
+      liveTarget &&
+      prevBaseline !== null &&
+      liveTarget !== lastTarget &&
+      (isIos || this.pageObservedEpochMs > lastEventEpochMs)
+    ) {
+      const synthesizedEpochMs =
+        this.pageObservedEpochMs > lastEventEpochMs
+          ? this.pageObservedEpochMs
+          : (signals.nowEpochMs ?? this.estimateDeviceEpochMs());
+      const slashIdx = isIos ? -1 : liveTarget.indexOf("/");
+      const rawPkg = slashIdx > 0 ? liveTarget.slice(0, slashIdx) : liveTarget;
+      collected.push({
+        epochMs: synthesizedEpochMs,
+        kind: transitionKind,
+        pkg: basePackageName(rawPkg),
+        component: liveTarget,
+        pid: null,
+        detail: formatPageTransition(lastTarget, liveTarget),
+      });
+      this.observedPages.add(liveTarget);
+      lastTarget = liveTarget;
+      collected.sort((a, b) => a.epochMs - b.epochMs);
+    }
+
+    if (isIos) {
+      const nextBaseline = liveTarget ?? lastTarget;
+      if (nextBaseline) {
+        this.eventBaselinePage = nextBaseline;
+        this.currentPage = nextBaseline;
+      }
+    } else if (lastTarget) {
+      this.eventBaselinePage = lastTarget;
+      this.currentPage = lastTarget;
+    } else if (this.eventBaselinePage === null && liveTarget) {
+      this.eventBaselinePage = liveTarget;
+    }
+    this.pageObservedEpochMs = 0;
 
     this.timeline.pushAll(collected);
     const traceRunCodeId = runCodeId !== undefined ? runCodeId : this.activeRunCodeId;
@@ -651,17 +615,6 @@ export class SessionManager {
       );
     }
     return s;
-  }
-
-  stop(): boolean {
-    this.pendingReplacedRunDir = null;
-    if (!this.active || this.active.closed) {
-      this.active = null;
-      return false;
-    }
-    void this.active.close();
-    this.active = null;
-    return true;
   }
 
   async stopAsync(): Promise<boolean> {

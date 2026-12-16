@@ -4,7 +4,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { parsePlistXml, serializePlistXml } from "../src/device/ios/device/resigner.js";
+import { parsePlistXml, serializePlistXml } from "../src/device/ios/plist.js";
 import {
   UsbmuxForwarder,
   encodeUsbmuxPacket,

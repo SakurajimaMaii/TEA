@@ -14,20 +14,6 @@
             buildForAnalyzing = "NO">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "DD0000000000000000000001"
-               BuildableName = "TeaHelperHost.app"
-               BlueprintName = "TeaHelperHost"
-               ReferencedContainer = "container:TeaHelper.xcodeproj">
-            </BuildableReference>
-         </BuildActionEntry>
-         <BuildActionEntry
-            buildForTesting = "YES"
-            buildForRunning = "NO"
-            buildForProfiling = "NO"
-            buildForArchiving = "NO"
-            buildForAnalyzing = "NO">
-            <BuildableReference
-               BuildableIdentifier = "primary"
                BlueprintIdentifier = "DD0000000000000000000002"
                BuildableName = "TeaHelperUITests.xctest"
                BlueprintName = "TeaHelperUITests"
@@ -66,16 +52,15 @@
       debugDocumentVersioning = "YES"
       debugServiceExtension = "internal"
       allowLocationSimulation = "YES">
-      <BuildableProductRunnable
-         runnableDebuggingMode = "0">
+      <MacroExpansion>
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "DD0000000000000000000001"
-            BuildableName = "TeaHelperHost.app"
-            BlueprintName = "TeaHelperHost"
+            BlueprintIdentifier = "DD0000000000000000000002"
+            BuildableName = "TeaHelperUITests.xctest"
+            BlueprintName = "TeaHelperUITests"
             ReferencedContainer = "container:TeaHelper.xcodeproj">
          </BuildableReference>
-      </BuildableProductRunnable>
+      </MacroExpansion>
    </LaunchAction>
    <ProfileAction
       buildConfiguration = "Release"

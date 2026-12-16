@@ -146,7 +146,7 @@ function createMockHarness(): MockDeviceHarness {
       }
       return state.currentPage;
     },
-    async tree(): Promise<string> {
+    async tree(): Promise<{ tree: string }> {
       state.treeCalls += 1;
       state.readOrder.push("tree");
       if (state.treeDelayMs > 0) {
@@ -160,7 +160,7 @@ function createMockHarness(): MockDeviceHarness {
       if (state.trees.length > 1 && state.treeIdx < state.trees.length - 1) {
         state.treeIdx += 1;
       }
-      return state.trees[idx]!;
+      return { tree: state.trees[idx]! };
     },
     async shot() {
       if (state.failNextShot) {
@@ -377,7 +377,7 @@ function createValidMapWorkspace(tmp: string): void {
   );
   fs.writeFileSync(
     path.join(proj, "pages/主页.md"),
-    "---\nupdated_at: 2026-11-30\nsource_run: runs/2026-11-30-a3f27c91bd\n---\n# 主页\n## 参考截图\n![[screenshots/home.png]]\n## UI 示意\n<div>home</div>\n## 页面功能\n- f\n## 页面跳转\n- 无\n",
+    "---\nupdated_at: 2026-11-30\nsource_run: runs/2026-11-30-a3f27c91bd\n---\n# 主页\n## Reference Screenshots\n![[screenshots/home.png]]\n## UI Layout\n<div>home</div>\n## Capabilities\n- f\n## Navigation\n- None\n",
   );
 }
 
@@ -906,7 +906,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(textOf(postTimeout)).toContain("inspect               undefined");
 
       // 6. Exercise tool/transpile/wait/map trace events and verify decoupled landing closes session cleanly
-      // without invoking check_notes.py (even when result.md is not written yet), retains trace/shots/logs, and resets REPL
+      // without invoking check_archive.py (even when result.md is not written yet), retains trace/shots/logs, and resets REPL
       createValidMapWorkspace(tmp);
       const mainRunAbs = path.join(tmp, mainRunRel);
       const mainRunId = path.posix.basename(mainRunRel);
@@ -983,7 +983,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(landText).toContain("<system-reminder>");
       expect(landText).toContain("TEA Skill");
       expect(landText).toContain(`${mainRunRel}/result.md is not present yet`);
-      expect(landText).not.toContain("check_notes.py");
+      expect(landText).not.toContain("check_archive.py");
 
       // Verify run directory retention after landing (no tmp/ folder, trace.jsonl + shots/ + trees/ + logs/ preserved)
       const mainLogsDir = path.join(mainRunAbs, "logs");
@@ -2594,8 +2594,10 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
         pageCalls += 1;
         return activeBundle;
       },
-      async tree(): Promise<string> {
-        return `[1179x2556 rotation=0]\n- Application app-id="${activeBundle}" [0,0][1179,2556]\n  - Button text="General" [60,300][1119,420]`;
+      async tree(): Promise<{ tree: string }> {
+        return {
+          tree: `[1179x2556 rotation=0]\n- Application app-id="${activeBundle}" [0,0][1179,2556]\n  - Button text="General" [60,300][1119,420]`,
+        };
       },
       async shot() {
         const bytes = await makePngBytes(120);
@@ -2969,7 +2971,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
               return "com.demo/.MainActivity";
             },
             async tree() {
-              return '[1080x2400 rotation=0]\n- TextView text="Home" [0,0][100,100]';
+              return { tree: '[1080x2400 rotation=0]\n- TextView text="Home" [0,0][100,100]' };
             },
             async shot() {
               return { bytes: await makePngBytes(60), meta: { width: 1080, height: 2400, format: "png" } };
@@ -3563,9 +3565,9 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
         expect((okClicks[3]!.args as Record<string, unknown>).timeoutMs).toBe(500);
 
         const out = textOf(res);
-        expect(out).toContain("typeTextObjSecond: {");
-        expect(out).toContain("openAppObjSecond: {");
-        expect(out).toContain("pressKeyObjSecond: {");
+        expect(out).toMatch(/typeTextObjSecond:\s*\{/);
+        expect(out).toMatch(/openAppObjSecond:\s*\{/);
+        expect(out).toMatch(/pressKeyObjSecond:\s*\{/);
         expect(out.match(/code: 'invalid_argument'/g) ?? []).toHaveLength(9);
 
         if (platform === "android") {
@@ -4396,21 +4398,21 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
         workspace_root: tmp,
       });
 
-      // 1. Establish observation.geometry = 1080x2400 via uiTree(), then rotate displayMetrics to 2400x1080
+      // 1. Establish session.geometry = 1080x2400 via uiTree(), then rotate displayMetrics to 2400x1080
       await tools.get("tea_run_code")!({
         description: "Capture initial portrait tree",
         code: `await tea.uiTree();`,
       });
       const session = server.sessions.getActive()!;
-      expect(session.observation.geometry).toEqual({ width: 1080, height: 2400 });
+      expect(session.geometry).toEqual({ width: 1080, height: 2400 });
 
       harness.displayMetrics = { width: 2400, height: 1080 };
       harness.treeCalls = 0;
       harness.performs.length = 0;
       failNextClickWithGeomChanged = true;
 
-      // Swipe uses fresh 2400x1080 displayMetrics with ZERO provider.tree() calls and WITHOUT overwriting observation.geometry;
-      // subsequent stale click([100, 200]) still carries expected 1080x2400 and clears observation.geometry on screen_geometry_changed!
+      // Swipe uses fresh 2400x1080 displayMetrics with ZERO provider.tree() calls and WITHOUT overwriting session.geometry;
+      // subsequent stale click([100, 200]) still carries expected 1080x2400 and clears session.geometry on screen_geometry_changed!
       const rotRes = await tools.get("tea_run_code")!({
         description: "Swipe after rotation then verify stale coordinate click still sends old expected geometry",
         code: `
@@ -4433,23 +4435,29 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       const clickCall = harness.performs.find((p) => p.op === "click_screen");
       expect(clickCall?.body.expected_width).toBe(1080);
       expect(clickCall?.body.expected_height).toBe(2400);
-      // Catching screen_geometry_changed cleared observation.geometry
-      expect(session.observation.geometry).toBeNull();
+      // Catching screen_geometry_changed cleared session.geometry
+      expect(session.geometry).toBeNull();
 
-      // 2. P1-5: swipe({ within: selector }) sends visible_only: true while tea.findElements() omits it
+      // 2. P1-5: swipe({ within: selector }) sends visible_only: true via provider.findElements while tea.findElements() omits it
       harness.performs.length = 0;
       findElementsBodies.length = 0;
-      harness.findResults = ['[2400x1080 rotation=90]\n- ScrollView id="feed" [0,100][2400,1000]'];
-      harness.findIdx = 0;
+      findElementsCapture = {
+        matches: '[2400x1080 rotation=90]\n- ScrollView id="feed" [0,100][2400,1000]',
+      };
       const withinRes = await tools.get("tea_run_code")!({
         description: "Verify swipe within selector passes visible_only: true",
         code: `await tea.swipe({ direction: "up", within: { matchId: "feed" } });`,
       });
       expect(withinRes.isError, textOf(withinRes)).toBe(false);
-      const withinFindCall = harness.performs.find((p) => p.op === "find_elements");
-      expect(withinFindCall?.body.visible_only).toBe(true);
+      expect(findElementsBodies[0]?.visible_only).toBe(true);
 
       // 3. P2-13: tea.findElements() refreshes geometry + page from provider.findElements without calling provider.page()
+      findElementsBodies.length = 0;
+      findElementsCapture = {
+        matches: '[1179x2556 rotation=0]\n- Button text="Go" [10,20][100,80]',
+        page: "com.example.FindApp",
+        geometry: { width: 1179, height: 2556 },
+      };
       const pageCallsBefore = harness.pageCalls;
       const findRes1 = await tools.get("tea_run_code")!({
         description: "Verify findElements refreshes geometry and page without provider.page()",
@@ -4464,7 +4472,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(harness.pageCalls).toBe(pageCallsBefore);
       expect(session.currentPage).toBe("com.example.FindApp");
       expect(session.observedPages.has("com.example.FindApp")).toBe(true);
-      expect(session.observation.geometry).toEqual({ width: 1179, height: 2556 });
+      expect(session.geometry).toEqual({ width: 1179, height: 2556 });
       expect(findElementsBodies[0]?.visible_only).toBeUndefined();
 
       // 0-match findElements with header geometry & undefined page preserves currentPage and still updates geometry
@@ -4485,20 +4493,18 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(textOf(findRes0)).toContain("count: 0");
       expect(textOf(findRes0)).toContain("empty: true");
       expect(harness.pageCalls).toBe(pageCallsBefore);
-      expect(session.observation.geometry).toEqual({ width: 2556, height: 1179 });
+      expect(session.geometry).toEqual({ width: 2556, height: 1179 });
     } finally {
       await server.dispose();
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   }, 30_000);
 
-  it("decouples finalizeRun crash/watchdog diagnostics from /state on script timeout without dropping buffered signals", async () => {
+  it("decouples finalizeRun crash/watchdog diagnostics from /state on script timeout", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-finalize-decouple-"));
     const harness = createMockHarness();
     let uiSignalsCalls = 0;
-    let bufferedDrains = 0;
     let nextTreeMode: "ok" | "helper_408" = "ok";
-    let bufferedEvent: TimelineEvent | null = null;
     let crashDelayMs = 0;
     const pendingCrashes: CrashReport[] = [];
     const pendingWatchdogs: Array<{
@@ -4531,13 +4537,6 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       uiSignals: async () => {
         uiSignalsCalls += 1;
         return { nowEpochMs: Date.now(), keyboardVisible: false, events: [] };
-      },
-      drainBufferedUiSignals: () => {
-        bufferedDrains += 1;
-        if (!bufferedEvent) return null;
-        const ev = bufferedEvent;
-        bufferedEvent = null;
-        return { nowEpochMs: Date.now(), keyboardVisible: false, events: [ev] };
       },
       pollCrashes: async () => {
         if (crashDelayMs > 0) {
@@ -4576,7 +4575,6 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
 
       // 1. Non-timeout run errors (e.g. Helper HTTP 408) still run live /state and commit crashes cleanly
       uiSignalsCalls = 0;
-      bufferedDrains = 0;
       nextTreeMode = "helper_408";
       pendingCrashes.push({
         timestampMs: Date.now(),
@@ -4592,21 +4590,11 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       });
       expect(helper408Res.isError).toBe(true);
       expect(uiSignalsCalls).toBe(1);
-      expect(bufferedDrains).toBe(0);
       expect(textOf(helper408Res)).toContain("EXC_BAD_ACCESS");
 
-      // 2. Whole-script timeout skips remote /state, drains buffered signals, and preserves slow crash + watchdog polling (>1500ms)
+      // 2. Whole-script timeout skips remote /state and preserves slow crash + watchdog polling (>1500ms)
       uiSignalsCalls = 0;
-      bufferedDrains = 0;
       crashDelayMs = 1700;
-      bufferedEvent = {
-        epochMs: Date.now(),
-        kind: "notification",
-        pkg: "com.apple.springboard",
-        component: null,
-        pid: null,
-        detail: "script-timeout buffered banner",
-      };
       pendingCrashes.push({
         timestampMs: Date.now(),
         app: "com.example.App",
@@ -4633,8 +4621,6 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       });
       expect(scriptTimeoutRes.isError).toBe(true);
       expect(uiSignalsCalls).toBe(0);
-      expect(bufferedDrains).toBe(1);
-      expect(textOf(scriptTimeoutRes)).toContain("script-timeout buffered banner");
       expect(textOf(scriptTimeoutRes)).toContain("SIGABRT after script timeout");
       expect(textOf(scriptTimeoutRes)).toContain("Watchdog scene-update hang");
     } finally {

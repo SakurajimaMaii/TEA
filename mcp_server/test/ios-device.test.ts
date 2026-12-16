@@ -16,13 +16,11 @@ import {
   type IosDeviceConnection,
   IosDeviceProvider,
   type IosDeviceProviderDeps,
-} from "../src/device/ios/device/device-provider.js";
-import {
-  type ResignedRunnerResult,
-  parsePlistXml,
-} from "../src/device/ios/device/resigner.js";
+} from "../src/device/ios/index.js";
+import type { ResignedRunnerResult } from "../src/device/ios/device/resigner.js";
+import { parsePlistXml } from "../src/device/ios/plist.js";
 import { UsbmuxForwarder } from "../src/device/ios/device/usbmuxd.js";
-import type { IosSpawnedProcess } from "../src/device/ios/process.js";
+import type { IosSpawnedProcess } from "../src/device/process.js";
 import { DeviceError, emptyEnvBaseline } from "../src/device/types.js";
 import { errorDetail } from "../src/failure.js";
 
@@ -56,8 +54,6 @@ function makeDevice(overrides?: Partial<PhysicalIosDevice>): PhysicalIosDevice {
     tunnelState: "connected",
     pairingState: "paired",
     developerModeStatus: "enabled",
-    ddiServicesAvailable: true,
-    transportType: "wired",
     ...overrides,
   };
 }
@@ -94,18 +90,6 @@ function makeResignedResult(signedAppPath: string, overrides?: Partial<ResignedR
     certSha1: "0123456789ABCDEF0123456789ABCDEF01234567",
     certName: "Apple Development: Dev User (TEAM123456)",
     discoverySource: "auto-scanned",
-    scannedDirectories: [
-      "/Users/dev/Library/Developer/Xcode/UserData/Provisioning Profiles",
-    ],
-    totalCandidateFiles: 3,
-    skippedProfiles: {
-      expired: 1,
-      udidMismatch: 1,
-      noMatchingCert: 0,
-      appStoreOrNoDevices: 0,
-      parseFailed: 0,
-      duplicateUuid: 0,
-    },
     applicationIdentifier: "TEAM123456.com.acme.tea-helper.xctrunner",
     ...overrides,
   };
@@ -289,9 +273,14 @@ function createHarness(opts?: {
           certSha1: res.certSha1,
           certName: res.certName,
           discoverySource: res.discoverySource,
-          scannedDirectories: res.scannedDirectories,
-          totalCandidateFiles: res.totalCandidateFiles,
-          skipped: res.skippedProfiles,
+          skipped: {
+            expired: 1,
+            udidMismatch: 1,
+            noMatchingCert: 0,
+            appStoreOrNoDevices: 0,
+            parseFailed: 0,
+            duplicateUuid: 0,
+          },
         },
         derived: {
           bundleId: res.runnerBundleId,
@@ -680,7 +669,6 @@ describe("IosDeviceProvider", () => {
           name: "Runner",
           isRemovable: true,
           isHidden: false,
-          isAppClip: false,
           isDeveloper: true,
         },
         {
@@ -688,7 +676,6 @@ describe("IosDeviceProvider", () => {
           name: "TeaHelper",
           isRemovable: true,
           isHidden: false,
-          isAppClip: false,
           isDeveloper: true,
         },
         {
@@ -696,7 +683,6 @@ describe("IosDeviceProvider", () => {
           name: "LegacyHelper",
           isRemovable: true,
           isHidden: false,
-          isAppClip: false,
           isDeveloper: true,
         },
         {
@@ -704,7 +690,6 @@ describe("IosDeviceProvider", () => {
           name: "Shop",
           isRemovable: true,
           isHidden: false,
-          isAppClip: false,
           isDeveloper: true,
         },
         {
@@ -712,7 +697,6 @@ describe("IosDeviceProvider", () => {
           name: "Settings",
           isRemovable: false,
           isHidden: false,
-          isAppClip: false,
           isDeveloper: false,
         },
       ],
@@ -1106,7 +1090,7 @@ describe("IosDeviceProvider", () => {
     const h = createHarness();
     const seenPaths: string[] = [];
     let readyFlag = false;
-    const origFetch = h.provider["helperClient"]["fetchImpl"];
+    const origFetch = h.provider["adapter"]["fetchImpl"];
     const customFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const parsed = new URL(String(input));
       if (parsed.pathname === "/accessibility_ready") {
@@ -1311,7 +1295,7 @@ describe("IosDeviceProvider", () => {
     let boundaryStatus = 200;
     let findMode: "headers_match" | "headers_empty" | "fallback_match" = "headers_match";
 
-    const origFetch = h.provider["helperClient"]["fetchImpl"];
+    const origFetch = h.provider["adapter"]["fetchImpl"];
     const customFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const parsed = new URL(String(input));
       if (parsed.pathname === "/ping") {

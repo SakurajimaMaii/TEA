@@ -1,8 +1,20 @@
+@file:OptIn(ExperimentalSerializationApi::class)
+
 package dev.tea.androidhelper.helper.protocol
 
 import android.os.Build
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+/** Single JSON instance for the helper wire contract. */
+val HelperJson: Json = Json {
+    encodeDefaults = true
+    explicitNulls = false
+    decodeEnumsCaseInsensitive = true
+    ignoreUnknownKeys = true
+}
 
 /** What executing a [HelperCommand] produced. */
 sealed interface CommandResult
@@ -30,13 +42,14 @@ class ImageBytes(
     val format: String = "jpeg",
 ) : CommandResult
 
-/** `/ping` (no auth): `{"ok":true,"service":"tea-helper","tokenSet":false,"sdk_int":34}` (with optional display geometry). */
+/** `/ping` (no auth): health, SDK level, optional device clock, and optional live display geometry. */
 @Serializable
 data class PingResponse(
     val ok: Boolean = true,
     val service: String = "tea-helper",
     val tokenSet: Boolean,
     @SerialName("sdk_int") val sdkInt: Int = Build.VERSION.SDK_INT,
+    @SerialName("now_epoch_ms") val nowEpochMs: Long? = null,
     val width: Int? = null,
     val height: Int? = null,
     val rotation: Int? = null,

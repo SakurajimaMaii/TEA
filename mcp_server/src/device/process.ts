@@ -1,12 +1,12 @@
 import { execFile as nodeExecFile, spawn as nodeSpawn } from "node:child_process";
 import net from "node:net";
-import { currentAbortSignal, isAbortLikeError } from "../../abort.js";
-import { DeviceError } from "../types.js";
+import { currentAbortSignal, isAbortLikeError } from "../abort.js";
+import { DeviceError } from "./types.js";
 
 const RUNNER_SIGKILL_GRACE_MS = 2000;
 const RUNNER_SIGKILL_FALLBACK_MS = 1000;
 
-export interface IosSpawnedProcess {
+export interface SpawnedProcess {
   pid?: number;
   killed?: boolean;
   exitCode?: number | null;
@@ -18,6 +18,8 @@ export interface IosSpawnedProcess {
   stdout?: NodeJS.ReadableStream | null;
   stderr?: NodeJS.ReadableStream | null;
 }
+
+export type IosSpawnedProcess = SpawnedProcess;
 
 export interface ExecFileOptions {
   cwd?: string;
@@ -35,10 +37,34 @@ export interface ExecFileResult {
   stderr: string;
 }
 
+export type ExecFileFn = (
+  file: string,
+  args: readonly string[],
+  opts?: ExecFileOptions,
+) => Promise<ExecFileResult>;
+
 export interface SpawnOptions {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   stdio?: "ignore" | "pipe" | Array<"ignore" | "pipe">;
+}
+
+export type SpawnFn = (
+  command: string,
+  args: readonly string[],
+  opts?: SpawnOptions,
+) => SpawnedProcess;
+
+export interface FsStatLike {
+  isFile(): boolean;
+  isDirectory(): boolean;
+  mtimeMs: number;
+}
+
+export interface FsOps {
+  readDir: (dirPath: string) => Promise<string[]>;
+  readFile: (filePath: string, encoding?: BufferEncoding) => Promise<string | Buffer>;
+  stat: (filePath: string) => Promise<FsStatLike>;
 }
 
 export function defaultExecFile(
@@ -66,21 +92,22 @@ export function defaultExecFile(
         signal,
       },
       (error, stdout, stderr) => {
-        const stderrText = Buffer.isBuffer(stderr)
-          ? stderr.toString("utf8")
-          : (stderr ?? "");
+        const stderrText = Buffer.isBuffer(stderr) ? stderr.toString("utf8") : (stderr ?? "");
         if (error) {
           if (signal?.aborted || isAbortLikeError(error)) {
             reject(DeviceError.timeout("Device command cancelled."));
             return;
           }
-          const errAny = error as NodeJS.ErrnoException & {
-            killed?: boolean;
-            signal?: string;
-          };
+          const errAny = error as NodeJS.ErrnoException & { killed?: boolean; signal?: string };
           if (errAny.killed && errAny.signal === "SIGKILL") {
+            const subcmd = args
+              .slice(0, 2)
+              .filter((arg) => /^[A-Za-z0-9_.-]+$/.test(arg))
+              .join(" ");
             reject(
-              DeviceError.timeout(`Command ${file} timed out after ${timeoutMs} ms.`),
+              DeviceError.timeout(
+                `Command ${subcmd ? `${file} ${subcmd}` : file} timed out after ${timeoutMs} ms.`,
+              ),
             );
             return;
           }
@@ -113,12 +140,12 @@ export function defaultSpawn(
   command: string,
   args: readonly string[],
   opts?: SpawnOptions,
-): IosSpawnedProcess {
+): SpawnedProcess {
   return nodeSpawn(command, [...args], {
     cwd: opts?.cwd,
     env: opts?.env,
     stdio: opts?.stdio ?? ["ignore", "pipe", "pipe"],
-  }) as IosSpawnedProcess;
+  }) as SpawnedProcess;
 }
 
 export async function defaultAllocatePort(): Promise<number> {
@@ -133,77 +160,57 @@ export async function defaultAllocatePort(): Promise<number> {
         return;
       }
       const { port } = addr;
-      srv.close((err) => {
-        if (err) reject(err);
-        else resolve(port);
-      });
+      srv.close((err) => (err ? reject(err) : resolve(port)));
     });
   });
 }
 
-function hasProcessExited(proc: IosSpawnedProcess): boolean {
+function hasProcessExited(proc: SpawnedProcess): boolean {
   return (
     (proc.exitCode !== null && proc.exitCode !== undefined) ||
     (proc.signalCode !== null && proc.signalCode !== undefined)
   );
 }
 
-export async function terminateRunner(proc: IosSpawnedProcess | undefined): Promise<void> {
+export async function terminateRunner(proc: SpawnedProcess | undefined): Promise<void> {
   if (!proc || hasProcessExited(proc)) return;
 
   let exited = false;
-  let notifyExit: (() => void) | null = null;
+  let wake: (() => void) | null = null;
   const onExit = () => {
     exited = true;
-    notifyExit?.();
+    wake?.();
   };
   proc.once?.("exit", onExit);
 
-  const waitForExit = (timeoutMs: number): Promise<boolean> => {
-    if (exited || hasProcessExited(proc)) {
-      return Promise.resolve(true);
+  const signalAndWait = (signal: NodeJS.Signals, timeoutMs: number): Promise<boolean> => {
+    try {
+      proc.kill(signal);
+    } catch {
+      // Best-effort cleanup
     }
+    if (exited || hasProcessExited(proc)) return Promise.resolve(true);
     return new Promise<boolean>((resolve) => {
       let settled = false;
       const finish = (didExit: boolean) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        if (notifyExit === wake) {
-          notifyExit = null;
-        }
+        if (wake === onWake) wake = null;
         resolve(didExit);
       };
-      const wake = () => finish(true);
-      notifyExit = wake;
+      const onWake = () => finish(true);
+      wake = onWake;
       const timer = setTimeout(() => finish(exited || hasProcessExited(proc)), timeoutMs);
       timer.unref?.();
     });
   };
 
   try {
-    try {
-      proc.kill("SIGTERM");
-    } catch {
-      // Best-effort cleanup
-    }
-
-    if (exited || hasProcessExited(proc)) return;
-
-    const exitedGracefully = await waitForExit(RUNNER_SIGKILL_GRACE_MS);
-    if (exitedGracefully || exited || hasProcessExited(proc)) return;
-
-    try {
-      proc.kill("SIGKILL");
-    } catch {
-      // Best-effort forced cleanup
-    }
-
-    if (exited || hasProcessExited(proc)) return;
-
-    await waitForExit(RUNNER_SIGKILL_FALLBACK_MS);
+    if (await signalAndWait("SIGTERM", RUNNER_SIGKILL_GRACE_MS)) return;
+    await signalAndWait("SIGKILL", RUNNER_SIGKILL_FALLBACK_MS);
   } finally {
-    notifyExit = null;
+    wake = null;
     proc.removeListener?.("exit", onExit);
   }
 }

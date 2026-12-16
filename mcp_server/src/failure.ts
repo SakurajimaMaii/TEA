@@ -99,8 +99,8 @@ const CATALOG: Partial<Record<FailureCode, FailureCatalogEntry>> = {
     referenceScope: "all",
   },
   target_occluded: {
-    summary: "The target element is obscured by a higher window or on-screen keyboard.",
-    next: "Inspect `tea.uiTree()` or `inspect(await tea.screenshot())` to identify the blocking window or keyboard, dismiss or handle it first (or swipe the target into view if needed), and retry.",
+    summary: "The target element is obscured by an overlapping overlay, modal, higher window, or on-screen keyboard.",
+    next: "Inspect `tea.uiTree()` or `inspect(await tea.screenshot())` to identify the blocking overlay, modal, window, or keyboard, dismiss or handle it first (or swipe the target into view if needed), and retry.",
     referenceScope: "all",
   },
   no_focus: {
@@ -212,7 +212,7 @@ const CATALOG: Partial<Record<FailureCode, FailureCatalogEntry>> = {
   },
   vision_error: {
     summary: "The visual localization service failed or returned an unusable answer.",
-    next: "Inspect the returned diagnostic reason, retry if transient, or escalate via `inspect(shot)` / `tea.uiTree()`.",
+    next: "Inspect the returned diagnostic reason (do not blindly retry permanent HTTP 401/403 access or auth errors), retry only if transient, or escalate via `inspect(shot)` / `tea.uiTree()`.",
     referenceScope: "all",
     visionGate: "configured",
   },
@@ -273,6 +273,31 @@ export interface ErrorLike {
   message: string;
 }
 
+const READ_ONLY_TIMEOUT_OPS = new Set([
+  "uiTree",
+  "findElements",
+  "screenshot",
+  "listApps",
+  "isAccessibilityReady",
+  "getCapabilities",
+  "waitTransient",
+  "fastFindByImage",
+]);
+
+function resolveTimeoutNextHint(opName: string, fallback: string): string {
+  if (opName === "preflight") {
+    return "Verify device or simulator responsiveness and connectivity, then retry `preflight`.";
+  }
+  if (READ_ONLY_TIMEOUT_OPS.has(opName)) {
+    return "Wait briefly for animations or the app main thread to settle, then retry this read in the same script (or capture `tea.screenshot()` to observe current state).";
+  }
+  return fallback;
+}
+
+export function failureSummary(code: string, fallback = "The device reported a command failure."): string {
+  return CATALOG[code as FailureCode]?.summary ?? fallback;
+}
+
 export function errorDetail(
   error: ErrorLike,
   opName: string,
@@ -284,10 +309,12 @@ export function errorDetail(
     summary: "The operation failed.",
     next: "Inspect current state via `tea.uiTree()` or `timeline:` before deciding the next step.",
   };
-  const nextHint =
+  const baseNext =
     opts?.visionConfigured === false
       ? (UNCONFIGURED_VISION_NEXT[code as FailureCode] ?? entry.next)
       : entry.next;
+  const nextHint =
+    code === "timeout" ? resolveTimeoutNextHint(opName, baseNext) : baseNext;
   const parts = [
     `[${code}] op=${opName}`,
     targetHint ? `target=${targetHint}` : null,

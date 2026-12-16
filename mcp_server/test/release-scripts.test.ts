@@ -45,11 +45,11 @@ describe("release-utils.mjs release invariants", () => {
       fs.writeFileSync(path.join(repoDir, "skills", "tea", ".DS_Store"), "junk");
       fs.writeFileSync(path.join(repoDir, "skills", "tea-archive", "SKILL.md"), "# archive\n");
       fs.writeFileSync(
-        path.join(repoDir, "skills", "tea-archive", "scripts", "check_notes.py"),
+        path.join(repoDir, "skills", "tea-archive", "scripts", "check_archive.py"),
         "print('ok')\n",
       );
       fs.writeFileSync(
-        path.join(repoDir, "skills", "tea-archive", "scripts", "__pycache__", "check_notes.cpython-312.pyc"),
+        path.join(repoDir, "skills", "tea-archive", "scripts", "__pycache__", "check_archive.cpython-312.pyc"),
         "bytecode",
       );
       fs.writeFileSync(
@@ -82,7 +82,7 @@ describe("release-utils.mjs release invariants", () => {
 
       expect(zipEntries).toContain("tea/SKILL.md");
       expect(zipEntries).toContain("tea-archive/SKILL.md");
-      expect(zipEntries).toContain("tea-archive/scripts/check_notes.py");
+      expect(zipEntries).toContain("tea-archive/scripts/check_archive.py");
       expect(zipEntries.some((e) => e.includes("__pycache__") || e.endsWith(".pyc") || e.includes(".DS_Store"))).toBe(
         false,
       );

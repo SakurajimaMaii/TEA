@@ -9,6 +9,8 @@ final class ElementRefRegistryTests: XCTestCase {
             layer: 100,
             boundsPt: IosRectPt(x: 40, y: 300, width: 313, height: 180),
             focused: true,
+            ownerPid: 50,
+            windowContextID: 5001,
             root: IosUiNode(
                 elementType: "Alert",
                 label: "Confirm",
@@ -31,6 +33,8 @@ final class ElementRefRegistryTests: XCTestCase {
             layer: 1,
             boundsPt: IosRectPt(x: 0, y: 0, width: 393, height: 852),
             focused: false,
+            ownerPid: 700,
+            windowContextID: 7001,
             root: IosUiNode(
                 elementType: "Application",
                 frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
@@ -76,11 +80,16 @@ final class ElementRefRegistryTests: XCTestCase {
 
         XCTAssertEqual(formatted.refs.count, 3)
         XCTAssertEqual(formatted.refs["@e1"]?.uid, "uid-alert")
+        XCTAssertEqual(formatted.refs["@e1"]?.ownerPid, 50)
+        XCTAssertEqual(formatted.refs["@e1"]?.windowContextID, 5001)
         XCTAssertEqual(formatted.refs["@e2"]?.uid, "uid-ok")
         XCTAssertEqual(formatted.refs["@e3"]?.uid, "uid-diamonds")
         XCTAssertEqual(formatted.refs["@e3"]?.normalizedType, "Link")
         XCTAssertEqual(formatted.refs["@e3"]?.text, "Diamonds")
         XCTAssertEqual(formatted.refs["@e3"]?.identifier, "diamond_icon@3x.png")
+        XCTAssertEqual(formatted.refs["@e3"]?.ownerPid, 700)
+        XCTAssertEqual(formatted.refs["@e3"]?.windowContextID, 7001)
+        XCTAssertEqual(formatted.refs["@e3"]?.appId, "com.demo.shop")
 
         // Even when collapseOffscreen is false, off-screen nodes (empty boundsPx) must NOT receive refs.
         let uncollapsed = CompactTreeFormatter.formatWithRefs(
@@ -125,7 +134,7 @@ final class ElementRefRegistryTests: XCTestCase {
         }
     }
 
-    func testResolveRefUsesLiveBoundsAllowsValueUpdatesAndChecksOcclusion() throws {
+    func testRequireEntryAndLiveProbeResolution() throws {
         let initialSwitch = IosUiNode(
             elementType: "Switch",
             label: "Dark Mode",
@@ -134,22 +143,18 @@ final class ElementRefRegistryTests: XCTestCase {
             frame: IosRectPt(x: 300, y: 200, width: 51, height: 31),
             uid: "uid-switch-dark"
         )
-        let initialInput = IosUiNode(
-            elementType: "TextField",
-            placeholderValue: "Search",
-            frame: IosRectPt(x: 20, y: 120, width: 353, height: 40),
-            uid: "uid-search"
-        )
         let initialWin = IosWindowSnapshot(
             appId: "com.demo.settings",
             type: .app,
             layer: 1,
             boundsPt: IosRectPt(x: 0, y: 0, width: 393, height: 852),
             focused: true,
+            ownerPid: 700,
+            windowContextID: 7001,
             root: IosUiNode(
                 elementType: "Application",
                 frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
-                children: [initialInput, initialSwitch]
+                children: [initialSwitch]
             )
         )
 
@@ -162,299 +167,96 @@ final class ElementRefRegistryTests: XCTestCase {
             collapseOffscreen: true
         )
         let registry = ElementRefRegistry()
-        registry.replace(with: formatted.refs)
-        XCTAssertEqual(registry.count, 2)
-
-        // Live UI updates: switch moves down to y=600 and value changes "0" -> "1"; input gains typed text.
-        let movedSwitch = IosUiNode(
-            elementType: "Switch",
-            label: "Dark Mode",
-            value: "1",
-            identifier: "/private/var/containers/Bundle/Application/UUID/App.app/switch_dark.png",
-            frame: IosRectPt(x: 300, y: 600, width: 51, height: 31),
-            uid: "uid-switch-dark"
-        )
-        let filledInput = IosUiNode(
-            elementType: "TextField",
-            value: "hello",
-            placeholderValue: "Search",
-            frame: IosRectPt(x: 20, y: 120, width: 353, height: 40),
-            uid: "uid-search"
-        )
-        let liveAppWin = IosWindowSnapshot(
-            appId: "com.demo.settings",
-            type: .app,
-            layer: 1,
-            boundsPt: IosRectPt(x: 0, y: 0, width: 393, height: 852),
-            focused: true,
-            ownerPid: 700,
-            windowContextID: 7001,
-            root: IosUiNode(
-                elementType: "Application",
-                frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
-                children: [filledInput, movedSwitch]
-            )
-        )
-
-        // @e1 (TextField originally with nil text) remains valid after text is typed.
-        let inputResolved = registry.resolveRef(
-            "@e1",
-            in: [liveAppWin],
-            screenWidthPt: 393,
-            screenHeightPt: 852,
-            scale: 3
-        )
-        guard case .matched(let liveInputMatch) = inputResolved else {
-            return XCTFail("Expected @e1 to match live TextField, got \(inputResolved)")
-        }
-        XCTAssertEqual(liveInputMatch.semanticText, "hello")
-
-        // @e2 (Switch) matches at its NEW live bounds (y=600 -> px 1800..1893), NOT old y=200.
-        let switchResolved = registry.resolveRef(
-            "@e2",
-            in: [liveAppWin],
-            screenWidthPt: 393,
-            screenHeightPt: 852,
-            scale: 3
-        )
-        guard case .matched(let liveSwitchMatch) = switchResolved else {
-            return XCTFail("Expected @e2 to match moved Switch, got \(switchResolved)")
-        }
-        XCTAssertEqual(liveSwitchMatch.boundsPx, PixelBounds(left: 900, top: 1800, right: 1053, bottom: 1893))
-        XCTAssertEqual(liveSwitchMatch.ownerPid, 700)
-        XCTAssertEqual(liveSwitchMatch.windowContextID, 7001)
-
-        // OcclusionChecker uses the live hit-test identity: an upper keyboard window blocks the moved Switch.
-        let (tapX, tapY) = WindowPartitioner.clampedCenterPx(of: liveSwitchMatch.boundsPx)
-        XCTAssertThrowsError(
-            try OcclusionChecker.evaluateHitTest(
-                match: liveSwitchMatch,
-                tapPxX: tapX,
-                tapPxY: tapY,
-                hitTest: HitTestObservation(pid: 700, windowContextID: 7002, bundleId: "com.demo.settings")
-            )
-        ) { err in
-            XCTAssertEqual((err as? HelperCommandError)?.code, .targetOccluded)
-        }
-    }
-
-    func testResolveRefDetectsMalformedMissingOffscreenReplacedClearedAndInPlaceReuse() {
-        let originalBtn = IosUiNode(
-            elementType: "Button",
-            label: "Buy Diamonds",
-            title: "Buy",
-            identifier: "btn_buy",
-            frame: IosRectPt(x: 20, y: 200, width: 200, height: 44),
-            uid: "uid-cell-1"
-        )
-        let win = IosWindowSnapshot(
-            appId: "com.demo.shop",
-            type: .app,
-            layer: 1,
-            boundsPt: IosRectPt(x: 0, y: 0, width: 393, height: 852),
-            focused: true,
-            root: IosUiNode(
-                elementType: "Application",
-                frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
-                children: [originalBtn]
-            )
-        )
-
-        let formatted = CompactTreeFormatter.formatWithRefs(
-            windows: [win],
-            screenWidthPt: 393,
-            screenHeightPt: 852,
-            scale: 2,
-            rotation: 0,
-            collapseOffscreen: true
-        )
-        let registry = ElementRefRegistry()
-        registry.replace(with: formatted.refs)
-
-        // 1. Malformed ref -> .invalidRef
-        if case .invalidRef = registry.resolveRef("e1", in: [win], screenWidthPt: 393, screenHeightPt: 852, scale: 2) {
-            // expected
-        } else {
-            XCTFail("Expected invalidRef for 'e1'")
-        }
-
-        // 2. Unknown ref -> .stale
-        if case .stale(let msg) = registry.resolveRef("@e99", in: [win], screenWidthPt: 393, screenHeightPt: 852, scale: 2) {
-            XCTAssertTrue(msg.contains("not in the latest uiTree snapshot"))
-        } else {
-            XCTFail("Expected stale for unknown @e99")
-        }
-
-        // 3. Node disappeared or scrolled off-screen -> .stale
-        let offscreenWin = IosWindowSnapshot(
-            appId: "com.demo.shop",
-            type: .app,
-            layer: 1,
-            boundsPt: IosRectPt(x: 0, y: 0, width: 393, height: 852),
-            focused: true,
-            root: IosUiNode(
-                elementType: "Application",
-                frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
-                children: [
-                    IosUiNode(
-                        elementType: "Button",
-                        label: "Buy Diamonds",
-                        title: "Buy",
-                        identifier: "btn_buy",
-                        frame: IosRectPt(x: 20, y: 1200, width: 200, height: 44),
-                        uid: "uid-cell-1"
-                    ),
-                ]
-            )
-        )
-        if case .stale(let msg) = registry.resolveRef("@e1", in: [offscreenWin], screenWidthPt: 393, screenHeightPt: 852, scale: 2) {
-            XCTAssertTrue(msg.contains("no longer present or visible"))
-        } else {
-            XCTFail("Expected stale for off-screen node")
-        }
-
-        // 4. Same uid + changed element type -> .stale; same uid + same type with updated text/label/id -> .matched (Appium/WDA Route A)
-        let typeMutatedWin = IosWindowSnapshot(
-            appId: "com.demo.shop",
-            type: .app,
-            layer: 1,
-            boundsPt: IosRectPt(x: 0, y: 0, width: 393, height: 852),
-            focused: true,
-            root: IosUiNode(
-                elementType: "Application",
-                frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
-                children: [
-                    IosUiNode(elementType: "Link", label: "Buy Diamonds", title: "Buy", identifier: "btn_buy", frame: originalBtn.frame, uid: "uid-cell-1"),
-                ]
-            )
-        )
-        if case .stale(let msg) = registry.resolveRef("@e1", in: [typeMutatedWin], screenWidthPt: 393, screenHeightPt: 852, scale: 2) {
-            XCTAssertTrue(msg.contains("changed type in place"), "Unexpected message: \(msg)")
-        } else {
-            XCTFail("Expected stale for type-mutated node")
-        }
-
-        let textUpdatedWin = IosWindowSnapshot(
-            appId: "com.demo.shop",
-            type: .app,
-            layer: 1,
-            boundsPt: IosRectPt(x: 0, y: 0, width: 393, height: 852),
-            focused: true,
-            root: IosUiNode(
-                elementType: "Application",
-                frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
-                children: [
-                    IosUiNode(elementType: "Button", label: "Buy Coins", title: "Sell", identifier: "btn_sell", frame: originalBtn.frame, uid: "uid-cell-1"),
-                ]
-            )
-        )
-        if case .matched(let updatedMatch) = registry.resolveRef("@e1", in: [textUpdatedWin], screenWidthPt: 393, screenHeightPt: 852, scale: 2) {
-            XCTAssertEqual(updatedMatch.normalizedType, "Button")
-            XCTAssertEqual(updatedMatch.semanticText, "Sell")
-        } else {
-            XCTFail("Expected matched for same-uid same-type Button under Route A")
-        }
-
-        // 5. Stored includeSystem scope from GET /tree resolves unfocused system window refs automatically
-        let statusBarWin = IosWindowSnapshot(
-            appId: "com.apple.springboard",
-            type: .system,
-            layer: 20,
-            boundsPt: IosRectPt(x: 0, y: 0, width: 393, height: 54),
-            focused: false,
-            root: IosUiNode(
-                elementType: "StatusBar",
-                frame: IosRectPt(x: 0, y: 0, width: 393, height: 54),
-                children: [
-                    IosUiNode(
-                        elementType: "StaticText",
-                        label: "9:41",
-                        frame: IosRectPt(x: 20, y: 12, width: 50, height: 20),
-                        uid: "uid-status-time"
-                    ),
-                ]
-            )
-        )
-        let sysFormatted = CompactTreeFormatter.formatWithRefs(
-            windows: CompactTreeFormatter.selectWindows([win, statusBarWin], includeSystem: true),
-            screenWidthPt: 393,
-            screenHeightPt: 852,
-            scale: 2,
-            rotation: 0,
-            collapseOffscreen: true
-        )
-        registry.replace(with: sysFormatted.refs, includeSystem: true)
+        registry.replace(with: formatted.refs, includeSystem: true)
+        XCTAssertEqual(registry.count, 1)
         XCTAssertTrue(registry.includesSystemWindows)
-        if case .matched(let sysMatch) = registry.resolveRef("@e1", in: [win, statusBarWin], screenWidthPt: 393, screenHeightPt: 852, scale: 2) {
-            XCTAssertEqual(sysMatch.semanticText, "9:41")
-            XCTAssertEqual(sysMatch.windowType, .system)
-        } else {
-            XCTFail("Expected unfocused system window ref @e1 to resolve using stored includeSystem=true")
+
+        // Valid lookup returns stored RefEntry metadata.
+        let entry = try registry.requireEntry(for: "@e1")
+        XCTAssertEqual(entry.uid, "uid-switch-dark")
+        XCTAssertEqual(entry.ownerPid, 700)
+        XCTAssertEqual(entry.windowContextID, 7001)
+        XCTAssertTrue(entry.summary.contains("Switch"))
+        XCTAssertTrue(entry.summary.contains("id=\"switch_dark.png\""))
+
+        // Malformed ref -> .invalidArgument; missing ref -> .staleElement.
+        XCTAssertThrowsError(try registry.requireEntry(for: "e1")) { err in
+            XCTAssertEqual((err as? HelperCommandError)?.code, .invalidArgument)
+        }
+        XCTAssertThrowsError(try registry.requireEntry(for: "@e99")) { err in
+            XCTAssertEqual((err as? HelperCommandError)?.code, .staleElement)
         }
 
-        // 6. clear() wipes all refs and resets stored includeSystem (/landing semantics)
+        // Single-element probe resolves moved switch at live y=600 -> px 1800..1893.
+        let movedProbe = ElementProbeResult(
+            isValid: true,
+            isVisible: true,
+            visiblePointPt: IosPointPt(x: 325.5, y: 615.5),
+            framePt: IosRectPt(x: 300, y: 600, width: 51, height: 31),
+            pid: 700,
+            windowContextID: 7001
+        )
+        let resolved = try OcclusionChecker.resolveTapPoint(
+            probe: movedProbe,
+            targetDescription: entry.summary,
+            targetOwnerPid: entry.ownerPid,
+            targetWindowContextID: entry.windowContextID,
+            screenWidthPt: 393,
+            screenHeightPt: 852,
+            screenWidthPx: 1179,
+            screenHeightPx: 2556,
+            scale: 3,
+            isRef: true
+        )
+        XCTAssertEqual(resolved.boundsPx, PixelBounds(left: 900, top: 1800, right: 1053, bottom: 1893))
+
+        // clear() wipes all refs and resets stored includeSystem (/landing semantics).
         registry.clear()
         XCTAssertEqual(registry.count, 0)
         XCTAssertFalse(registry.includesSystemWindows)
-        if case .stale(let msg) = registry.resolveRef("@e1", in: [win], screenWidthPt: 393, screenHeightPt: 852, scale: 2) {
-            XCTAssertTrue(msg.contains("not in the latest uiTree snapshot"))
-        } else {
-            XCTFail("Expected stale after clear()")
+        XCTAssertThrowsError(try registry.requireEntry(for: "@e1")) { err in
+            XCTAssertEqual((err as? HelperCommandError)?.code, .staleElement)
         }
     }
 
-    func testClickAndLongPressRequestRefDecodingAndMutualExclusivity() throws {
+    func testElementActionRequestDecodingAndValidation() throws {
         let decoder = JSONDecoder()
         let encoder = JSONEncoder()
 
-        // Valid ref-only click & long-press payloads matching host wire contract (no include_system_ui).
         let clickRef = try decoder.decode(
-            ClickElementRequest.self,
+            ElementActionRequest.self,
             from: Data(#"{"ref":"@e9","timeout_ms":200}"#.utf8)
         )
         XCTAssertEqual(clickRef.ref, "@e9")
         XCTAssertNil(clickRef.selector)
         XCTAssertNil(clickRef.include_system_ui)
         XCTAssertEqual(clickRef.timeout_ms, 200)
-        XCTAssertEqual(try decoder.decode(ClickElementRequest.self, from: try encoder.encode(clickRef)), clickRef)
+        XCTAssertNoThrow(try clickRef.validateTarget())
+        XCTAssertEqual(try decoder.decode(ElementActionRequest.self, from: try encoder.encode(clickRef)), clickRef)
 
         let longPressRef = try decoder.decode(
-            LongPressElementRequest.self,
+            ElementActionRequest.self,
             from: Data(#"{"ref":"@e4","duration_ms":700,"timeout_ms":0}"#.utf8)
         )
         XCTAssertEqual(longPressRef.ref, "@e4")
         XCTAssertNil(longPressRef.selector)
         XCTAssertEqual(longPressRef.duration_ms, 700)
         XCTAssertEqual(longPressRef.timeout_ms, 0)
-        XCTAssertNil(longPressRef.include_system_ui)
-        XCTAssertEqual(try decoder.decode(LongPressElementRequest.self, from: try encoder.encode(longPressRef)), longPressRef)
+        XCTAssertNoThrow(try longPressRef.validateTarget())
+        XCTAssertEqual(try decoder.decode(ElementActionRequest.self, from: try encoder.encode(longPressRef)), longPressRef)
 
-        // Invalid combinations must throw HelperCommandError(.invalidArgument).
         let invalidPayloads = [
             #"{}"#,
+            #"{"ref":"   "}"#,
             #"{"ref":"@e1","include_system_ui":true}"#,
             #"{"ref":"@e1","include_system_ui":false}"#,
             #"{"ref":"@e1","selector":{"text":"Save"}}"#,
             #"{"ref":"@e1","selector":{}}"#,
-            #"{"ref":"@e1","text":"Save"}"#,
-            #"{"ref":"@e1","label":"Save"}"#,
-            #"{"ref":"@e1","type":"Button"}"#,
-            #"{"ref":"@e1","element_type":"Button"}"#,
-            #"{"ref":"@e1","id":"btn_save"}"#,
-            #"{"ref":"@e1","anchor_text":"Row"}"#,
-            #"{"ref":"@e1","match_mode":"exact"}"#,
-            #"{"ref":"@e1","index":0}"#,
-            #"{"ref":"@e1","target_app":"com.demo.app"}"#,
-            #"{"selector":{"text":"Save"},"target_app":"com.demo.app"}"#,
-            #"{"ref":"@e1","unknown_field":1}"#,
-            #"{"text":"Save"}"#,
         ]
         for payload in invalidPayloads {
-            XCTAssertThrowsError(try decoder.decode(ClickElementRequest.self, from: Data(payload.utf8))) { err in
-                XCTAssertEqual((err as? HelperCommandError)?.code, .invalidArgument, "ClickElementRequest should reject: \(payload)")
-            }
-            XCTAssertThrowsError(try decoder.decode(LongPressElementRequest.self, from: Data(payload.utf8))) { err in
-                XCTAssertEqual((err as? HelperCommandError)?.code, .invalidArgument, "LongPressElementRequest should reject: \(payload)")
+            let decoded = try decoder.decode(ElementActionRequest.self, from: Data(payload.utf8))
+            XCTAssertThrowsError(try decoded.validateTarget()) { err in
+                XCTAssertEqual((err as? HelperCommandError)?.code, .invalidArgument, "ElementActionRequest should reject: \(payload)")
             }
         }
     }
@@ -470,22 +272,9 @@ final class ElementRefRegistryTests: XCTestCase {
         XCTAssertEqual(req.ref, "@e31")
         XCTAssertEqual(try decoder.decode(ResolveRefRequest.self, from: try encoder.encode(req)), req)
 
-        let invalidPayloads = [
-            #"{}"#,
-            #"{"ref":"@e31","include_system_ui":true}"#,
-            #"{"ref":"@e31","include_system_ui":false}"#,
-            #"{"ref":"@e31","target_app":"com.demo.app"}"#,
-            #"{"ref":"@e31","unknown_field":1}"#,
-        ]
-        for payload in invalidPayloads {
-            XCTAssertThrowsError(try decoder.decode(ResolveRefRequest.self, from: Data(payload.utf8))) { err in
-                XCTAssertEqual((err as? HelperCommandError)?.code, .invalidArgument, "ResolveRefRequest should reject: \(payload)")
-            }
-        }
-
         let resp = ResolveRefResponse(
             ref: "@e31",
-            bounds: PixelBoundsPayload(left: 0, top: 1047, right: 1206, bottom: 1299),
+            bounds: PixelBounds(left: 0, top: 1047, right: 1206, bottom: 1299),
             detail: "resolved @e31"
         )
         let roundTrip = try decoder.decode(ResolveRefResponse.self, from: try encoder.encode(resp))

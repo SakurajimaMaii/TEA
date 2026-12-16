@@ -15,7 +15,7 @@ import {
   resolveReleaseBaseUrl,
   simulatorReleaseAssetName,
 } from "../src/device/ios/release-assets.js";
-import { defaultExecFile } from "../src/device/ios/process.js";
+import { defaultExecFile } from "../src/device/process.js";
 import { buildStoreZip } from "./helpers/zip-fixture.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -112,8 +112,9 @@ describe("iOS Simulator GitHub Release asset downloader & SHA256SUMS verificatio
     const assetName = simulatorReleaseAssetName(version);
     const zipBytes = buildStoreZip({
       "Build/Products/TeaHelperUITests_iphonesimulator.xctestrun": "<plist>ok</plist>\n",
-      "Build/Products/Release-iphonesimulator/TeaHelperHost.app/Info.plist": "<plist>host</plist>\n",
       "Build/Products/Release-iphonesimulator/TeaHelperUITests-Runner.app/Info.plist": "<plist>runner</plist>\n",
+      "Build/Products/Release-iphonesimulator/TeaHelperUITests-Runner.app/zh-Hans.lproj/InfoPlist.strings":
+        `"CFBundleDisplayName" = "TEA 助手";\n`,
     });
     const zipHash = sha256Hex(zipBytes);
     const checksums = `${"0".repeat(64)}  tea-skills-v${version}.zip\n${zipHash}  ${assetName}\n`;
@@ -162,7 +163,7 @@ describe("iOS Simulator GitHub Release asset downloader & SHA256SUMS verificatio
         path.join(
           result.productsDir,
           "Release-iphonesimulator",
-          "TeaHelperHost.app",
+          "TeaHelperUITests-Runner.app",
           "Info.plist",
         ),
       ),
@@ -173,7 +174,8 @@ describe("iOS Simulator GitHub Release asset downloader & SHA256SUMS verificatio
           result.productsDir,
           "Release-iphonesimulator",
           "TeaHelperUITests-Runner.app",
-          "Info.plist",
+          "zh-Hans.lproj",
+          "InfoPlist.strings",
         ),
       ),
     ).toBe(true);

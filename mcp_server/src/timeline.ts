@@ -361,7 +361,7 @@ export function formatTimelineDelta(anchorMs: number, eventMs: number): string {
   return `+${(Math.max(0, diffMs) / 1000).toFixed(1)}s`;
 }
 
-export const TIMELINE_CONTENT_INDENT = " ".repeat(32);
+export const TIMELINE_CONTENT_INDENT = "  ";
 
 export function formatDeviceEventLine(tsLabel: string, e: TimelineEvent): string {
   const paddedTs = tsLabel.padStart(6, " ");
@@ -441,13 +441,6 @@ export function sortRunTimelineEntries(
     if (rankDiff !== 0) return rankDiff;
     return a.orderSeq - b.orderSeq;
   });
-}
-
-export function resolveTimelineAnchorMs(
-  _sortedEntries: readonly RunTimelineEntry[],
-  runStartEpochMs: number,
-): number {
-  return runStartEpochMs;
 }
 
 function isNotReadyAccessibilityPoll(

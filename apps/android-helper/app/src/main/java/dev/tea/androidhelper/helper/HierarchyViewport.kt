@@ -4,11 +4,20 @@ import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 
-/** Pure-Kotlin screen rectangle shared by occlusion checks and anchor resolution. */
+/** Pure-Kotlin screen rectangle shared by tree dumping, occlusion checks, and anchor resolution. */
 internal data class BoundsBox(val left: Int, val top: Int, val right: Int, val bottom: Int) {
     val width: Int get() = (right - left).coerceAtLeast(0)
     val height: Int get() = (bottom - top).coerceAtLeast(0)
     val isEmpty: Boolean get() = width <= 0 || height <= 0
+
+    override fun toString(): String = "[$left,$top][$right,$bottom]"
+
+    companion object {
+        val EMPTY = BoundsBox(0, 0, 0, 0)
+
+        fun fromRect(rect: Rect): BoundsBox =
+            if (rect.isEmpty) EMPTY else BoundsBox(rect.left, rect.top, rect.right, rect.bottom)
+    }
 }
 
 /**
@@ -93,7 +102,7 @@ internal class NodeViewport(node: AccessibilityNodeInfo, clip: Rect) {
 
     init {
         val intersects = !rawBounds.isEmpty && bounds.intersect(clip)
-        val (edges, offscreen) = computeClippedEdges(NodeBounds.fromRect(rawBounds), NodeBounds.fromRect(clip))
+        val (edges, offscreen) = computeClippedEdges(BoundsBox.fromRect(rawBounds), BoundsBox.fromRect(clip))
         if (!intersects) {
             bounds.setEmpty()
             clippedEdges = emptyList()
@@ -109,11 +118,7 @@ internal class NodeViewport(node: AccessibilityNodeInfo, clip: Rect) {
     val childClip = if (node.isScrollable && !bounds.isEmpty) bounds else clip
 
     fun hasMatchableGeometry(visibleOnly: Boolean): Boolean =
-        hasMatchableGeometry(
-            bounds = BoundsBox(bounds.left, bounds.top, bounds.right, bounds.bottom),
-            rawBounds = BoundsBox(rawBounds.left, rawBounds.top, rawBounds.right, rawBounds.bottom),
-            visibleOnly = visibleOnly,
-        )
+        if (visibleOnly) !bounds.isEmpty else !rawBounds.isEmpty
 }
 
 internal fun hasMatchableGeometry(
@@ -122,7 +127,7 @@ internal fun hasMatchableGeometry(
     visibleOnly: Boolean,
 ): Boolean = if (visibleOnly) !bounds.isEmpty else !rawBounds.isEmpty
 
-internal fun computeClippedEdges(raw: NodeBounds, clip: NodeBounds): Pair<List<String>, String?> {
+internal fun computeClippedEdges(raw: BoundsBox, clip: BoundsBox): Pair<List<String>, String?> {
     if (raw.isEmpty || clip.isEmpty) return emptyList<String>() to null
     val l = maxOf(raw.left, clip.left)
     val t = maxOf(raw.top, clip.top)
@@ -197,9 +202,6 @@ internal fun selectWindowsForInspection(
     isActiveOf = { it.isActive },
     layerOf = { it.layer },
 )
-
-internal inline fun <T> selectWithFallback(items: List<T>, fallback: () -> T?): List<T> =
-    if (items.isNotEmpty()) items else listOfNotNull(fallback())
 
 @Suppress("DEPRECATION")
 internal fun AccessibilityNodeInfo.recycleCompat() {

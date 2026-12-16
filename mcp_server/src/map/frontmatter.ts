@@ -19,6 +19,18 @@ export type FrontmatterFeatureKind =
   | { state: "valid"; value: FeatureKind; lineNo: number }
   | { state: "invalid"; value: string; lineNo: number };
 
+export interface ScalarField {
+  kind: "absent" | "null" | "empty" | "list" | "value";
+  value: string | null;
+  line: number | null;
+}
+
+const ABSENT_SCALAR: ScalarField = Object.freeze({
+  kind: "absent",
+  value: null,
+  line: null,
+});
+
 export interface MapFrontmatter {
   present: boolean;
   name: string | null;
@@ -28,29 +40,12 @@ export interface MapFrontmatter {
   routeLine: number | null;
   kind: FrontmatterFeatureKind;
   kindLine: number | null;
-  trigger: string | null;
-  triggerIsList: boolean;
-  triggerIsEmptyScalar: boolean;
-  triggerLine: number | null;
-  dismiss: string | null;
-  dismissIsList: boolean;
-  dismissIsEmptyScalar: boolean;
-  dismissLine: number | null;
-  backAction: string | null;
-  backActionLine: number | null;
-  backActionIsList: boolean;
-  status: string | null;
-  statusIsList: boolean;
-  statusIsEmptyScalar: boolean;
-  statusLine: number | null;
-  updatedAt: string | null;
-  updatedAtIsList: boolean;
-  updatedAtIsEmptyScalar: boolean;
-  updatedAtLine: number | null;
-  sourceRun: string | null;
-  sourceRunIsList: boolean;
-  sourceRunIsEmptyScalar: boolean;
-  sourceRunLine: number | null;
+  trigger: ScalarField;
+  dismiss: ScalarField;
+  backAction: ScalarField;
+  status: ScalarField;
+  updatedAt: ScalarField;
+  sourceRun: ScalarField;
   aliases: string[];
   tags: string[];
   unexplored: string[];
@@ -87,34 +82,33 @@ function emptyFrontmatter(): MapFrontmatter {
     routeLine: null,
     kind: { state: "omitted_or_empty" },
     kindLine: null,
-    trigger: null,
-    triggerIsList: false,
-    triggerIsEmptyScalar: false,
-    triggerLine: null,
-    dismiss: null,
-    dismissIsList: false,
-    dismissIsEmptyScalar: false,
-    dismissLine: null,
-    backAction: null,
-    backActionLine: null,
-    backActionIsList: false,
-    status: null,
-    statusIsList: false,
-    statusIsEmptyScalar: false,
-    statusLine: null,
-    updatedAt: null,
-    updatedAtIsList: false,
-    updatedAtIsEmptyScalar: false,
-    updatedAtLine: null,
-    sourceRun: null,
-    sourceRunIsList: false,
-    sourceRunIsEmptyScalar: false,
-    sourceRunLine: null,
+    trigger: ABSENT_SCALAR,
+    dismiss: ABSENT_SCALAR,
+    backAction: ABSENT_SCALAR,
+    status: ABSENT_SCALAR,
+    updatedAt: ABSENT_SCALAR,
+    sourceRun: ABSENT_SCALAR,
     aliases: [],
     tags: [],
     unexplored: [],
     errors: [],
   };
+}
+
+function readScalarField(
+  raw: Map<string, YamlValue>,
+  keyLines: Map<string, number>,
+  key: string,
+): ScalarField {
+  const val = raw.get(key);
+  const line = keyLines.get(key) ?? null;
+  if (!val) return ABSENT_SCALAR;
+  if (val.kind === "null") return { kind: "null", value: null, line };
+  if (val.kind === "list") return { kind: "list", value: null, line };
+  const trimmed = val.value.trim();
+  return trimmed.length === 0
+    ? { kind: "empty", value: null, line }
+    : { kind: "value", value: trimmed, line };
 }
 
 function trimRightChars(s: string, chars: string): string {
@@ -213,7 +207,7 @@ export function parseInlineList(
 ): { ok: true; items: string[] } | { ok: false; error: string } {
   const inner = raw.trim();
   if (!inner.startsWith("[") || !inner.endsWith("]")) {
-    return { ok: false, error: "行内数组缺少闭合方括号 ]" };
+    return { ok: false, error: "inline array is missing closing bracket ]" };
   }
   const content = inner.slice(1, -1).trim();
   if (!content) return { ok: true, items: [] };
@@ -285,7 +279,7 @@ export function parseInlineList(
   }
 
   if (quote !== null) {
-    return { ok: false, error: "行内数组引号未闭合" };
+    return { ok: false, error: "inline array has an unclosed quote" };
   }
   const tail = unquoteScalar(cur);
   if (tail) out.push(tail);
@@ -331,7 +325,7 @@ export function parseFrontmatter(
 
   if (endIdx < 0) {
     fm.present = true;
-    fm.errors.push(`${relPath}:1 YAML 头部缺少结束行 ---`);
+    fm.errors.push(`${relPath}:1 YAML frontmatter is missing closing delimiter ---`);
     return { frontmatter: fm, bodyStart: 0 };
   }
 
@@ -349,7 +343,7 @@ export function parseFrontmatter(
     const leadingWsMatch = line.match(/^\s*/);
     const leadingWs = leadingWsMatch ? leadingWsMatch[0]! : "";
     if (leadingWs.includes("\t")) {
-      fm.errors.push(`${relPath}:${lineno} YAML 头部缩进不能使用 Tab`);
+      fm.errors.push(`${relPath}:${lineno} YAML frontmatter indentation cannot use Tab`);
       continue;
     }
 
@@ -358,7 +352,7 @@ export function parseFrontmatter(
     if (indent > 0 || afterIndent.startsWith("- ")) {
       if (afterIndent.startsWith("- ")) {
         if (!currentListKey) {
-          fm.errors.push(`${relPath}:${lineno} 列表项 \`- ...\` 缺少所属的键`);
+          fm.errors.push(`${relPath}:${lineno} list item \`- ...\` has no parent key`);
           continue;
         }
         const key = currentListKey;
@@ -371,12 +365,12 @@ export function parseFrontmatter(
           raw.set(key, { kind: "list", items: item ? [item] : [] });
         } else {
           fm.errors.push(
-            `${relPath}:${lineno} 键 \`${key}\` 既写了标量又写了列表项`,
+            `${relPath}:${lineno} key \`${key}\` has both a scalar value and list items`,
           );
         }
       } else {
         fm.errors.push(
-          `${relPath}:${lineno} 不支持的 YAML 缩进写法：${afterIndent}`,
+          `${relPath}:${lineno} unsupported YAML indentation: ${afterIndent}`,
         );
       }
       continue;
@@ -385,14 +379,14 @@ export function parseFrontmatter(
     currentListKey = null;
     const colonIdx = line.indexOf(":");
     if (colonIdx < 0) {
-      fm.errors.push(`${relPath}:${lineno} 无效的 YAML 键值对：${line}`);
+      fm.errors.push(`${relPath}:${lineno} invalid YAML key-value pair: ${line}`);
       continue;
     }
 
     const key = line.slice(0, colonIdx).trim();
     const vRaw = line.slice(colonIdx + 1);
     if (!key || !/^[A-Za-z0-9_-]+$/.test(key)) {
-      fm.errors.push(`${relPath}:${lineno} 无效的 YAML 键名：${key}`);
+      fm.errors.push(`${relPath}:${lineno} invalid YAML key: ${key}`);
       continue;
     }
 
@@ -450,9 +444,7 @@ export function parseFrontmatter(
     }
   }
 
-  fm.backAction = scalarOpt(raw, "back_action");
-  fm.backActionLine = keyLines.get("back_action") ?? null;
-  fm.backActionIsList = raw.get("back_action")?.kind === "list";
+  fm.backAction = readScalarField(raw, keyLines, "back_action");
 
   const kindLine = keyLines.get("kind") ?? null;
   fm.kindLine = kindLine;
@@ -476,45 +468,16 @@ export function parseFrontmatter(
     }
   }
 
-  const triggerVal = raw.get("trigger");
-  fm.trigger = scalarOpt(raw, "trigger");
-  fm.triggerIsList = triggerVal?.kind === "list";
-  fm.triggerIsEmptyScalar =
-    triggerVal?.kind === "scalar" && triggerVal.value.trim().length === 0;
-  fm.triggerLine = keyLines.get("trigger") ?? null;
-
-  const dismissVal = raw.get("dismiss");
-  fm.dismiss = scalarOpt(raw, "dismiss");
-  fm.dismissIsList = dismissVal?.kind === "list";
-  fm.dismissIsEmptyScalar =
-    dismissVal?.kind === "scalar" && dismissVal.value.trim().length === 0;
-  fm.dismissLine = keyLines.get("dismiss") ?? null;
-
-  const statusVal = raw.get("status");
-  fm.status = scalarOpt(raw, "status");
-  fm.statusIsList = statusVal?.kind === "list";
-  fm.statusIsEmptyScalar =
-    statusVal?.kind === "scalar" && statusVal.value.trim().length === 0;
-  fm.statusLine = keyLines.get("status") ?? null;
-
-  const updatedAtVal = raw.get("updated_at");
-  fm.updatedAt = scalarOpt(raw, "updated_at");
-  fm.updatedAtIsList = updatedAtVal?.kind === "list";
-  fm.updatedAtIsEmptyScalar =
-    updatedAtVal?.kind === "scalar" && updatedAtVal.value.trim().length === 0;
-  fm.updatedAtLine = keyLines.get("updated_at") ?? null;
-
-  const sourceRunVal = raw.get("source_run");
-  fm.sourceRun = scalarOpt(raw, "source_run");
-  fm.sourceRunIsList = sourceRunVal?.kind === "list";
-  fm.sourceRunIsEmptyScalar =
-    sourceRunVal?.kind === "scalar" && sourceRunVal.value.trim().length === 0;
-  fm.sourceRunLine = keyLines.get("source_run") ?? null;
+  fm.trigger = readScalarField(raw, keyLines, "trigger");
+  fm.dismiss = readScalarField(raw, keyLines, "dismiss");
+  fm.status = readScalarField(raw, keyLines, "status");
+  fm.updatedAt = readScalarField(raw, keyLines, "updated_at");
+  fm.sourceRun = readScalarField(raw, keyLines, "source_run");
 
   fm.aliases = stringList(raw, "aliases");
   for (const rawTag of stringList(raw, "tags")) {
     if (/\s/.test(rawTag) || rawTag.includes("#")) {
-      fm.errors.push(`${relPath} tags 中的 \`${rawTag}\` 不能包含空白或 \`#\``);
+      fm.errors.push(`${relPath} tag \`${rawTag}\` must not contain whitespace or \`#\``);
       continue;
     }
     const norm = rawTag.toLowerCase();

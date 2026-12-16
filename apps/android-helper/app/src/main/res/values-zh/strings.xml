@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">TEA 助手</string>
+    <string name="accessibility_service_description">TEA Android 助手：读取界面并执行自动化测试操作。</string>
+</resources>

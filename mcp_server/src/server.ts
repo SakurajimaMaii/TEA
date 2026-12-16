@@ -1,4 +1,4 @@
-import { DeviceError, isIosPlatform } from "./device/types.js";
+import { DeviceError } from "./device/types.js";
 import { inspectJevConfig, type JevConfigStatus } from "./jev/config.js";
 import { JevService } from "./jev/service.js";
 import { TeaKernel } from "./kernel.js";
@@ -14,25 +14,17 @@ export class TeaServer {
   clientRoot: string | null = null;
   private cachedJev: JevService | null = null;
 
-  constructor(options: {
-    sessions?: SessionManager;
-    jevService?: JevService;
-  } = {}) {
+  constructor(options: { sessions?: SessionManager; jevService?: JevService } = {}) {
     this.sessions = options.sessions ?? new SessionManager();
     this.maps = new MapCache();
-    if (options.jevService) {
-      this.cachedJev = options.jevService;
-    }
+    if (options.jevService) this.cachedJev = options.jevService;
     this.kernel = new TeaKernel(this);
     this.repl = new ReplManager(this, this.kernel);
   }
 
   getJevConfigStatus(env: NodeJS.ProcessEnv = process.env): JevConfigStatus {
     if (this.cachedJev) {
-      return {
-        status: "configured",
-        config: this.cachedJev.config,
-      };
+      return { status: "configured", config: this.cachedJev.config };
     }
     return inspectJevConfig(env);
   }
@@ -50,7 +42,7 @@ export class TeaServer {
           "Visual localization service is not configured in this server environment.",
         );
       }
-      this.cachedJev = JevService.fromEnv();
+      this.cachedJev = new JevService(status.config);
     }
     return this.cachedJev;
   }
@@ -61,8 +53,7 @@ export class TeaServer {
       activeWorkspace: active?.workspaceDir ?? null,
       clientRoot: this.clientRoot,
       activePlatform: active?.platform ?? null,
-      currentPage: active?.platform === "android" ? active.currentPage : null,
-      currentApp: isIosPlatform(active?.platform) ? active!.currentApp : null,
+      currentForeground: active?.currentPage ?? null,
     };
   }
 

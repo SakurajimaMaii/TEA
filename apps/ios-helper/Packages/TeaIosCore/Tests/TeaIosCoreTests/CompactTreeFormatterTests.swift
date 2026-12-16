@@ -2,6 +2,25 @@ import XCTest
 @testable import TeaIosCore
 
 final class CompactTreeFormatterTests: XCTestCase {
+    private func formatTree(
+        windows: [IosWindowSnapshot],
+        screenWidthPt: Double,
+        screenHeightPt: Double,
+        scale: Double,
+        rotation: Int?,
+        collapseOffscreen: Bool = true,
+        truncation: TreeTruncationInfo? = nil
+    ) -> String {
+        CompactTreeFormatter.formatWithRefs(
+            windows: windows,
+            screenWidthPt: screenWidthPt,
+            screenHeightPt: screenHeightPt,
+            scale: scale,
+            rotation: rotation,
+            collapseOffscreen: collapseOffscreen,
+            truncation: truncation
+        ).tree
+    }
     func test3xScreenHeaderAndBoundsScaling() {
         let root = IosUiNode(
             elementType: "Application",
@@ -25,7 +44,7 @@ final class CompactTreeFormatterTests: XCTestCase {
             root: root
         )
 
-        let tree = CompactTreeFormatter.format(
+        let tree = formatTree(
             windows: [window],
             screenWidthPt: 393,
             screenHeightPt: 852,
@@ -82,7 +101,7 @@ final class CompactTreeFormatterTests: XCTestCase {
             root: root
         )
 
-        let tree = CompactTreeFormatter.format(
+        let tree = formatTree(
             windows: [window],
             screenWidthPt: 393,
             screenHeightPt: 852,
@@ -147,7 +166,7 @@ final class CompactTreeFormatterTests: XCTestCase {
             root: root
         )
 
-        let tree = CompactTreeFormatter.format(
+        let tree = formatTree(
             windows: [window],
             screenWidthPt: 393,
             screenHeightPt: 852,
@@ -190,23 +209,22 @@ final class CompactTreeFormatterTests: XCTestCase {
             layer: 100,
             boundsPt: IosRectPt(x: 40, y: 300, width: 313, height: 200),
             focused: true,
-            crossProcessWindowOffset: IosPointPt(x: 40, y: 300),
             root: IosUiNode(
                 elementType: "Alert",
                 label: "Allow Notifications",
-                frame: IosRectPt(x: 0, y: 0, width: 313, height: 200),
+                frame: IosRectPt(x: 40, y: 300, width: 313, height: 200),
                 children: [
                     IosUiNode(
                         elementType: "Button",
                         label: "Allow",
-                        frame: IosRectPt(x: 160, y: 140, width: 140, height: 44)
+                        frame: IosRectPt(x: 200, y: 440, width: 140, height: 44)
                     ),
                 ]
             )
         )
 
         // Intentionally pass appWindow first; formatter must emit layer=100 system window above layer=1 app window.
-        let tree = CompactTreeFormatter.format(
+        let tree = formatTree(
             windows: [appWindow, alertWindow],
             screenWidthPt: 393,
             screenHeightPt: 852,
@@ -288,7 +306,7 @@ final class CompactTreeFormatterTests: XCTestCase {
             )
         )
 
-        let tree = CompactTreeFormatter.format(
+        let tree = formatTree(
             windows: [window],
             screenWidthPt: 393,
             screenHeightPt: 852,
@@ -301,7 +319,7 @@ final class CompactTreeFormatterTests: XCTestCase {
         XCTAssertTrue(tree.contains("... off-screen below (4): \"Offscreen A\", \"Offscreen B\""))
 
         // When collapseOffscreen is false (used by /find_elements), off-screen nodes stay explicit.
-        let uncollapsed = CompactTreeFormatter.format(
+        let uncollapsed = formatTree(
             windows: [window],
             screenWidthPt: 393,
             screenHeightPt: 852,
@@ -335,7 +353,7 @@ final class CompactTreeFormatterTests: XCTestCase {
             )
         )
 
-        let tree = CompactTreeFormatter.format(
+        let tree = formatTree(
             windows: [win],
             screenWidthPt: 393,
             screenHeightPt: 852,
@@ -412,7 +430,7 @@ final class CompactTreeFormatterTests: XCTestCase {
             )
         )
 
-        let tree = CompactTreeFormatter.format(
+        let tree = formatTree(
             windows: [win],
             screenWidthPt: 393,
             screenHeightPt: 852,
@@ -429,7 +447,7 @@ final class CompactTreeFormatterTests: XCTestCase {
         XCTAssertTrue(tree.contains("text=\"Overflow Frame\" [0,0][0,0]"))
 
         // Non-finite screen dimensions must not trap
-        let degenerateTree = CompactTreeFormatter.format(
+        let degenerateTree = formatTree(
             windows: [],
             screenWidthPt: .nan,
             screenHeightPt: .infinity,
@@ -477,7 +495,7 @@ final class CompactTreeFormatterTests: XCTestCase {
             )
         )
 
-        let tree = CompactTreeFormatter.format(
+        let tree = formatTree(
             windows: [window],
             screenWidthPt: 393,
             screenHeightPt: 852,
@@ -517,7 +535,7 @@ final class CompactTreeFormatterTests: XCTestCase {
             )
         )
 
-        let tree = CompactTreeFormatter.format(
+        let tree = formatTree(
             windows: [window],
             screenWidthPt: 393,
             screenHeightPt: 852,
@@ -551,7 +569,7 @@ final class CompactTreeFormatterTests: XCTestCase {
             )
         )
 
-        let tree = CompactTreeFormatter.format(
+        let tree = formatTree(
             windows: [window],
             screenWidthPt: 393,
             screenHeightPt: 852,
@@ -579,7 +597,7 @@ final class CompactTreeFormatterTests: XCTestCase {
             )
         )
 
-        let tree = CompactTreeFormatter.format(
+        let tree = formatTree(
             windows: [window],
             screenWidthPt: 393,
             screenHeightPt: 852,
@@ -644,7 +662,7 @@ final class CompactTreeFormatterTests: XCTestCase {
             )
         )
 
-        let tree = CompactTreeFormatter.format(
+        let tree = formatTree(
             windows: [appWin],
             screenWidthPt: 393,
             screenHeightPt: 852,
@@ -753,7 +771,7 @@ final class CompactTreeFormatterTests: XCTestCase {
             )
         )
 
-        let tree = CompactTreeFormatter.format(
+        let tree = formatTree(
             windows: [win],
             screenWidthPt: 393,
             screenHeightPt: 852,
@@ -802,7 +820,7 @@ final class CompactTreeFormatterTests: XCTestCase {
             )
         )
 
-        let tree = CompactTreeFormatter.format(
+        let tree = formatTree(
             windows: [appWin],
             screenWidthPt: 393,
             screenHeightPt: 852,
@@ -864,7 +882,7 @@ final class CompactTreeFormatterTests: XCTestCase {
             )
         )
 
-        let tree = CompactTreeFormatter.format(
+        let tree = formatTree(
             windows: [win],
             screenWidthPt: 393,
             screenHeightPt: 852,
@@ -923,7 +941,7 @@ final class CompactTreeFormatterTests: XCTestCase {
             )
         )
 
-        let tree = CompactTreeFormatter.format(
+        let tree = formatTree(
             windows: [window],
             screenWidthPt: 393,
             screenHeightPt: 852,
@@ -933,5 +951,57 @@ final class CompactTreeFormatterTests: XCTestCase {
         )
         XCTAssertTrue(tree.contains("... off-screen below (2): \"\(longCaption)\""), "Off-screen sample caption must not be truncated:\n\(tree)")
         XCTAssertFalse(tree.contains("…"), "Off-screen sample caption must not contain truncation ellipsis:\n\(tree)")
+    }
+
+    func testHoistSemanticEmptyPreservesOtherWithInteractiveTraits() {
+        let interactiveOther = IosUiNode(
+            elementType: "Other",
+            frame: IosRectPt(x: 20, y: 300, width: 120, height: 48),
+            traits: 1 << 0, // UIAccessibilityTraitButton
+            uid: "uid-trait-btn",
+            children: [
+                IosUiNode(
+                    elementType: "StaticText",
+                    label: "Gift",
+                    frame: IosRectPt(x: 30, y: 310, width: 80, height: 24)
+                ),
+            ]
+        )
+        let plainOther = IosUiNode(
+            elementType: "Other",
+            frame: IosRectPt(x: 20, y: 400, width: 120, height: 48),
+            traits: 0,
+            children: [
+                IosUiNode(
+                    elementType: "StaticText",
+                    label: "Plain",
+                    frame: IosRectPt(x: 30, y: 410, width: 80, height: 24)
+                ),
+            ]
+        )
+        let win = IosWindowSnapshot(
+            appId: "com.demo.traits",
+            type: .app,
+            layer: 1,
+            boundsPt: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+            focused: true,
+            root: IosUiNode(
+                elementType: "Application",
+                frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+                children: [interactiveOther, plainOther]
+            )
+        )
+
+        let tree = formatTree(
+            windows: [win],
+            screenWidthPt: 393,
+            screenHeightPt: 852,
+            scale: 2,
+            rotation: 0,
+            collapseOffscreen: true
+        )
+        XCTAssertTrue(tree.contains("  - @e1 Other [40,600][280,696]"), "Interactive Other with Button trait must NOT be hoisted:\n\(tree)")
+        XCTAssertTrue(tree.contains("    - StaticText text=\"Gift\""), "Child of interactive Other must stay nested:\n\(tree)")
+        XCTAssertTrue(tree.contains("  - StaticText text=\"Plain\""), "Plain Other with traits=0 must still be hoisted:\n\(tree)")
     }
 }

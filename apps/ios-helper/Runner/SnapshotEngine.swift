@@ -10,13 +10,14 @@ internal func isFiniteRect(_ rect: CGRect) -> Bool {
 }
 
 /// Converts `XCUIElementSnapshot` trees returned by `TEAWDABridge` (`WebDriverAgentLib`)
-/// into `TeaIosCore.IosUiNode` using WDA's `FBElementTypeTransformer`, preserving
-/// `ownerPid`, `windowContextID`, `isMainWindow`, and Maestro 3-signal cross-process offsets.
+/// into `TeaIosCore.IosUiNode`, capturing free `traits` and retaining live `[uid: axElement]`
+/// handles for fast single-element ref/occlusion probes.
 @MainActor
 internal final class SnapshotEngine {
     internal struct ConversionState {
         var nodeCount: Int = 0
         var truncation: TreeTruncationInfo? = nil
+        var axElementsByUid: [String: AnyObject] = [:]
 
         mutating func recordTruncation(reason: String) {
             if truncation == nil {
@@ -61,32 +62,34 @@ internal final class SnapshotEngine {
             : .zero
 
         let typeName = TEAWDABridge.shortElementTypeName(snapshot.elementType)
-        let identifier = nonEmpty(snapshot.identifier)
-        let uid = nonEmpty(TEAWDABridge.uidForSnapshot(snapshot))
+        let identifier = CompactTreeFormatter.nonBlank(snapshot.identifier)
+        let uid = CompactTreeFormatter.nonBlank(TEAWDABridge.uidForSnapshot(snapshot))
+        if let uid, let axEl = TEAWDABridge.axElementForSnapshot(snapshot) {
+            state.axElementsByUid[uid] = axEl as AnyObject
+        }
 
         let rawPid = TEAWDABridge.processIdentifierForSnapshot(snapshot)
         let effectiveOwnerPid: Int32? = rawPid > 0 ? rawPid : parentOwnerPid
 
-        // Maestro three-signal cross-process window offset:
-        // `windowContextID` transition + remote subtree (`isRemote`) + finite `visibleFrame`.
-        let rawWindowContextID = kvcWindowContextID(snapshot)
-        let effectiveWindowContextID = rawWindowContextID ?? parentWindowContextID
-        let localOffset = frameFinite
-            ? crossProcessWindowOffset(
-                snapshot: snapshot,
-                rawFramePt: framePt,
-                parentWindowContextID: parentWindowContextID,
-                windowContextID: rawWindowContextID
-            )
-            : nil
-
-        let isMainWindow = (typeName == "Window") && kvcBool(snapshot, "isMainWindow")
+        let rawCtx = TEAWDABridge.windowContextIDForSnapshot(snapshot)
+        let effectiveWindowContextID: Int64? = rawCtx > 0 ? rawCtx : parentWindowContextID
+        let isMainWindow = (typeName == "Window") && TEAWDABridge.isMainWindowForSnapshot(snapshot)
+        let traits = TEAWDABridge.traitsForSnapshot(snapshot)
 
         var children: [IosUiNode] = []
         let rawChildren = snapshot.children
         if depth < SnapshotPolicy.maxTreeDepth {
             children.reserveCapacity(rawChildren.count)
-            for child in rawChildren {
+            // Traverse top-to-bottom under shared node/time budget so truncation sacrifices occluded
+            // background windows first, then restore back-to-front order for WindowPartitioner.
+            let traverseWindowsTopDown = depth == 0 &&
+                typeName == "Application" &&
+                rawChildren.count > 1 &&
+                rawChildren.allSatisfy { $0.elementType == .window }
+            let orderedChildren: [any XCUIElementSnapshot] = traverseWindowsTopDown
+                ? Array(rawChildren.reversed())
+                : rawChildren
+            for child in orderedChildren {
                 if state.nodeCount >= SnapshotPolicy.maxTreeNodes {
                     state.recordTruncation(reason: "nodes")
                     break
@@ -106,27 +109,31 @@ internal final class SnapshotEngine {
                     children.append(convertedChild)
                 }
             }
+            if traverseWindowsTopDown {
+                children.reverse()
+            }
         } else if !rawChildren.isEmpty {
             state.recordTruncation(reason: "depth")
         }
 
         let hasArea = frameFinite && rawFrame.size.width > 0 && rawFrame.size.height > 0
-        let isVisible = frameFinite && (hasArea || children.contains(where: \.isVisible))
+        // Do not gate child visibility on parent `frameFinite` (a container with NaN/zero frame can still host visible children).
+        let isVisible = hasArea || children.contains(where: \.isVisible)
 
         return IosUiNode(
             elementType: typeName,
             appId: nil,
-            label: nonEmpty(snapshot.label),
-            title: nonEmpty(snapshot.title),
+            label: CompactTreeFormatter.nonBlank(snapshot.label),
+            title: CompactTreeFormatter.nonBlank(snapshot.title),
             value: stringifySnapshotValue(snapshot.value),
-            placeholderValue: snapshot.placeholderValue.flatMap(nonEmpty),
+            placeholderValue: snapshot.placeholderValue.flatMap(CompactTreeFormatter.nonBlank),
             identifier: identifier,
             frame: framePt,
             isEnabled: snapshot.isEnabled,
             isSelected: snapshot.isSelected,
-            hasFocus: kvcBool(snapshot, "hasKeyboardFocus"),
+            hasFocus: TEAWDABridge.hasKeyboardFocusForSnapshot(snapshot),
             isVisible: isVisible,
-            crossProcessWindowOffset: localOffset,
+            traits: traits,
             uid: uid,
             ownerPid: effectiveOwnerPid,
             windowContextID: effectiveWindowContextID,
@@ -135,88 +142,14 @@ internal final class SnapshotEngine {
         )
     }
 
-    // MARK: - Private Helpers
-
-    private func crossProcessWindowOffset(
-        snapshot: any XCUIElementSnapshot,
-        rawFramePt: IosRectPt,
-        parentWindowContextID: Int64?,
-        windowContextID: Int64?
-    ) -> IosPointPt? {
-        guard let parentWindowContextID,
-              let windowContextID,
-              parentWindowContextID > 0,
-              windowContextID > 0,
-              parentWindowContextID != windowContextID,
-              containsRemoteSubtree(snapshot),
-              let visibleRect = snapshotVisibleFrame(snapshot)
-        else {
-            return nil
-        }
-
-        let dx = Double(visibleRect.origin.x) - rawFramePt.x
-        let dy = Double(visibleRect.origin.y) - rawFramePt.y
-        guard dx.isFinite, dy.isFinite, (abs(dx) > 0.001 || abs(dy) > 0.001) else {
-            return nil
-        }
-        return IosPointPt(x: dx, y: dy)
-    }
-
-    private func containsRemoteSubtree(_ snapshot: any XCUIElementSnapshot) -> Bool {
-        if kvcBool(snapshot, "isRemote") { return true }
-        return snapshot.children.contains { kvcBool($0, "isRemote") }
-    }
-
-    private func snapshotVisibleFrame(_ snapshot: any XCUIElementSnapshot) -> CGRect? {
-        guard let obj = snapshot as? NSObject,
-              obj.responds(to: NSSelectorFromString("visibleFrame")),
-              let value = obj.value(forKey: "visibleFrame") as? NSValue
-        else {
-            return nil
-        }
-        let rect = value.cgRectValue
-        return isFiniteRect(rect) ? rect : nil
-    }
-
-    private func kvcBool(_ snapshot: any XCUIElementSnapshot, _ key: String) -> Bool {
-        guard let obj = snapshot as? NSObject,
-              obj.responds(to: NSSelectorFromString(key))
-        else {
-            return false
-        }
-        return (obj.value(forKey: key) as? NSNumber)?.boolValue ?? false
-    }
-
-    private func kvcWindowContextID(_ snapshot: any XCUIElementSnapshot) -> Int64? {
-        guard let obj = snapshot as? NSObject,
-              obj.responds(to: NSSelectorFromString("windowContextID")),
-              let num = obj.value(forKey: "windowContextID") as? NSNumber
-        else {
-            return nil
-        }
-        let value = Int64(num.uint32Value)
-        return value > 0 ? value : nil
-    }
-
-    private func nonEmpty(_ value: String?) -> String? {
-        guard let value else { return nil }
-        return value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : value
-    }
-
     private func stringifySnapshotValue(_ raw: Any?) -> String? {
         guard let raw else { return nil }
-        if let str = raw as? String {
-            return str
-        }
+        if let str = raw as? String { return str }
         if let num = raw as? NSNumber {
-            if CFGetTypeID(num) == CFBooleanGetTypeID() {
-                return num.boolValue ? "1" : "0"
-            }
+            if CFGetTypeID(num) == CFBooleanGetTypeID() { return num.boolValue ? "1" : "0" }
             return num.stringValue
         }
-        if let boolVal = raw as? Bool {
-            return boolVal ? "1" : "0"
-        }
+        if let boolVal = raw as? Bool { return boolVal ? "1" : "0" }
         return String(describing: raw)
     }
 }

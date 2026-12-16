@@ -3,13 +3,13 @@ import { readFileSync } from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { DeviceError, redactHomePath } from "../types.js";
+import { combineAbortSignals } from "../../abort.js";
 import {
-  type ExecFileOptions,
-  type ExecFileResult,
+  type ExecFileFn,
   defaultExecFile,
   execFailureDetail,
-} from "./process.js";
+} from "../process.js";
+import { DeviceError, redactHomePath } from "../types.js";
 
 export const DEFAULT_GITHUB_RELEASE_BASE_URL_PREFIX =
   "https://github.com/cipherTing/TEA/releases/download";
@@ -56,21 +56,20 @@ export function resolveReleaseBaseUrl(opts?: {
   version?: string;
   env?: NodeJS.ProcessEnv;
 }): string {
-  const env = opts?.env ?? process.env;
-  const override = env.TEA_RELEASE_BASE_URL?.trim();
-  if (override) {
-    return override.replace(/\/+$/, "");
-  }
-  const ver = normalizeReleaseVersion(opts?.version);
-  return `${DEFAULT_GITHUB_RELEASE_BASE_URL_PREFIX}/v${ver}`;
+  const override = (opts?.env ?? process.env).TEA_RELEASE_BASE_URL?.trim();
+  if (override) return override.replace(/\/+$/, "");
+  return `${DEFAULT_GITHUB_RELEASE_BASE_URL_PREFIX}/v${normalizeReleaseVersion(opts?.version)}`;
 }
 
-export function resolvePrebuiltSimulatorReleaseDir(
-  homeDir: string,
-  version?: string,
-): string {
-  const ver = normalizeReleaseVersion(version);
-  return path.join(homeDir, ".TEA", "ios-helper", "releases", `v${ver}`, "simulator");
+export function resolvePrebuiltSimulatorReleaseDir(homeDir: string, version?: string): string {
+  return path.join(
+    homeDir,
+    ".TEA",
+    "ios-helper",
+    "releases",
+    `v${normalizeReleaseVersion(version)}`,
+    "simulator",
+  );
 }
 
 /**
@@ -88,18 +87,15 @@ export function parseSha256Sums(content: string, filename: string): string | nul
     const hash = match[1]!.toLowerCase();
     const entryName = match[2]!.trim().replace(/^\.\//, "");
     if (entryName !== filename) continue;
-    if (matched !== null && matched !== hash) {
-      return null;
-    }
+    if (matched !== null && matched !== hash) return null;
     matched = hash;
   }
   return matched;
 }
 
-function redactHomeInText(text: string, homeDir: string): string {
+function redactInText(text: string, homeDir: string): string {
   const trimmedHome = homeDir.replace(/\/+$/, "");
-  if (!trimmedHome) return text;
-  return text.split(trimmedHome).join("~");
+  return trimmedHome ? text.split(trimmedHome).join("~") : text;
 }
 
 function formatFetchErrorDetail(err: unknown): string {
@@ -113,6 +109,22 @@ function formatFetchErrorDetail(err: unknown): string {
   return String(err);
 }
 
+function classifyDownloadError(
+  err: unknown,
+  action: string,
+  url: string,
+  timeoutMs: number,
+  signal?: AbortSignal,
+  timeoutSignal?: AbortSignal,
+): DeviceError {
+  if (err instanceof DeviceError) return err;
+  if (signal?.aborted) return DeviceError.timeout(`Cancelled while ${action} ${url}.`);
+  if (timeoutSignal?.aborted || (err instanceof Error && err.name === "TimeoutError")) {
+    return DeviceError.timeout(`Timed out after ${timeoutMs}ms while ${action} ${url}.`);
+  }
+  return DeviceError.unreachable(`Failed while ${action} ${url}: ${formatFetchErrorDetail(err)}`);
+}
+
 async function fetchWithTimeout(
   fetchFn: typeof globalThis.fetch,
   url: string,
@@ -123,33 +135,20 @@ async function fetchWithTimeout(
     throw DeviceError.timeout(`Cancelled while downloading ${url}.`);
   }
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
-  const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
-
   let res: Response;
   try {
     res = await fetchFn(url, {
       redirect: "follow",
-      signal: combinedSignal,
+      signal: combineAbortSignals(timeoutSignal, signal),
     });
   } catch (err) {
-    if (signal?.aborted) {
-      throw DeviceError.timeout(`Cancelled while downloading ${url}.`);
-    }
-    if (timeoutSignal.aborted) {
-      throw DeviceError.timeout(`Timed out after ${timeoutMs}ms while downloading ${url}.`);
-    }
-    throw DeviceError.unreachable(
-      `Failed to download ${url}: ${formatFetchErrorDetail(err)}`,
-    );
+    throw classifyDownloadError(err, "downloading", url, timeoutMs, signal, timeoutSignal);
   }
 
   if (!res.ok) {
     const statusSuffix = res.statusText ? ` ${res.statusText}` : "";
-    // Drain body best-effort to avoid holding sockets open
     await res.body?.cancel().catch(() => {});
-    throw DeviceError.unreachable(
-      `Failed to download ${url}: HTTP ${res.status}${statusSuffix}.`,
-    );
+    throw DeviceError.unreachable(`Failed to download ${url}: HTTP ${res.status}${statusSuffix}.`);
   }
   return res;
 }
@@ -183,16 +182,7 @@ async function streamResponseToFileAndHash(
       bytes = buf.length;
     }
   } catch (err) {
-    if (err instanceof DeviceError) throw err;
-    if (signal?.aborted) {
-      throw DeviceError.timeout(`Cancelled while downloading ${url}.`);
-    }
-    if (err instanceof Error && err.name === "TimeoutError") {
-      throw DeviceError.timeout(`Timed out after ${timeoutMs}ms while downloading ${url}.`);
-    }
-    throw DeviceError.unreachable(
-      `Failed while reading ${url}: ${formatFetchErrorDetail(err)}`,
-    );
+    throw classifyDownloadError(err, "reading", url, timeoutMs, signal);
   } finally {
     await fh.close().catch(() => {});
   }
@@ -201,22 +191,21 @@ async function streamResponseToFileAndHash(
 
 function isEnoentError(err: unknown): boolean {
   if (!(err instanceof Error)) return false;
-  const code = (err as NodeJS.ErrnoException).code;
-  return code === "ENOENT" || /\bENOENT\b/.test(err.message);
+  return (err as NodeJS.ErrnoException).code === "ENOENT" || /\bENOENT\b/.test(err.message);
 }
 
 function isSafeZipEntryPath(entryName: string): boolean {
-  if (!entryName || entryName.includes("\0") || entryName.includes("\\")) {
-    return false;
-  }
-  if (entryName.startsWith("/") || /^[A-Za-z]:/.test(entryName)) {
-    return false;
-  }
-  const segments = entryName.split("/");
-  return !segments.some((seg) => seg === "..");
+  if (!entryName || entryName.includes("\0") || entryName.includes("\\")) return false;
+  if (entryName.startsWith("/") || /^[A-Za-z]:/.test(entryName)) return false;
+  return !entryName.split("/").some((seg) => seg === "..");
 }
 
-function listZipCentralDirectoryEntries(zipBytes: Buffer): string[] | null {
+interface ZipCentralDirectoryEntry {
+  name: string;
+  isSymlink: boolean;
+}
+
+function listZipCentralDirectoryEntries(zipBytes: Buffer): ZipCentralDirectoryEntry[] | null {
   const MIN_EOCD_LEN = 22;
   const MAX_COMMENT_LEN = 0xffff;
   if (zipBytes.length < MIN_EOCD_LEN) return null;
@@ -224,12 +213,12 @@ function listZipCentralDirectoryEntries(zipBytes: Buffer): string[] | null {
   const searchStart = Math.max(0, zipBytes.length - MIN_EOCD_LEN - MAX_COMMENT_LEN);
   let eocdOffset = -1;
   for (let i = zipBytes.length - MIN_EOCD_LEN; i >= searchStart; i -= 1) {
-    if (zipBytes.readUInt32LE(i) === 0x06054b50) {
-      const commentLen = zipBytes.readUInt16LE(i + 20);
-      if (i + MIN_EOCD_LEN + commentLen === zipBytes.length) {
-        eocdOffset = i;
-        break;
-      }
+    if (
+      zipBytes.readUInt32LE(i) === 0x06054b50 &&
+      i + MIN_EOCD_LEN + zipBytes.readUInt16LE(i + 20) === zipBytes.length
+    ) {
+      eocdOffset = i;
+      break;
     }
   }
   if (eocdOffset < 0) return null;
@@ -246,41 +235,44 @@ function listZipCentralDirectoryEntries(zipBytes: Buffer): string[] | null {
     return null;
   }
 
-  const entries: string[] = [];
+  const entries: ZipCentralDirectoryEntry[] = [];
   let pos = cdOffset;
   const cdEnd = cdOffset + cdSize;
   for (let idx = 0; idx < entryCount; idx += 1) {
-    if (pos + 46 > cdEnd || zipBytes.readUInt32LE(pos) !== 0x02014b50) {
-      return null;
-    }
+    if (pos + 46 > cdEnd || zipBytes.readUInt32LE(pos) !== 0x02014b50) return null;
+    const versionMadeBy = zipBytes.readUInt16LE(pos + 4);
     const nameLen = zipBytes.readUInt16LE(pos + 28);
     const extraLen = zipBytes.readUInt16LE(pos + 30);
     const commentLen = zipBytes.readUInt16LE(pos + 32);
+    const externalAttr = zipBytes.readUInt32LE(pos + 38);
     const headerEnd = pos + 46 + nameLen + extraLen + commentLen;
     if (headerEnd > cdEnd) return null;
     const name = zipBytes.subarray(pos + 46, pos + 46 + nameLen).toString("utf8");
-    entries.push(name);
+    const madeByUnix = (versionMadeBy >>> 8) === 3;
+    const unixMode = (externalAttr >>> 16) & 0o170000;
+    const isSymlink = madeByUnix && unixMode === 0o120000;
+    entries.push({ name, isSymlink });
     pos = headerEnd;
   }
+  if (pos !== cdEnd) return null;
   return entries;
 }
 
-async function validateZipEntriesBeforeExtract(
-  zipPath: string,
-  homeDir: string,
-): Promise<void> {
+async function validateZipEntriesBeforeExtract(zipPath: string, homeDir: string): Promise<void> {
   const redactedZip = redactHomePath(zipPath, homeDir);
-  const zipBytes = await fsp.readFile(zipPath);
-  const entries = listZipCentralDirectoryEntries(zipBytes);
+  const entries = listZipCentralDirectoryEntries(await fsp.readFile(zipPath));
   if (!entries) {
-    throw DeviceError.command(
-      `Downloaded archive ${redactedZip} is not a valid ZIP archive.`,
-    );
+    throw DeviceError.command(`Downloaded archive ${redactedZip} is not a valid ZIP archive.`);
   }
-  for (const entryName of entries) {
-    if (!isSafeZipEntryPath(entryName)) {
+  for (const entry of entries) {
+    if (!isSafeZipEntryPath(entry.name)) {
       throw DeviceError.command(
-        `Refusing to extract unsafe ZIP entry ${JSON.stringify(entryName)} from ${redactedZip}.`,
+        `Refusing to extract unsafe ZIP entry ${JSON.stringify(entry.name)} from ${redactedZip}.`,
+      );
+    }
+    if (entry.isSymlink) {
+      throw DeviceError.command(
+        `Refusing to extract unsafe ZIP symlink entry ${JSON.stringify(entry.name)} from ${redactedZip}.`,
       );
     }
   }
@@ -288,26 +280,24 @@ async function validateZipEntriesBeforeExtract(
 
 function isPathContainedIn(rootReal: string, candidate: string): boolean {
   const rel = path.relative(rootReal, candidate);
-  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+  return (
+    rel === "" ||
+    (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
+  );
 }
 
-async function assertExtractedTreeContained(
-  rootDir: string,
-  homeDir: string,
-): Promise<void> {
+async function assertExtractedTreeContained(rootDir: string, homeDir: string): Promise<void> {
   const realRoot = await fsp.realpath(rootDir);
   const redactedRoot = redactHomePath(rootDir, homeDir);
   const queue: string[] = [realRoot];
 
   while (queue.length > 0) {
     const dir = queue.pop()!;
-    const names = await fsp.readdir(dir);
-    for (const name of names) {
+    for (const name of await fsp.readdir(dir)) {
       const full = path.join(dir, name);
       const st = await fsp.lstat(full);
       if (st.isSymbolicLink()) {
-        const linkTarget = await fsp.readlink(full);
-        const directResolved = path.resolve(dir, linkTarget);
+        const directResolved = path.resolve(dir, await fsp.readlink(full));
         if (!isPathContainedIn(realRoot, directResolved)) {
           throw DeviceError.command(
             `Refusing extracted archive in ${redactedRoot}: symlink escapes archive root (${name}).`,
@@ -331,11 +321,7 @@ async function extractSimulatorZip(
   destDir: string,
   homeDir: string,
   opts: {
-    execFile: (
-      file: string,
-      args: readonly string[],
-      execOpts?: ExecFileOptions,
-    ) => Promise<ExecFileResult>;
+    execFile: ExecFileFn;
     platform?: NodeJS.Platform;
     signal?: AbortSignal;
     timeoutMs?: number;
@@ -343,52 +329,32 @@ async function extractSimulatorZip(
 ): Promise<void> {
   await validateZipEntriesBeforeExtract(zipPath, homeDir);
 
-  const platform = opts.platform ?? process.platform;
   const timeout = opts.timeoutMs ?? DEFAULT_EXTRACT_TIMEOUT_MS;
   const redactedZip = redactHomePath(zipPath, homeDir);
   const redactedDest = redactHomePath(destDir, homeDir);
+  const commands: Array<[string, string[]]> =
+    (opts.platform ?? process.platform) === "darwin"
+      ? [
+          ["ditto", ["-x", "-k", zipPath, destDir]],
+          ["unzip", ["-q", "-o", zipPath, "-d", destDir]],
+        ]
+      : [["unzip", ["-q", "-o", zipPath, "-d", destDir]]];
 
-  let extracted = false;
-  if (platform === "darwin") {
+  for (let i = 0; i < commands.length; i += 1) {
+    const [tool, args] = commands[i]!;
     try {
-      const dittoOut = await opts.execFile("ditto", ["-x", "-k", zipPath, destDir], {
-        timeout,
-        signal: opts.signal,
-      });
-      if (dittoOut.success) {
-        extracted = true;
-      } else {
+      const res = await opts.execFile(tool, args, { timeout, signal: opts.signal });
+      if (!res.success) {
         throw DeviceError.command(
-          `Failed to extract ${redactedZip} into ${redactedDest} via ditto: ${redactHomeInText(execFailureDetail(dittoOut, "ditto exited non-zero"), homeDir)}`,
+          `Failed to extract ${redactedZip} into ${redactedDest} via ${tool}: ${redactInText(execFailureDetail(res, `${tool} exited non-zero`), homeDir)}`,
         );
       }
+      break;
     } catch (err) {
       if (err instanceof DeviceError) throw err;
-      if (!isEnoentError(err)) {
-        throw DeviceError.command(
-          `Failed to extract ${redactedZip} via ditto: ${redactHomeInText(err instanceof Error ? err.message : String(err), homeDir)}`,
-        );
-      }
-      // Fall through to unzip when ditto is unavailable
-    }
-  }
-
-  if (!extracted) {
-    let unzipOut: ExecFileResult;
-    try {
-      unzipOut = await opts.execFile("unzip", ["-q", "-o", zipPath, "-d", destDir], {
-        timeout,
-        signal: opts.signal,
-      });
-    } catch (err) {
-      if (err instanceof DeviceError) throw err;
+      if (i + 1 < commands.length && isEnoentError(err)) continue;
       throw DeviceError.command(
-        `Failed to extract ${redactedZip} via unzip: ${redactHomeInText(err instanceof Error ? err.message : String(err), homeDir)}`,
-      );
-    }
-    if (!unzipOut.success) {
-      throw DeviceError.command(
-        `Failed to extract ${redactedZip} into ${redactedDest} via unzip: ${redactHomeInText(execFailureDetail(unzipOut, "unzip exited non-zero"), homeDir)}`,
+        `Failed to extract ${redactedZip} via ${tool}: ${redactInText(err instanceof Error ? err.message : String(err), homeDir)}`,
       );
     }
   }
@@ -398,21 +364,11 @@ async function extractSimulatorZip(
 
 async function findExtractedXctestrun(rootDir: string): Promise<string | null> {
   const productsDir = path.join(rootDir, "Build", "Products");
-  let entries: string[];
-  try {
-    entries = await fsp.readdir(productsDir);
-  } catch {
-    return null;
-  }
+  const entries = await fsp.readdir(productsDir).catch(() => [] as string[]);
   for (const name of [...entries].sort()) {
     if (!name.endsWith(".xctestrun")) continue;
-    const candidate = path.join(productsDir, name);
-    try {
-      const st = await fsp.lstat(candidate);
-      if (st.isFile()) return name;
-    } catch {
-      // Ignore unreadable entry
-    }
+    const st = await fsp.lstat(path.join(productsDir, name)).catch(() => null);
+    if (st?.isFile()) return name;
   }
   return null;
 }
@@ -423,11 +379,7 @@ export interface DownloadSimulatorReleaseOptions {
   targetDir?: string;
   env?: NodeJS.ProcessEnv;
   fetch?: typeof globalThis.fetch;
-  execFile?: (
-    file: string,
-    args: readonly string[],
-    opts?: ExecFileOptions,
-  ) => Promise<ExecFileResult>;
+  execFile?: ExecFileFn;
   platform?: NodeJS.Platform;
   checksumTimeoutMs?: number;
   archiveTimeoutMs?: number;
@@ -449,7 +401,7 @@ export interface DownloadedSimulatorRelease {
  * Downloads the prebuilt iOS Simulator helper archive from GitHub Releases
  * (or `TEA_RELEASE_BASE_URL`), enforces mandatory `SHA256SUMS.txt` verification,
  * extracts into a sibling temp directory, verifies `Build/Products/*.xctestrun`,
- * and atomically swaps into the target cache directory.
+ * and swaps into the target cache directory.
  */
 export async function downloadAndExtractSimulatorRelease(
   opts: DownloadSimulatorReleaseOptions = {},
@@ -471,25 +423,12 @@ export async function downloadAndExtractSimulatorRelease(
 
   const checksumTimeoutMs = opts.checksumTimeoutMs ?? DEFAULT_CHECKSUM_TIMEOUT_MS;
   log(`Downloading ${SHA256SUMS_FILENAME} from ${checksumsUrl}...`);
-  const checksumsRes = await fetchWithTimeout(
-    fetchFn,
-    checksumsUrl,
-    checksumTimeoutMs,
-    opts.signal,
-  );
+  const checksumsRes = await fetchWithTimeout(fetchFn, checksumsUrl, checksumTimeoutMs, opts.signal);
   let checksumsText: string;
   try {
     checksumsText = await checksumsRes.text();
   } catch (err) {
-    if (opts.signal?.aborted) {
-      throw DeviceError.timeout(`Cancelled while reading ${checksumsUrl}.`);
-    }
-    if (err instanceof Error && err.name === "TimeoutError") {
-      throw DeviceError.timeout(`Timed out after ${checksumTimeoutMs}ms while reading ${checksumsUrl}.`);
-    }
-    throw DeviceError.unreachable(
-      `Failed to read ${checksumsUrl}: ${formatFetchErrorDetail(err)}`,
-    );
+    throw classifyDownloadError(err, "reading", checksumsUrl, checksumTimeoutMs, opts.signal);
   }
 
   const expectedSha256 = parseSha256Sums(checksumsText, assetName);
@@ -502,9 +441,7 @@ export async function downloadAndExtractSimulatorRelease(
   await fsp.mkdir(parentDir, { recursive: true });
   const tmpZipPath = path.join(parentDir, `${assetName}.tmp-${randomUUID()}`);
   const tmpExtractDir = path.join(parentDir, `.simulator.extract-${randomUUID()}`);
-  const backupDir = path.join(parentDir, `.simulator.old-${randomUUID()}`);
   let extractMovedToTarget = false;
-  let backupCreated = false;
 
   try {
     log(`Downloading ${assetName} from ${assetUrl}...`);
@@ -541,29 +478,13 @@ export async function downloadAndExtractSimulatorRelease(
       );
     }
 
-    // Atomically swap extracted directory into targetDir on the same filesystem.
     try {
-      await fsp.stat(targetDir);
-      await fsp.rename(targetDir, backupDir);
-      backupCreated = true;
-    } catch (err) {
-      if (!isEnoentError(err)) {
-        throw DeviceError.command(
-          `Failed to prepare target directory ${redactedTarget}: ${redactHomeInText(err instanceof Error ? err.message : String(err), homeDir)}`,
-        );
-      }
-    }
-
-    try {
+      await fsp.rm(targetDir, { recursive: true, force: true });
       await fsp.rename(tmpExtractDir, targetDir);
       extractMovedToTarget = true;
     } catch (err) {
-      if (backupCreated) {
-        await fsp.rename(backupDir, targetDir).catch(() => {});
-        backupCreated = false;
-      }
       throw DeviceError.command(
-        `Failed to install extracted simulator helper into ${redactedTarget}: ${redactHomeInText(err instanceof Error ? err.message : String(err), homeDir)}`,
+        `Failed to install extracted simulator helper into ${redactedTarget}: ${redactInText(err instanceof Error ? err.message : String(err), homeDir)}`,
       );
     }
 
@@ -580,9 +501,6 @@ export async function downloadAndExtractSimulatorRelease(
     await fsp.rm(tmpZipPath, { force: true }).catch(() => {});
     if (!extractMovedToTarget) {
       await fsp.rm(tmpExtractDir, { recursive: true, force: true }).catch(() => {});
-    }
-    if (backupCreated) {
-      await fsp.rm(backupDir, { recursive: true, force: true }).catch(() => {});
     }
   }
 }

@@ -3,10 +3,11 @@ import { currentAbortSignal } from "../../../abort.js";
 import { DeviceError } from "../../types.js";
 import {
   type PlistValue,
+  isPlistDict,
   normalizeIosUdid,
   parsePlistXml,
   serializePlistXml,
-} from "./resigner.js";
+} from "../plist.js";
 
 export { normalizeIosUdid };
 
@@ -45,20 +46,12 @@ export function htons(port: number): number {
 
 export function encodeUsbmuxPacket(tag: number, plistXml: string): Buffer {
   const payload = Buffer.from(plistXml, "utf8");
-  const totalLength = USBMUX_HEADER_BYTES + payload.length;
   const header = Buffer.alloc(USBMUX_HEADER_BYTES);
-  header.writeUInt32LE(totalLength, 0);
+  header.writeUInt32LE(USBMUX_HEADER_BYTES + payload.length, 0);
   header.writeUInt32LE(USBMUX_PROTOCOL_PLIST, 4);
   header.writeUInt32LE(USBMUX_MESSAGE_PLIST, 8);
   header.writeUInt32LE(tag >>> 0, 12);
   return Buffer.concat([header, payload]);
-}
-
-function asDict(val: PlistValue | undefined): Record<string, PlistValue> | null {
-  if (!val || typeof val !== "object" || Array.isArray(val) || val instanceof Date || Buffer.isBuffer(val)) {
-    return null;
-  }
-  return val;
 }
 
 function readSingleUsbmuxFrameAndPromote(
@@ -69,13 +62,6 @@ function readSingleUsbmuxFrameAndPromote(
 ): void {
   let settled = false;
   let buffer: Buffer = Buffer.alloc(0);
-
-  const timer = setTimeout(() => {
-    if (settled) return;
-    settled = true;
-    cleanup();
-    onError(DeviceError.timeout(`Timed out waiting for usbmuxd response after ${timeoutMs} ms.`));
-  }, timeoutMs);
 
   const cleanup = () => {
     clearTimeout(timer);
@@ -91,13 +77,12 @@ function readSingleUsbmuxFrameAndPromote(
     onError(err);
   };
 
-  const onSocketError = (err: Error) => {
-    fail(DeviceError.unreachable(`usbmuxd socket error: ${err.message}`));
-  };
+  const timer = setTimeout(() => {
+    fail(DeviceError.timeout(`Timed out waiting for usbmuxd response after ${timeoutMs} ms.`));
+  }, timeoutMs);
 
-  const onSocketClose = () => {
-    fail(DeviceError.unreachable("usbmuxd socket closed before completing handshake."));
-  };
+  const onSocketError = (err: Error) => fail(DeviceError.unreachable(`usbmuxd socket error: ${err.message}`));
+  const onSocketClose = () => fail(DeviceError.unreachable("usbmuxd socket closed before completing handshake."));
 
   const onData = (chunk: Buffer) => {
     if (settled) return;
@@ -131,19 +116,15 @@ function readSingleUsbmuxFrameAndPromote(
     const trailing =
       buffer.length > frameLength ? Buffer.from(buffer.subarray(frameLength)) : Buffer.alloc(0);
 
-    let parsed: PlistValue;
     try {
-      parsed = parsePlistXml(xml);
+      onFrame(parsePlistXml(xml), trailing);
     } catch (err) {
       onError(
         DeviceError.unreachable(
           `Failed to parse usbmuxd plist response: ${err instanceof Error ? err.message : String(err)}`,
         ),
       );
-      return;
     }
-
-    onFrame(parsed, trailing);
   };
 
   socket.on("data", onData);
@@ -164,38 +145,34 @@ export async function listUsbmuxDevices(
     let finished = false;
     let connectTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const cleanup = () => {
+    const done = (err: Error | null, devices?: UsbmuxDevice[]) => {
+      if (finished) return;
+      finished = true;
       if (connectTimer) {
         clearTimeout(connectTimer);
         connectTimer = null;
       }
       extSignal?.removeEventListener("abort", onAbort);
-    };
-
-    const done = (err: Error | null, devices?: UsbmuxDevice[]) => {
-      if (finished) return;
-      finished = true;
-      cleanup();
       socket.destroy();
       if (err) reject(err);
       else resolve(devices ?? []);
     };
 
-    const onAbort = () => {
-      done(DeviceError.timeout("usbmuxd ListDevices cancelled."));
-    };
+    const onAbort = () => done(DeviceError.timeout("usbmuxd ListDevices cancelled."));
     extSignal?.addEventListener("abort", onAbort, { once: true });
 
     connectTimer = setTimeout(() => {
-      done(DeviceError.timeout(`Timed out connecting to usbmuxd at "${socketPath}" after ${timeoutMs}ms.`));
+      done(
+        DeviceError.timeout(
+          `Timed out connecting to usbmuxd at "${socketPath}" after ${timeoutMs}ms.`,
+        ),
+      );
     }, timeoutMs);
     connectTimer.unref();
 
     const onPreConnectError = (err: Error) => {
       done(
-        DeviceError.unreachable(
-          `Failed to connect to usbmuxd at "${socketPath}": ${err.message}`,
-        ),
+        DeviceError.unreachable(`Failed to connect to usbmuxd at "${socketPath}": ${err.message}`),
       );
     };
 
@@ -218,18 +195,17 @@ export async function listUsbmuxDevices(
         socket,
         timeoutMs,
         (payload) => {
-          const dict = asDict(payload);
+          const dict = isPlistDict(payload) ? payload : null;
           const list = dict && Array.isArray(dict.DeviceList) ? dict.DeviceList : [];
           const devices: UsbmuxDevice[] = [];
           for (const rawEntry of list) {
-            const entry = asDict(rawEntry);
-            if (!entry) continue;
-            const props = asDict(entry.Properties);
+            if (!isPlistDict(rawEntry)) continue;
+            const props = isPlistDict(rawEntry.Properties) ? rawEntry.Properties : null;
             const deviceId =
               typeof props?.DeviceID === "number"
                 ? props.DeviceID
-                : typeof entry.DeviceID === "number"
-                  ? entry.DeviceID
+                : typeof rawEntry.DeviceID === "number"
+                  ? rawEntry.DeviceID
                   : NaN;
             const serialNumber =
               typeof props?.SerialNumber === "string" ? props.SerialNumber.trim() : "";
@@ -268,13 +244,6 @@ function formatConnectResultError(resultCode: number, devicePort: number): Devic
 export class UsbmuxForwarder {
   private nextTag = 2;
 
-  async listDevices(
-    socketPath: string = DEFAULT_USBMUXD_SOCKET,
-    timeoutMs: number = DEFAULT_HANDSHAKE_TIMEOUT_MS,
-  ): Promise<UsbmuxDevice[]> {
-    return listUsbmuxDevices(socketPath, timeoutMs);
-  }
-
   async start(
     udid: string,
     devicePort: number,
@@ -287,7 +256,7 @@ export class UsbmuxForwarder {
     const handshakeTimeoutMs = opts?.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS;
     const normalizedTarget = normalizeIosUdid(udid);
 
-    const devices = await this.listDevices(socketPath, handshakeTimeoutMs);
+    const devices = await listUsbmuxDevices(socketPath, handshakeTimeoutMs);
     const matching = devices.filter((d) => normalizeIosUdid(d.serialNumber) === normalizedTarget);
     const usbMatch = matching.find((d) => d.connectionType.toUpperCase() === "USB");
 
@@ -360,7 +329,7 @@ export class UsbmuxForwarder {
               abortPair();
               return;
             }
-            const dict = asDict(payload);
+            const dict = isPlistDict(payload) ? payload : null;
             const msgType = typeof dict?.MessageType === "string" ? dict.MessageType : "";
             const resultCode = typeof dict?.Number === "number" ? dict.Number : -1;
             if (msgType !== "Result" || resultCode !== 0) {
@@ -397,9 +366,7 @@ export class UsbmuxForwarder {
     const localPort = await new Promise<number>((resolve, reject) => {
       server.once("error", (err) => {
         reject(
-          DeviceError.unreachable(
-            `Failed to bind local usbmuxd forwarder port: ${err.message}`,
-          ),
+          DeviceError.unreachable(`Failed to bind local usbmuxd forwarder port: ${err.message}`),
         );
       });
       server.listen(opts?.localPort ?? 0, "127.0.0.1", () => {
@@ -417,19 +384,11 @@ export class UsbmuxForwarder {
     const close = async (): Promise<void> => {
       if (closed) return;
       closed = true;
-      for (const sock of activeSockets) {
-        sock.destroy();
-      }
+      for (const sock of activeSockets) sock.destroy();
       activeSockets.clear();
-      await new Promise<void>((resolve) => {
-        server.close(() => resolve());
-      });
+      await new Promise<void>((resolve) => server.close(() => resolve()));
     };
 
-    return {
-      localPort,
-      deviceId: usbMatch.deviceId,
-      close,
-    };
+    return { localPort, deviceId: usbMatch.deviceId, close };
   }
 }

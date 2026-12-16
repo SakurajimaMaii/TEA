@@ -49,8 +49,9 @@ description: 项目级发版前检查清单与发后验收流程。在准备升�
 
 ## 5. 发布通道与审批执行顺序
 
-- [ ] **逐项汇报并获取当轮确认**：向用户一次性呈报以上核查结果、关键实测证据及拟执行动作，获得明确同意后再执行任何 `git tag`、`git push` 或 `npm publish`。
-- [ ] **优先走自动化受信任发布通道**：常规版本（已绑定 npm OIDC Trusted Publishing）遵循「发布准备提交合入 `main` → 远程 CI 全绿 → 推送 `v<version>` tag → GitHub Actions 自动完成验证、构建、带 provenance 发 npm 并创建 GitHub Release」。
+- [ ] **起草并完整预览中英双语 Release 文案（上英下中，必先给用户过目）**：基于上个发布 tag 至当前 `main` 的变更（`git log <prev_tag>..HEAD`），提炼本版本用户可感知的主要更新要点——条数按版本实际内容多少自然决定，不设固定条数，每条精炼说清重点，不照搬 commit 流水账；存在破坏性变更时置顶标出并附上**简明可执行的迁移方案**（涉及 Skills 或档案格式变更时，提示先更新 Skills 并提供可直接复制发给 Agent 的迁移提示词）；改动维度多时按实际类别轻分组（如 Breaking Changes / Features / Improvements / Fixes，只列实际涉及的类别），少时直接分点。格式固定为**上英下中**（英文 `## What's New` 在上、`---` 分隔、中文 `## 主要更新` 在下，双语条目一一对应）。**在执行任何 `git tag` 或发版动作前，必须先把这份完整的 GitHub Release 文案预览原样展示给用户审阅，待用户确认或修改定稿后再打 tag。**
+- [ ] **逐项汇报并获取当轮确认**：向用户一次性呈报以上核查结果、关键实测证据、完整的双语 Release 文案预览及拟执行动作，获得明确同意后再执行任何 `git tag`、`git push` 或 `npm publish`。
+- [ ] **优先走自动化受信任发布通道**：常规版本（已绑定 npm OIDC Trusted Publishing）遵循「发布准备提交合入 `main` → 远程 CI 全绿 → 将审定后的双语 Release 文案写入 annotated tag（务必加 `--cleanup=verbatim` 防止 Git 剥离 Markdown `#` 标题：`git tag -a v<version> --cleanup=verbatim -F <notes_file>`，随后清理临时文件）并推送 → GitHub Actions 自动完成验证、构建、带 provenance 发 npm 并创建带双语文案的 GitHub Release」。
 - [ ] **手工发包兜底注意事项**（仅首次建包或应急场景）：npm 发布强制要求账号正式 2FA（邮箱验证码仅用于登录），应在交互终端由维护者完成 2FA 授权后发布，发布后立即清理临时文件并补推对应 `v<version>` tag 生成 GitHub Release。
 
 ## 6. 发后线上实测验收（闭环前必做）
@@ -59,4 +60,4 @@ description: 项目级发版前检查清单与发后验收流程。在准备升�
 
 - [ ] **npm 线上元数据生效**：实查 registry 确认 `dist-tags.latest` 已指向目标版本（排除 `0.0.0-stage` 等临时占位或旧版缓存），且 `bin`、文件数与体积符合预期。
 - [ ] **脱离仓库的真实安装与启动冒烟**：在仓库外的干净临时目录直接从线上 npm 安装目标版本，实查内嵌 Release Helper 与元数据文件完整落盘，并经 `npx` 完成真实 stdio MCP 握手（`initialize` → `notifications/initialized` → `tools/list`），核验 `serverInfo.version` 与对外工具列表。
-- [ ] **GitHub Release 闭环核验**：确认 `Release` workflow 成功且无异常警告，`v<version>` Release 页已挂载全部预期附件与 `SHA256SUMS.txt` 校验文件，且 npm 页面 README 引用的对应 tag 静态资源可正常访问。
+- [ ] **GitHub Release 闭环核验**：确认 `Release` workflow 成功且无异常警告，`v<version>` Release 页已正确展示上英下中双语更新要点、全部预期附件与 `SHA256SUMS.txt` 校验文件，且 npm 页面 README 引用的对应 tag 静态资源可正常访问。

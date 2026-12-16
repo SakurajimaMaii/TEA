@@ -1,30 +1,63 @@
 import path from "node:path";
-import { isValidIsoDate, isValidSourceRun } from "./frontmatter.js";
+import type { OsFamily } from "../device/types.js";
+import { ScalarField, isValidIsoDate, isValidSourceRun } from "./frontmatter.js";
 import { FeatureKind, MapDirection, MapEdgeType, RouteKind } from "./params.js";
 import { ParsedDoc, isImageTarget } from "./parser.js";
 
-const REQUIRED_PAGE_SECTIONS = ["参考截图", "UI 示意", "页面功能", "页面跳转"] as const;
+const REQUIRED_PAGE_SECTIONS = ["Reference Screenshots", "UI Layout", "Capabilities", "Navigation"] as const;
+const ALLOWED_DOMAIN_IDS = new Set(["domain/glossary", "domain/rules"]);
 const VALID_STATUSES = new Set(["verified", "stub", "broken"]);
-const VALID_PROJECT_PLATFORM_SUFFIXES = ["-android", "-ios"] as const;
+
+export function inferProjectPlatformFromName(name: string, caseInsensitive = false): OsFamily | null {
+  const n = caseInsensitive ? name.normalize("NFC").toLowerCase() : name;
+  if (n.endsWith("-ios") && n.slice(0, -"-ios".length).trim().length > 0) return "ios";
+  if (n.endsWith("-android") && n.slice(0, -"-android".length).trim().length > 0) return "android";
+  return null;
+}
 
 export function isValidProjectDirName(name: string): boolean {
-  for (const suffix of VALID_PROJECT_PLATFORM_SUFFIXES) {
-    if (name.endsWith(suffix) && name.slice(0, -suffix.length).trim().length > 0) {
-      return true;
-    }
+  return inferProjectPlatformFromName(name, false) !== null;
+}
+
+function validateScalarField(
+  errors: string[],
+  relPath: string,
+  field: ScalarField,
+  opts: {
+    listMessage: string;
+    emptyMessage?: string;
+    requiredMessage?: string;
+    checkValue?: (value: string, line: number) => string | null;
+  },
+): void {
+  if (field.kind === "list") {
+    errors.push(`${relPath}:${field.line ?? 1} ${opts.listMessage}`);
+    return;
   }
-  return false;
+  if (opts.requiredMessage && (field.kind !== "value" || field.value === null)) {
+    const loc = field.line ? `${relPath}:${field.line}` : relPath;
+    errors.push(`${loc} ${opts.requiredMessage}`);
+    return;
+  }
+  if (opts.emptyMessage && field.kind === "empty") {
+    errors.push(`${relPath}:${field.line ?? 1} ${opts.emptyMessage}`);
+    return;
+  }
+  if (field.value !== null && opts.checkValue) {
+    const err = opts.checkValue(field.value, field.line ?? 1);
+    if (err) errors.push(err);
+  }
 }
 
 export function projectDirNameError(name: string): string {
-  const base = `项目目录名必须以 -android 或 -ios 结尾（例如 projects/示例应用-android），当前为：${name}`;
+  const base = `project directory name must end with -android or -ios (e.g. projects/example-android); got: ${name}`;
   if (name.endsWith("-ios-simulator") || name.endsWith("-ios-device")) {
-    return `${base}（归档目录按 OS 家族统一使用 -ios，ios-simulator 与 ios-device 共享 projects/<项目名>-ios）`;
+    return `${base} (archive directories use OS family -ios; ios-simulator and ios-device share projects/<project>-ios)`;
   }
   return base;
 }
 
-export type NodeGroup = "index" | "page" | "feature" | "note";
+export type NodeGroup = "index" | "page" | "feature" | "domain";
 
 export interface MapNode {
   id: string;
@@ -102,11 +135,12 @@ export function normalizeId(raw: string): string {
   return noLeading.endsWith(".md") ? noLeading.slice(0, -3) : noLeading;
 }
 
-function nodeGroup(id: string): NodeGroup {
+function nodeGroup(id: string): NodeGroup | null {
   if (id === "index") return "index";
   if (id.startsWith("pages/")) return "page";
   if (id.startsWith("features/")) return "feature";
-  return "note";
+  if (id.startsWith("domain/") || id.startsWith("notes/")) return "domain";
+  return null;
 }
 
 function deriveParentId(id: string): string | null {
@@ -193,15 +227,6 @@ export class ProjectGraph {
     rawDocs: readonly ParsedDoc[],
     fsCtx: FsAuditContext,
   ): ProjectGraph {
-    const docs = [...rawDocs].sort((a, b) => {
-      const ia = normalizeId(a.id);
-      const ib = normalizeId(b.id);
-      return ia < ib ? -1 : ia > ib ? 1 : 0;
-    });
-    const existingImages = new Set(
-      [...fsCtx.existingImages].map((img) => img.normalize("NFC")),
-    );
-
     const audit: AuditReport = {
       errors: [],
       warnings: [...fsCtx.structureWarnings],
@@ -211,6 +236,25 @@ export class ProjectGraph {
       deadEndPages: [],
       orphanFeatures: [],
     };
+
+    const docs: ParsedDoc[] = [];
+    for (const doc of [...rawDocs].sort((a, b) => {
+      const ia = normalizeId(a.id);
+      const ib = normalizeId(b.id);
+      return ia < ib ? -1 : ia > ib ? 1 : 0;
+    })) {
+      const idNorm = normalizeId(doc.id);
+      if (nodeGroup(idNorm) === null) {
+        audit.warnings.push(
+          `${doc.relPath} unexpected markdown file outside standard archive directories (suspected misplaced artifact; inspect and archive in the proper location or remove)`,
+        );
+        continue;
+      }
+      docs.push(doc);
+    }
+    const existingImages = new Set(
+      [...fsCtx.existingImages].map((img) => img.normalize("NFC")),
+    );
 
     if (!isValidProjectDirName(fallbackName)) {
       audit.errors.push(projectDirNameError(fallbackName));
@@ -227,7 +271,7 @@ export class ProjectGraph {
     for (let idx = 0; idx < docs.length; idx += 1) {
       const doc = docs[idx]!;
       const idNorm = normalizeId(doc.id);
-      const group = nodeGroup(idNorm);
+      const group = nodeGroup(idNorm)!;
       if (idNorm === "index") {
         hasIndex = true;
         if (doc.frontmatter.name) projectName = doc.frontmatter.name;
@@ -238,7 +282,7 @@ export class ProjectGraph {
       }
       if (doc.frontmatter.deprecatedParentLine !== null) {
         audit.errors.push(
-          `${doc.relPath}:${doc.frontmatter.deprecatedParentLine} YAML \`parent:\` 字段已废弃；请将子页面直接放在同级同名目录（如 pages/<父>/<子>.md）`,
+          `${doc.relPath}:${doc.frontmatter.deprecatedParentLine} YAML \`parent:\` field is deprecated; express hierarchy via directory nesting (pages/<parent>/<child>.md)`,
         );
       }
 
@@ -254,30 +298,30 @@ export class ProjectGraph {
             break;
           case "explicit_page":
             audit.errors.push(
-              `${doc.relPath}:${ln} route: page 为默认路由类型，请直接省略 route 字段`,
+              `${doc.relPath}:${ln} regular pages must omit route instead of declaring route: page`,
             );
             route = "page";
             break;
           case "list":
             audit.errors.push(
-              `${doc.relPath}:${ln} route 字段必须为标量字符串，不支持列表`,
+              `${doc.relPath}:${ln} route must be a scalar string, not a list`,
             );
             route = "page";
             break;
           case "invalid":
             audit.errors.push(
-              `${doc.relPath}:${ln} 不支持的页面 route \`${doc.frontmatter.route.raw}\`，可选值：layout, branch, modal, external（常规页面请省略 route）`,
+              `${doc.relPath}:${ln} unsupported page route \`${doc.frontmatter.route.raw}\` (allowed: layout, branch, modal, external; omit for regular page)`,
             );
             route = "page";
             break;
         }
       } else if (doc.frontmatter.routeLine !== null) {
         audit.errors.push(
-          `${doc.relPath}:${doc.frontmatter.routeLine} 仅 pages/ 下的页面文档允许声明 route 字段`,
+          `${doc.relPath}:${doc.frontmatter.routeLine} route field is only allowed in pages/ documents`,
         );
       }
 
-      const status = doc.frontmatter.status ?? "verified";
+      const status = doc.frontmatter.status.value ?? "verified";
       const aliases: string[] = [];
       for (const alias of doc.frontmatter.aliases) {
         const aliasNorm = alias.normalize("NFC");
@@ -301,14 +345,14 @@ export class ProjectGraph {
         group,
         route,
         featureKind,
-        trigger: group === "feature" ? doc.frontmatter.trigger : null,
-        dismiss: group === "feature" ? doc.frontmatter.dismiss : null,
+        trigger: group === "feature" ? doc.frontmatter.trigger.value : null,
+        dismiss: group === "feature" ? doc.frontmatter.dismiss.value : null,
         status,
-        updatedAt: doc.frontmatter.updatedAt,
-        sourceRun: doc.frontmatter.sourceRun,
+        updatedAt: doc.frontmatter.updatedAt.value,
+        sourceRun: doc.frontmatter.sourceRun.value,
         title: doc.title.normalize("NFC"),
         parentId,
-        backAction: doc.frontmatter.backAction,
+        backAction: doc.frontmatter.backAction.value,
         aliases,
         tags: doc.frontmatter.tags.map((t) => t.normalize("NFC")),
         unexplored: doc.frontmatter.unexplored.map((u) => u.normalize("NFC")),
@@ -318,7 +362,7 @@ export class ProjectGraph {
     }
 
     if (!hasIndex) {
-      audit.errors.push("缺少项目入口文件 index.md");
+      audit.errors.push("missing project entry file index.md");
     }
 
     const edges: MapEdge[] = [];
@@ -332,92 +376,53 @@ export class ProjectGraph {
 
       if (doc.id === "index") {
         if (!doc.frontmatter.present) {
-          audit.errors.push("index.md 缺少 YAML 头部（需包含 name 与 app_id）");
+          audit.errors.push("index.md must include YAML frontmatter (required: name, app_id)");
         } else if (
           doc.frontmatter.errors.length === 0 &&
           (!doc.frontmatter.name || !doc.frontmatter.appId)
         ) {
-          audit.errors.push("index.md 的 name 与 app_id 均不能为空");
+          audit.errors.push("index.md name and app_id cannot be empty");
         }
       }
 
       if (group === "page" || group === "feature") {
-        if (doc.frontmatter.statusIsList) {
-          const ln = doc.frontmatter.statusLine ?? 1;
-          audit.errors.push(
-            `${doc.relPath}:${ln} status 字段必须为标量字符串，不支持列表`,
-          );
-        } else if (doc.frontmatter.statusIsEmptyScalar) {
-          const ln = doc.frontmatter.statusLine ?? 1;
-          audit.errors.push(
-            `${doc.relPath}:${ln} status 不能为空字符串（可选值：verified, stub, broken；默认可省略）`,
-          );
-        } else if (
-          doc.frontmatter.status !== null &&
-          !VALID_STATUSES.has(doc.frontmatter.status)
-        ) {
-          audit.errors.push(
-            `${doc.relPath} 不支持的 status \`${doc.frontmatter.status}\``,
-          );
-        }
-
-        if (doc.frontmatter.updatedAtIsList) {
-          const ln = doc.frontmatter.updatedAtLine ?? 1;
-          audit.errors.push(
-            `${doc.relPath}:${ln} updated_at 字段必须为 YYYY-MM-DD 标量日期，不支持列表`,
-          );
-        } else if (
-          doc.frontmatter.updatedAtIsEmptyScalar ||
-          doc.frontmatter.updatedAt === null
-        ) {
-          const ln = doc.frontmatter.updatedAtLine;
-          const loc = ln ? `${doc.relPath}:${ln}` : doc.relPath;
-          audit.errors.push(
-            `${loc} 缺少必填字段 updated_at（格式：YYYY-MM-DD）`,
-          );
-        } else if (!isValidIsoDate(doc.frontmatter.updatedAt)) {
-          const ln = doc.frontmatter.updatedAtLine ?? 1;
-          audit.errors.push(
-            `${doc.relPath}:${ln} updated_at \`${doc.frontmatter.updatedAt}\` 不是合法公历日期（格式：YYYY-MM-DD）`,
-          );
-        }
-
-        if (doc.frontmatter.sourceRunIsList) {
-          const ln = doc.frontmatter.sourceRunLine ?? 1;
-          audit.errors.push(
-            `${doc.relPath}:${ln} source_run 字段必须为标量字符串，不支持列表`,
-          );
-        } else if (
-          doc.frontmatter.sourceRunIsEmptyScalar ||
-          doc.frontmatter.sourceRun === null
-        ) {
-          const ln = doc.frontmatter.sourceRunLine;
-          const loc = ln ? `${doc.relPath}:${ln}` : doc.relPath;
-          audit.errors.push(
-            `${loc} 缺少必填字段 source_run（格式：runs/YYYY-MM-DD-<10位小写十六进制>）`,
-          );
-        } else if (!isValidSourceRun(doc.frontmatter.sourceRun)) {
-          const ln = doc.frontmatter.sourceRunLine ?? 1;
-          audit.errors.push(
-            `${doc.relPath}:${ln} source_run \`${doc.frontmatter.sourceRun}\` 格式非法（需为 runs/YYYY-MM-DD-<10位小写十六进制>）`,
-          );
-        }
+        validateScalarField(audit.errors, doc.relPath, doc.frontmatter.status, {
+          listMessage: "status must be a scalar string, not a list",
+          emptyMessage:
+            "status cannot be an empty string (allowed: verified, stub, broken; omit for default)",
+          checkValue: (v) =>
+            VALID_STATUSES.has(v) ? null : `${doc.relPath} unsupported status \`${v}\``,
+        });
+        validateScalarField(audit.errors, doc.relPath, doc.frontmatter.updatedAt, {
+          listMessage: "updated_at must be a YYYY-MM-DD scalar date, not a list",
+          requiredMessage: "missing required field updated_at (format: YYYY-MM-DD)",
+          checkValue: (v, ln) =>
+            isValidIsoDate(v)
+              ? null
+              : `${doc.relPath}:${ln} updated_at \`${v}\` is not a valid calendar date (format: YYYY-MM-DD)`,
+        });
+        validateScalarField(audit.errors, doc.relPath, doc.frontmatter.sourceRun, {
+          listMessage: "source_run must be a scalar string, not a list",
+          requiredMessage:
+            "missing required field source_run (format: runs/YYYY-MM-DD-<10 lowercase hex chars>)",
+          checkValue: (v, ln) =>
+            isValidSourceRun(v)
+              ? null
+              : `${doc.relPath}:${ln} invalid source_run \`${v}\` (expected runs/YYYY-MM-DD-<10 lowercase hex chars>)`,
+        });
       }
 
       if (group === "page") {
-        if (doc.frontmatter.backActionIsList) {
-          const ln = doc.frontmatter.backActionLine ?? 1;
-          audit.errors.push(
-            `${doc.relPath}:${ln} back_action 字段必须为标量字符串，不支持列表`,
-          );
-        }
+        validateScalarField(audit.errors, doc.relPath, doc.frontmatter.backAction, {
+          listMessage: "back_action must be a scalar string, not a list",
+        });
 
         if (node.parentId) {
           const selfName = path.posix.basename(node.id);
           const parentName = path.posix.basename(node.parentId);
           if (selfName === parentName && byId.has(node.parentId)) {
             audit.warnings.push(
-              `${doc.relPath} 与同级父文件 ${node.parentId}.md 同名嵌套；子页面直接放在 ${node.parentId}/ 下即可，无需再建同名文件`,
+              `${doc.relPath} duplicates sibling parent file ${node.parentId}.md; place child pages directly under ${node.parentId}/`,
             );
           }
         }
@@ -425,17 +430,17 @@ export class ProjectGraph {
         if (node.route === "branch") {
           if (node.parentId === null) {
             audit.hierarchyMismatches.push(
-              `${doc.relPath} route: branch 不能作为顶层页面，必须直接放在 route: layout 页面的同名子目录下`,
+              `${doc.relPath} route: branch cannot be placed at top-level pages/; it must be a direct child of a route: layout directory`,
             );
           } else {
             const pIdx = byId.get(node.parentId);
             if (pIdx === undefined) {
               audit.hierarchyMismatches.push(
-                `${doc.relPath} route: branch 的父页面 [[${node.parentId}]] 不存在，无法确认其为 route: layout`,
+                `${doc.relPath} route: branch parent page [[${node.parentId}]] does not exist to verify route: layout`,
               );
             } else if (nodes[pIdx]!.route !== "layout") {
               audit.hierarchyMismatches.push(
-                `${doc.relPath} route: branch 的直接父页面 [[${nodes[pIdx]!.id}]] 的 route 为 \`${nodes[pIdx]!.route}\`，必须为 \`layout\``,
+                `${doc.relPath} route: branch direct parent page [[${nodes[pIdx]!.id}]] has route \`${nodes[pIdx]!.route}\`, expected \`layout\``,
               );
             }
           }
@@ -467,88 +472,74 @@ export class ProjectGraph {
           node.route !== "external"
         ) {
           audit.warnings.push(
-            `${doc.relPath} 顶层页面写了 back_action 但无父页面，tea.map.route() 不会据此生成回退边（如为全局弹窗/外链请标注 route: modal 或 route: external，否则请删去 back_action 或移入父页面目录）`,
+            `${doc.relPath} top-level page/layout declares back_action with no fixed parent page, so tea.map.route() will not synthesize a back edge (declare route: modal / route: external, or remove back_action / move under a parent page)`,
           );
         }
       } else if (group === "feature") {
         if (node.id.split("/").length > 2) {
           audit.hierarchyMismatches.push(
-            `${doc.relPath} features/ 下禁止嵌套子目录，仅允许单层平铺 features/<功能名>.md`,
+            `${doc.relPath} features/ must be flat (features/<name>.md); nested subdirectories are not allowed`,
           );
         }
-        if (doc.frontmatter.backActionLine !== null) {
+        if (doc.frontmatter.backAction.line !== null) {
           audit.errors.push(
-            `${doc.relPath}:${doc.frontmatter.backActionLine} features/ 非路由文档严禁声明 back_action`,
+            `${doc.relPath}:${doc.frontmatter.backAction.line} back_action field is forbidden in features/ documents`,
           );
         }
         const fmKind = doc.frontmatter.kind;
         if (fmKind.state === "list") {
           audit.errors.push(
-            `${doc.relPath}:${fmKind.lineNo} kind 字段必须为标量字符串，不支持列表`,
+            `${doc.relPath}:${fmKind.lineNo} kind must be a scalar string, not a list`,
           );
         } else if (fmKind.state === "empty_quoted") {
           audit.errors.push(
-            `${doc.relPath}:${fmKind.lineNo} kind 不能为空字符串（可选值：panel, section, overlay；也可省略）`,
+            `${doc.relPath}:${fmKind.lineNo} kind cannot be an empty string (allowed: panel, section, overlay; optional)`,
           );
         } else if (fmKind.state === "invalid") {
           audit.errors.push(
-            `${doc.relPath}:${fmKind.lineNo} 不支持的 feature kind \`${fmKind.value}\`（可选值：panel, section, overlay）`,
+            `${doc.relPath}:${fmKind.lineNo} unsupported feature kind \`${fmKind.value}\` (allowed: panel, section, overlay)`,
           );
         }
-        if (doc.frontmatter.triggerIsList) {
-          const ln = doc.frontmatter.triggerLine ?? 1;
-          audit.errors.push(
-            `${doc.relPath}:${ln} trigger 字段必须为标量字符串，不支持列表`,
-          );
-        } else if (doc.frontmatter.triggerIsEmptyScalar) {
-          const ln = doc.frontmatter.triggerLine ?? 1;
-          audit.errors.push(
-            `${doc.relPath}:${ln} trigger 不能为空字符串（可省略不写）`,
-          );
-        }
-        if (doc.frontmatter.dismissIsList) {
-          const ln = doc.frontmatter.dismissLine ?? 1;
-          audit.errors.push(
-            `${doc.relPath}:${ln} dismiss 字段必须为标量字符串，不支持列表`,
-          );
-        } else if (doc.frontmatter.dismissIsEmptyScalar) {
-          const ln = doc.frontmatter.dismissLine ?? 1;
-          audit.errors.push(
-            `${doc.relPath}:${ln} dismiss 不能为空字符串（可省略不写）`,
-          );
-        }
+        validateScalarField(audit.errors, doc.relPath, doc.frontmatter.trigger, {
+          listMessage: "trigger must be a scalar string, not a list",
+          emptyMessage: "trigger cannot be an empty string (omit when unused)",
+        });
+        validateScalarField(audit.errors, doc.relPath, doc.frontmatter.dismiss, {
+          listMessage: "dismiss must be a scalar string, not a list",
+          emptyMessage: "dismiss cannot be an empty string (omit when unused)",
+        });
       }
 
       if (group !== "feature") {
         if (doc.frontmatter.kindLine !== null) {
           audit.errors.push(
-            `${doc.relPath}:${doc.frontmatter.kindLine} kind 字段仅允许写在 features/ 文档中`,
+            `${doc.relPath}:${doc.frontmatter.kindLine} kind field is only allowed in features/ documents`,
           );
         }
-        if (doc.frontmatter.triggerLine !== null) {
+        if (doc.frontmatter.trigger.line !== null) {
           audit.errors.push(
-            `${doc.relPath}:${doc.frontmatter.triggerLine} trigger 字段仅允许写在 features/ 文档中`,
+            `${doc.relPath}:${doc.frontmatter.trigger.line} trigger field is only allowed in features/ documents`,
           );
         }
-        if (doc.frontmatter.dismissLine !== null) {
+        if (doc.frontmatter.dismiss.line !== null) {
           audit.errors.push(
-            `${doc.relPath}:${doc.frontmatter.dismissLine} dismiss 字段仅允许写在 features/ 文档中`,
+            `${doc.relPath}:${doc.frontmatter.dismiss.line} dismiss field is only allowed in features/ documents`,
           );
         }
       }
 
       if (group === "page" || group === "feature") {
         for (const ln of doc.fencedHtmlLines) {
-          audit.errors.push(`${doc.relPath}:${ln} 严禁使用代码围栏包裹 UI 示意图`);
+          audit.errors.push(`${doc.relPath}:${ln} do not wrap UI layout HTML in code fences`);
         }
         for (const ln of doc.blankLinesInDiv) {
-          audit.errors.push(`${doc.relPath}:${ln} HTML 示意图 <div> 内部严禁留空行`);
+          audit.errors.push(`${doc.relPath}:${ln} blank lines are forbidden inside HTML layout <div> blocks`);
         }
         for (const ln of doc.wikilinksInDiv) {
-          audit.errors.push(`${doc.relPath}:${ln} HTML 块内部不得包含 Wikilink`);
+          audit.errors.push(`${doc.relPath}:${ln} Wikilinks are not allowed inside HTML blocks`);
         }
         if (doc.unclosedDivLine !== null) {
-          audit.errors.push(`${doc.relPath}:${doc.unclosedDivLine} HTML 示意图 <div> 未闭合`);
+          audit.errors.push(`${doc.relPath}:${doc.unclosedDivLine} unclosed HTML layout <div> tag`);
         }
 
         if (node.status !== "stub") {
@@ -556,42 +547,61 @@ export class ProjectGraph {
             if (node.route !== "external") {
               for (const sec of REQUIRED_PAGE_SECTIONS) {
                 if (!doc.h2Headings.has(sec)) {
-                  audit.errors.push(`${doc.relPath} 缺少必含小节「## ${sec}」`);
+                  audit.errors.push(`${doc.relPath} missing required section \`## ${sec}\``);
                 }
               }
-              if (doc.h2Headings.has("UI 示意") && !doc.uiHasBareDiv) {
-                audit.errors.push(`${doc.relPath} 「## UI 示意」缺少裸写 <div> 示意图`);
+              if (doc.h2Headings.has("UI Layout") && !doc.uiHasBareDiv) {
+                audit.errors.push(`${doc.relPath} \`## UI Layout\` is missing a bare <div> layout wireframe`);
               }
               if (doc.imageEmbedCount === 0) {
-                audit.errors.push(`${doc.relPath} 至少需要嵌入 1 张参考截图`);
+                audit.errors.push(`${doc.relPath} must embed at least 1 reference screenshot`);
               }
             }
             if (doc.imageEmbedCount > 3) {
               audit.warnings.push(
-                `${doc.relPath} 当前嵌入了 ${doc.imageEmbedCount} 张参考截图（建议 ≤ 3 张）；若页面包含多个子视图或独立功能块，建议拆入 ${node.id}/ 或 features/；若精简或替换截图，请同步删除不再引用的旧副本文件`,
+                `${doc.relPath} embeds ${doc.imageEmbedCount} reference screenshots (recommended <= 3); consider splitting subviews or panels into ${node.id}/ or features/ and deleting unused screenshot copies`,
               );
             }
           } else {
-            if (doc.h2Headings.has("UI 示意") && !doc.uiHasBareDiv) {
-              audit.errors.push(`${doc.relPath} 「## UI 示意」缺少裸写 <div> 示意图`);
+            if (doc.h2Headings.has("UI Layout") && !doc.uiHasBareDiv) {
+              audit.errors.push(`${doc.relPath} \`## UI Layout\` is missing a bare <div> layout wireframe`);
             }
             if (doc.imageEmbedCount > 3) {
               audit.warnings.push(
-                `${doc.relPath} 当前嵌入了 ${doc.imageEmbedCount} 张参考截图（建议 ≤ 3 张）；建议按独立功能拆分或精简截图数量，并同步删除不再引用的旧副本文件`,
+                `${doc.relPath} embeds ${doc.imageEmbedCount} reference screenshots (recommended <= 3); consider splitting or trimming screenshots and deleting unused copies`,
               );
             }
           }
         }
       }
 
-      if (doc.id === "notes/general" && doc.bodyNonWsChars > 3000) {
-        audit.warnings.push(
-          `${doc.relPath} 正文 ${doc.bodyNonWsChars} 字，上限 3000 字，超出 ${doc.bodyNonWsChars - 3000} 字（请将仅适用于单页/单功能的条目下沉回对应 pages/ 或 features/ 的「## 测试注意」，合并同类项并删除已失效旧条目）`,
-        );
+      if (group === "domain") {
+        if (doc.id.startsWith("notes/")) {
+          const alreadyReported =
+            audit.errors.some((e) => e.includes("deprecated notes/ directory")) ||
+            audit.hierarchyMismatches.some((e) => e.includes("deprecated notes/ directory"));
+          if (!alreadyReported) {
+            audit.errors.push(
+              `${doc.relPath} deprecated notes/ directory; migrate domain terms to domain/glossary.md, cross-page rules/guardrails to domain/rules.md, single-page interaction contracts to \`## Interaction Constraints\` in pages/ or features/ (or app-wide UI contracts to \`## Global Interaction Constraints\` in index.md), then delete notes/`,
+            );
+          }
+        } else if (doc.id.startsWith("domain/")) {
+          const slashCount = doc.id.split("/").length - 1;
+          if (slashCount === 1 && !ALLOWED_DOMAIN_IDS.has(doc.id)) {
+            audit.errors.push(
+              `${doc.relPath} domain/ only allows glossary.md and rules.md; unsupported file (group sub-domains with ## headings inside glossary.md or rules.md)`,
+            );
+          }
+        }
+        if (doc.frontmatter.backAction.line !== null) {
+          audit.errors.push(
+            `${doc.relPath}:${doc.frontmatter.backAction.line} back_action field is forbidden in domain/ documents`,
+          );
+        }
       }
 
       for (const ln of doc.emptyWikilinkLines) {
-        audit.brokenLinks.push(`${doc.relPath}:${ln} 空的 Wikilink [[]]`);
+        audit.brokenLinks.push(`${doc.relPath}:${ln} empty Wikilink [[]]`);
       }
 
       for (const link of doc.links) {
@@ -603,11 +613,11 @@ export class ProjectGraph {
             .replace(/^(\.\/)+/, "");
           if (!imgNorm.startsWith("screenshots/")) {
             audit.errors.push(
-              `${doc.relPath}:${link.lineNo} 图片嵌入必须位于 screenshots/，当前为 ![[${imgNorm}]]`,
+              `${doc.relPath}:${link.lineNo} image embeds must use screenshots/ path; got ![[${imgNorm}]]`,
             );
           } else if (!existingImages.has(imgNorm)) {
             audit.brokenLinks.push(
-              `${doc.relPath}:${link.lineNo} 找不到截图文件 ![[${imgNorm}]]`,
+              `${doc.relPath}:${link.lineNo} embedded image file not found: ![[${imgNorm}]]`,
             );
           } else {
             referencedImages.add(imgNorm);
@@ -623,7 +633,7 @@ export class ProjectGraph {
             !node.headings.has(anchorNorm)
           ) {
             audit.brokenLinks.push(
-              `${doc.relPath}:${link.lineNo} 本页不存在标题 #${anchorNorm}`,
+              `${doc.relPath}:${link.lineNo} heading #${anchorNorm} does not exist in this document`,
             );
           }
           continue;
@@ -635,11 +645,11 @@ export class ProjectGraph {
           if (cands && cands.length > 0) {
             const first = nodes[cands[0]!]!.id;
             audit.errors.push(
-              `${doc.relPath}:${link.lineNo} 禁止省略路径前缀，请将 [[${link.filePart}]] 写为 [[${first}]]`,
+              `${doc.relPath}:${link.lineNo} directory prefix is required; rewrite [[${link.filePart}]] as [[${first}]]`,
             );
           } else {
             audit.brokenLinks.push(
-              `${doc.relPath}:${link.lineNo} 断链 [[${link.rawTarget}]]`,
+              `${doc.relPath}:${link.lineNo} broken link [[${link.rawTarget}]]`,
             );
           }
           continue;
@@ -648,7 +658,7 @@ export class ProjectGraph {
         const dstIdx = byId.get(targetNorm);
         if (dstIdx === undefined) {
           audit.brokenLinks.push(
-            `${doc.relPath}:${link.lineNo} 断链 [[${link.rawTarget}]]`,
+            `${doc.relPath}:${link.lineNo} broken link [[${link.rawTarget}]]`,
           );
           continue;
         }
@@ -659,7 +669,7 @@ export class ProjectGraph {
           !nodes[dstIdx]!.headings.has(anchorNorm)
         ) {
           audit.brokenLinks.push(
-            `${doc.relPath}:${link.lineNo} 标题锚点不存在 [[${link.rawTarget}]]`,
+            `${doc.relPath}:${link.lineNo} heading anchor does not exist: [[${link.rawTarget}]]`,
           );
         }
 
@@ -673,7 +683,7 @@ export class ProjectGraph {
         const dstGroup = nodes[dstIdx]!.group;
         if (group === "feature" && dstGroup === "page" && !link.isEmbed) {
           audit.errors.push(
-            `${doc.relPath}:${link.lineNo} features/ 不允许反向链接到 pages/（禁止 [[${link.rawTarget}]] 串联页面）；请改为由宿主页的 ## 页面功能 单向链接到当前 feature，跨页跳转统一记入宿主页的 ## 页面跳转`,
+            `${doc.relPath}:${link.lineNo} features/ cannot link back to pages/ (forbidden [[${link.rawTarget}]]); mount features one-way from the host page under \`## Capabilities\` and record cross-page transitions under \`## Navigation\``,
           );
           continue;
         }
@@ -684,13 +694,23 @@ export class ProjectGraph {
           link.inJumpsSection
         ) {
           audit.errors.push(
-            `${doc.relPath}:${link.lineNo} 「## 页面跳转」仅用于 Page -> Page 路由跳转，禁止挂载功能文档 [[${link.rawTarget}]]（请在「## 页面功能」中单向链接）`,
+            `${doc.relPath}:${link.lineNo} \`## Navigation\` is strictly for Page -> Page transitions; do not link feature doc [[${link.rawTarget}]] here (link it under \`## Capabilities\`)`,
+          );
+        }
+        if (
+          group === "page" &&
+          dstGroup === "domain" &&
+          !link.isEmbed &&
+          link.inJumpsSection
+        ) {
+          audit.errors.push(
+            `${doc.relPath}:${link.lineNo} \`## Navigation\` is strictly for Page -> Page transitions; do not link domain doc [[${link.rawTarget}]] here (reference it under \`## Capabilities\` or \`## Interaction Constraints\`)`,
           );
         }
         let edgeKind: MapEdgeType | null = null;
         if (link.isEmbed) edgeKind = "embed";
         else if (group === "index") edgeKind = "index";
-        else if (group === "note" || dstGroup === "note") edgeKind = "note";
+        else if (group === "domain" || dstGroup === "domain") edgeKind = "domain";
         else if (group === "feature" || dstGroup === "feature") edgeKind = "feature";
         else if (dstGroup === "page" && link.inJumpsSection) edgeKind = "nav";
 
@@ -705,7 +725,7 @@ export class ProjectGraph {
     for (const img of [...existingImages].sort()) {
       if (!referencedImages.has(img)) {
         audit.warnings.push(
-          `未被引用的孤儿截图：${img}（projects/.../screenshots/ 仅为参考副本，原始实拍图永久保留在对应 runs/<run_id>/shots/ 中；不再引用可直接删除，或在对应文档中引用）`,
+          `unreferenced orphan screenshot: ${img} (projects/.../screenshots/ holds reference copies only; originals remain in runs/<run_id>/shots/; delete or reference it)`,
         );
       }
     }
@@ -722,7 +742,7 @@ export class ProjectGraph {
       );
       if (!hasLayoutChild) {
         audit.warnings.push(
-          `${docs[idx]!.relPath} 标注为 route: layout（非 stub），但目录下尚无直属 branch 或嵌套 layout 子页面`,
+          `${docs[idx]!.relPath} declares route: layout (non-stub) but has no direct branch or nested layout child pages`,
         );
       }
     }
@@ -861,13 +881,25 @@ export class ProjectGraph {
     const externalCount = pages.filter((n) => n.route === "external").length;
     const stubCount = pages.filter((n) => n.status === "stub").length;
     const featureCount = this.nodes.filter((n) => n.group === "feature").length;
-    const noteCount = this.nodes.filter((n) => n.group === "note").length;
+    const domainNodes = this.nodes.filter(
+      (n) => n.group === "domain" && n.id.startsWith("domain/"),
+    );
+    const domainCount = domainNodes.length;
     const navCount = this.edges.filter((e) => e.kind === "nav").length;
     const lateralCount = this.edges.filter((e) => e.kind === "lateral").length;
 
     lines.push(
-      `stats: ${pages.length} pages (page: ${plainPageCount}, layout: ${layoutCount}, branch: ${branchCount}, modal: ${modalCount}, external: ${externalCount}; ${stubCount} stub), ${featureCount} features, ${noteCount} notes, ${navCount} nav_edges, ${lateralCount} lateral_edges`,
+      `stats: ${pages.length} pages (page: ${plainPageCount}, layout: ${layoutCount}, branch: ${branchCount}, modal: ${modalCount}, external: ${externalCount}; ${stubCount} stub), ${featureCount} features, ${domainCount} domain, ${navCount} nav_edges, ${lateralCount} lateral_edges`,
     );
+
+    if (domainCount > 0) {
+      lines.push("", "domain:");
+      for (const node of domainNodes) {
+        const stem = path.posix.basename(node.id);
+        const titleTag = node.title && node.title !== stem ? ` — ${node.title}` : "";
+        lines.push(`- ${node.id}${titleTag}`);
+      }
+    }
 
     const childrenMap = new Map<number, number[]>();
     for (const edge of this.edges) {
@@ -894,7 +926,7 @@ export class ProjectGraph {
       else if (res.kind === "ambiguous") {
         throw new Error(this.formatAmbiguous("root", rootArg, res.cands));
       } else {
-        throw new Error(`找不到指定的 root 节点：${rootArg}`);
+        throw new Error(`root node not found: ${rootArg}`);
       }
     } else {
       const indexTargets = new Set<number>(
@@ -950,15 +982,6 @@ export class ProjectGraph {
         const dateTag = node.updatedAt ? ` [${node.updatedAt}]` : "";
         const sum = node.summary ? ` — ${node.summary}` : "";
         lines.push(`- ${node.id}${kindTag}${dateTag}${sum}`);
-      }
-    }
-
-    if (noteCount > 0) {
-      lines.push("", "notes:");
-      for (const node of this.nodes.filter((n) => n.group === "note")) {
-        const stem = path.posix.basename(node.id);
-        const titleTag = node.title && node.title !== stem ? ` — ${node.title}` : "";
-        lines.push(`- ${node.id}${titleTag}`);
       }
     }
 
@@ -1055,11 +1078,11 @@ export class ProjectGraph {
       (queryArg !== null || routeArg !== null || kindArg !== null)
     ) {
       throw new Error(
-        "node 与 query / route / kind 参数互斥；请传 node，或传 query / route / kind 检索。",
+        "node is mutually exclusive with query / route / kind; pass either node, or query / route / kind.",
       );
     }
     if (routeArg !== null && kindArg !== null) {
-      throw new Error("route 与 kind 参数互斥；route 仅筛页面节点，kind 仅筛功能节点。");
+      throw new Error("route and kind are mutually exclusive; route filters pages and kind filters features.");
     }
     const clampedDepth = Math.min(3, Math.max(0, depth));
     const clampedLimit = Math.min(50, Math.max(1, limit));
@@ -1071,7 +1094,7 @@ export class ProjectGraph {
 
     if (queryArg !== null) {
       const trimmed = queryArg.trim();
-      if (!trimmed) throw new Error("query 不能为空字符串。");
+      if (!trimmed) throw new Error("query cannot be empty.");
       const ranked = this.searchNodes(trimmed, routeArg, kindArg, clampedLimit);
       if (ranked.length === 0) {
         if (routeArg) return `query: ${trimmed}\nroute: ${routeArg}\nmatches: 0`;
@@ -1149,10 +1172,10 @@ export class ProjectGraph {
       if (res.kind === "ambiguous") {
         throw new Error(this.formatAmbiguous("node", nodeArg, res.cands));
       }
-      throw new Error(`找不到节点：${nodeArg}`);
+      throw new Error(`node not found: ${nodeArg}`);
     }
 
-    throw new Error("请提供 node、query、route 或 kind 指定要查询的页面、功能、关键词或类型。");
+    throw new Error("provide node, query, route, or kind to inspect a page, feature, keyword, or kind.");
   }
 
   private formatNeighborhood(
@@ -1301,12 +1324,12 @@ export class ProjectGraph {
       throw new Error(this.formatAmbiguous("to", toArg, dstRes.cands));
     }
     if (dstRes.kind === "not_found") {
-      throw new Error(`找不到目标节点：${toArg}`);
+      throw new Error(`target node not found: ${toArg}`);
     }
     const dstIdx = dstRes.idx;
     if (this.nodes[dstIdx]!.group !== "page") {
       throw new Error(
-        `to 节点 \`${this.nodes[dstIdx]!.id}\` 不是页面（tea.map.route() 仅支持 pages/ 下的路由页面，不支持 features/、notes/ 或 index）`,
+        `to node \`${this.nodes[dstIdx]!.id}\` is not a page (tea.map.route() only supports pages/, not features/, domain/, or index)`,
       );
     }
 
@@ -1315,12 +1338,12 @@ export class ProjectGraph {
       throw new Error(this.formatAmbiguous("from", fromArg, srcRes.cands));
     }
     if (srcRes.kind === "not_found") {
-      throw new Error(`找不到起点节点：${fromArg}`);
+      throw new Error(`source node not found: ${fromArg}`);
     }
     const srcIdx = srcRes.idx;
     if (this.nodes[srcIdx]!.group !== "page") {
       throw new Error(
-        `from 节点 \`${this.nodes[srcIdx]!.id}\` 不是页面（tea.map.route() 仅支持 pages/ 下的路由页面，不支持 features/、notes/ 或 index）`,
+        `from node \`${this.nodes[srcIdx]!.id}\` is not a page (tea.map.route() only supports pages/, not features/, domain/, or index)`,
       );
     }
 
@@ -1414,7 +1437,7 @@ export class ProjectGraph {
         found: false,
         already_at: false,
         routes: [],
-        report: `no_route: ${fromId} -> ${toId} (within maxHops=${clampedHops})\nhint: 仅沿已实测页面跳转、布局容器内横向切换（lateral）与显式标注 back_action 的返回边搜索；可通过 tea.map.inspect() 检查中间节点是否存在未记录跳转。`,
+        report: `no_route: ${fromId} -> ${toId} (within maxHops=${clampedHops})\nhint: routing traverses verified \`## Navigation\` edges, layout lateral edges, and explicit back_action edges; use tea.map.inspect() to check intermediate nodes for unrecorded transitions.`,
       };
     }
 
@@ -1446,7 +1469,7 @@ export class ProjectGraph {
           `${stepIdx + 1}. ${this.nodes[prev]!.id} -> ${this.nodes[nextNode]!.id}${kindNote}`,
         );
         const actionDesc =
-          edge.label ?? "(未记录具体操作，请查看来源页文档)";
+          edge.label ?? "(action not recorded; see source page doc)";
         lines.push(`   action: ${actionDesc}`);
         steps.push({
           from: this.nodes[prev]!.id,
@@ -1483,10 +1506,10 @@ export class ProjectGraph {
     const hasKnownPrefix =
       query.startsWith("pages/") ||
       query.startsWith("features/") ||
-      query.startsWith("notes/");
+      query.startsWith("domain/");
     if (!hasKnownPrefix) {
       const prefixed: number[] = [];
-      for (const prefix of ["pages/", "features/", "notes/"] as const) {
+      for (const prefix of ["pages/", "features/", "domain/"] as const) {
         const hit = this.byId.get(`${prefix}${query}`);
         if (hit !== undefined) prefixed.push(hit);
       }
@@ -1608,7 +1631,7 @@ export class ProjectGraph {
   }
 
   private formatAmbiguous(field: string, raw: string, cands: readonly number[]): string {
-    const lines = [`${field} \`${raw}\` 命中多个候选节点，请使用完整路径：`];
+    const lines = [`${field} \`${raw}\` matched multiple candidate nodes; pass a full path:`];
     cands.slice(0, 10).forEach((idx, i) => {
       lines.push(`${i + 1}. ${this.shortNodeLine(idx)}`);
     });

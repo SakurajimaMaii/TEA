@@ -2,35 +2,18 @@ import { createHash } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { type ExecFileFn, type FsOps, asTextOutput } from "../process.js";
 import { DeviceError } from "../types.js";
-import {
-  ExecFileOptions,
-  ExecFileResult,
-  asTextOutput,
-} from "./process.js";
+import { isPlistDict, parsePlistXml } from "./plist.js";
 import {
   getTeaPackageVersion,
   resolvePrebuiltSimulatorReleaseDir,
 } from "./release-assets.js";
 
-export { resolvePrebuiltSimulatorReleaseDir };
-
-export const SIMULATOR_HOST_BUNDLE_ID = "dev.tea.helper.host";
 export const SIMULATOR_RUNNER_BUNDLE_ID = "dev.tea.helper.uitests.xctrunner";
 
-export interface SimulatorBuildDeps {
-  execFile: (
-    file: string,
-    args: readonly string[],
-    opts?: ExecFileOptions,
-  ) => Promise<ExecFileResult>;
-  readDir: (dirPath: string) => Promise<string[]>;
-  readFile: (filePath: string, encoding?: BufferEncoding) => Promise<string | Buffer>;
-  stat: (filePath: string) => Promise<{
-    isFile(): boolean;
-    isDirectory(): boolean;
-    mtimeMs: number;
-  }>;
+export interface SimulatorBuildDeps extends FsOps {
+  execFile: ExecFileFn;
   homeDir?: () => string;
   cwd?: () => string;
   arch?: () => string;
@@ -48,18 +31,20 @@ export function parseXcodeVersionTag(stdout: string): string {
   const ver = line0[1] ?? "";
   const bld = line1[line1.length - 1] ?? "";
   const raw = ver && bld ? `${ver}-${bld}` : ver || bld;
-  const sanitized = raw
-    .replace(/[^A-Za-z0-9._-]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-  return sanitized || "unknown";
+  return raw.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "unknown";
 }
 
 export function parsePlistShortVersion(xml: string): string | null {
-  const match =
-    /<key>\s*CFBundleShortVersionString\s*<\/key>\s*<string>\s*([^<]+?)\s*<\/string>/i.exec(
-      xml,
-    );
-  return match?.[1]?.trim() || null;
+  try {
+    const parsed = parsePlistXml(xml);
+    if (isPlistDict(parsed) && typeof parsed.CFBundleShortVersionString === "string") {
+      const trimmed = parsed.CFBundleShortVersionString.trim();
+      if (trimmed) return trimmed;
+    }
+  } catch {
+    // Ignore invalid plist XML
+  }
+  return null;
 }
 
 function getArch(deps: SimulatorBuildDeps): string {
@@ -67,14 +52,13 @@ function getArch(deps: SimulatorBuildDeps): string {
   return raw === "x64" ? "x86_64" : raw;
 }
 
-export async function resolveHelperRootDir(deps: SimulatorBuildDeps): Promise<string> {
-  if (deps.helperRootDir) {
-    return deps.helperRootDir();
-  }
+export async function resolveHelperRootDir(
+  deps: Pick<SimulatorBuildDeps, "stat" | "cwd" | "env" | "helperRootDir">,
+): Promise<string> {
+  if (deps.helperRootDir) return deps.helperRootDir();
   const envDir = (deps.env?.() ?? process.env).TEA_IOS_HELPER_DIR?.trim();
-  if (envDir) {
-    return path.resolve(envDir);
-  }
+  if (envDir) return path.resolve(envDir);
+
   const here = path.dirname(fileURLToPath(import.meta.url));
   const candidates = [
     path.join(deps.cwd?.() ?? process.cwd(), "apps", "ios-helper"),
@@ -88,16 +72,14 @@ export async function resolveHelperRootDir(deps: SimulatorBuildDeps): Promise<st
       // Continue searching
     }
   }
-  throw DeviceError.command(
-    "Could not locate apps/ios-helper/scripts/build-simulator.sh.",
-  );
+  throw DeviceError.command("Could not locate apps/ios-helper/scripts/build-simulator.sh.");
 }
 
 async function collectTrackedHelperSourceFiles(
-  deps: SimulatorBuildDeps,
+  deps: FsOps,
   helperRoot: string,
 ): Promise<string[]> {
-  const trackedExts = [".swift", ".h", ".m", ".plist", ".pbxproj"];
+  const trackedExts = [".swift", ".h", ".m", ".plist", ".pbxproj", ".strings"];
   const relSet = new Set<string>();
 
   const walkDir = async (dirPath: string): Promise<void> => {
@@ -107,8 +89,7 @@ async function collectTrackedHelperSourceFiles(
     } catch {
       return;
     }
-    entries = [...entries].sort();
-    for (const name of entries) {
+    for (const name of [...entries].sort()) {
       const full = path.join(dirPath, name);
       let st;
       try {
@@ -124,7 +105,6 @@ async function collectTrackedHelperSourceFiles(
     }
   };
 
-  await walkDir(path.join(helperRoot, "Host"));
   await walkDir(path.join(helperRoot, "Runner"));
   await walkDir(path.join(helperRoot, "Packages", "TeaIosCore", "Sources"));
 
@@ -139,11 +119,11 @@ async function collectTrackedHelperSourceFiles(
       "TeaHelperUITests.xcscheme",
     ),
     path.join(helperRoot, "scripts", "ensure-wda.sh"),
+    path.join(helperRoot, "scripts", "localize-runner.sh"),
   ];
   for (const full of fixedFiles) {
     try {
-      const st = await deps.stat(full);
-      if (st.isFile()) {
+      if ((await deps.stat(full)).isFile()) {
         relSet.add(path.relative(helperRoot, full).split(path.sep).join("/"));
       }
     } catch {
@@ -154,10 +134,7 @@ async function collectTrackedHelperSourceFiles(
   return [...relSet].sort();
 }
 
-async function computeHelperSourceHash(
-  deps: SimulatorBuildDeps,
-  helperRoot: string,
-): Promise<string> {
+async function computeHelperSourceHash(deps: FsOps, helperRoot: string): Promise<string> {
   const relFiles = await collectTrackedHelperSourceFiles(deps, helperRoot);
   const hash = createHash("sha256");
   for (const rel of relFiles) {
@@ -187,7 +164,7 @@ export async function resolveSimulatorCacheDir(
   let version = defaultVersion;
   try {
     const plistRaw = asTextOutput(
-      await deps.readFile(path.join(helperRoot, "Host", "Info.plist"), "utf8"),
+      await deps.readFile(path.join(helperRoot, "Runner", "Info.plist"), "utf8"),
     );
     version = parsePlistShortVersion(plistRaw) ?? defaultVersion;
   } catch {
@@ -200,18 +177,14 @@ export async function resolveSimulatorCacheDir(
       timeout: 10_000,
       signal,
     });
-    if (verOut.success) {
-      xcodeTag = parseXcodeVersionTag(asTextOutput(verOut.stdout));
-    }
+    if (verOut.success) xcodeTag = parseXcodeVersionTag(asTextOutput(verOut.stdout));
   } catch (err) {
     if (err instanceof DeviceError && err.kind === "timeout") throw err;
   }
 
   const sourceHash = await computeHelperSourceHash(deps, helperRoot);
-  const homeDir = deps.homeDir?.() ?? os.homedir();
-
   return path.join(
-    homeDir,
+    deps.homeDir?.() ?? os.homedir(),
     ".TEA",
     "ios-helper",
     `${version}-${getArch(deps)}-${xcodeTag}-${sourceHash}`,
@@ -219,7 +192,7 @@ export async function resolveSimulatorCacheDir(
 }
 
 export async function findCachedXctestrun(
-  deps: SimulatorBuildDeps,
+  deps: Pick<FsOps, "readDir">,
   productsDir: string,
 ): Promise<string | null> {
   try {
@@ -238,7 +211,7 @@ export interface ReadySimulatorBuild {
 }
 
 async function findReadyInDir(
-  deps: SimulatorBuildDeps,
+  deps: Pick<FsOps, "readDir">,
   cacheDir: string,
 ): Promise<ReadySimulatorBuild | null> {
   const productsDir = path.join(cacheDir, "Build", "Products");
@@ -256,35 +229,14 @@ export async function findReadySimulatorXctestrun(
 ): Promise<ReadySimulatorBuild | null> {
   const env = deps.env?.() ?? process.env;
   const explicitCacheDir = env.TEA_IOS_HELPER_CACHE_DIR?.trim();
-  if (explicitCacheDir) {
-    return findReadyInDir(deps, explicitCacheDir);
-  }
+  if (explicitCacheDir) return findReadyInDir(deps, explicitCacheDir);
 
-  const homeDir = deps.homeDir?.() ?? os.homedir();
-  const releaseDir = resolvePrebuiltSimulatorReleaseDir(homeDir);
-  let checkedReleaseDir = false;
+  const releaseDir = resolvePrebuiltSimulatorReleaseDir(deps.homeDir?.() ?? os.homedir());
+  if (env.TEA_RELEASE_BASE_URL?.trim()) return findReadyInDir(deps, releaseDir);
 
-  if (env.TEA_RELEASE_BASE_URL?.trim()) {
-    checkedReleaseDir = true;
-    const releaseHit = await findReadyInDir(deps, releaseDir);
-    if (releaseHit) return releaseHit;
-  }
-
-  let helperRoot: string | null = null;
-  try {
-    helperRoot = await resolveHelperRootDir(deps);
-  } catch {
-    helperRoot = null;
-  }
-
+  const helperRoot = await resolveHelperRootDir(deps).catch(() => null);
   if (helperRoot) {
-    const cacheDir = await resolveSimulatorCacheDir(deps, helperRoot, signal);
-    const localHit = await findReadyInDir(deps, cacheDir);
-    if (localHit) return localHit;
+    return findReadyInDir(deps, await resolveSimulatorCacheDir(deps, helperRoot, signal));
   }
-
-  if (!checkedReleaseDir) {
-    return findReadyInDir(deps, releaseDir);
-  }
-  return null;
+  return findReadyInDir(deps, releaseDir);
 }

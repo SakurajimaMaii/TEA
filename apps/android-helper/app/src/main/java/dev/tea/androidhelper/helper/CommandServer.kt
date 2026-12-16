@@ -1,8 +1,8 @@
 package dev.tea.androidhelper.helper
 
 import android.util.Log
-import dev.tea.androidhelper.helper.protocol.CommandResult
 import dev.tea.androidhelper.helper.protocol.AppsResponse
+import dev.tea.androidhelper.helper.protocol.CommandResult
 import dev.tea.androidhelper.helper.protocol.ErrorCode
 import dev.tea.androidhelper.helper.protocol.ErrorInfo
 import dev.tea.androidhelper.helper.protocol.ErrorResponse
@@ -38,6 +38,11 @@ import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
 import java.net.BindException
 
+/** Single dispatch entry for the helper command set. */
+fun interface CommandExecutor {
+    suspend fun execute(command: HelperCommand): CommandResult
+}
+
 /** Loopback-only server (Ktor + CIO), bound to 127.0.0.1; requires the pushed token. */
 class CommandServer(
     private val port: Int,
@@ -63,8 +68,7 @@ class CommandServer(
     }
 
     private fun runStartLoop() {
-        // A reinstall can leave the previous process holding the port for a moment. Waiting for
-        // it (off the main thread) is much kinder than crashing the whole app on BindException.
+        // A reinstall can leave the previous process holding the port briefly; retry off main thread.
         try {
             for (attempt in 1..15) {
                 if (synchronized(lock) { stopped }) return
@@ -75,9 +79,7 @@ class CommandServer(
                     }
                     server.start(wait = false)
                     val shouldStop = synchronized(lock) {
-                        if (stopped) {
-                            true
-                        } else {
+                        if (stopped) true else {
                             engine = server
                             false
                         }
@@ -90,46 +92,33 @@ class CommandServer(
                     return
                 } catch (t: Throwable) {
                     stopEngineQuietly(server)
-                    if (isBindException(t)) {
-                        if (attempt < 15) {
-                            Log.w(HelperAccessibilityService.TAG, "port $port busy (attempt $attempt); waiting")
-                            if (synchronized(lock) { stopped }) return
-                            try {
-                                Thread.sleep(400)
-                            } catch (_: InterruptedException) {
-                                return
-                            }
-                            continue
+                    if (generateSequence(t) { it.cause }.any { it is BindException } && attempt < 15) {
+                        Log.w(HelperAccessibilityService.TAG, "port $port busy (attempt $attempt); waiting")
+                        if (synchronized(lock) { stopped }) return
+                        try {
+                            Thread.sleep(400)
+                        } catch (_: InterruptedException) {
+                            return
                         }
-                        Log.e(HelperAccessibilityService.TAG, "command server could not bind port $port", t)
-                        return
+                        continue
                     }
-                    Log.e(HelperAccessibilityService.TAG, "command server failed to start", t)
+                    Log.e(HelperAccessibilityService.TAG, "command server failed to start on port $port", t)
                     return
                 }
             }
-            Log.e(HelperAccessibilityService.TAG, "command server could not bind port $port")
         } finally {
             synchronized(lock) {
-                if (starterThread === Thread.currentThread()) {
-                    starterThread = null
-                }
+                if (starterThread === Thread.currentThread()) starterThread = null
             }
         }
     }
-
-    private fun isBindException(t: Throwable): Boolean =
-        generateSequence(t) { it.cause }.any { it is BindException }
 
     private fun stopEngineQuietly(
         server: EmbeddedServer<*, *>?,
         gracePeriodMillis: Long = 500,
         timeoutMillis: Long = 1000,
     ) {
-        try {
-            server?.stop(gracePeriodMillis, timeoutMillis)
-        } catch (_: Throwable) {
-        }
+        runCatching { server?.stop(gracePeriodMillis, timeoutMillis) }
     }
 
     fun stop(gracePeriodMillis: Long = 500, timeoutMillis: Long = 1000) {
@@ -154,33 +143,30 @@ class CommandServer(
 }
 
 /**
- * The helper HTTP application module: plugins + routing, nothing else.
- * Kept as a plain [Application] extension so tests can mount it via `testApplication`.
+ * Helper HTTP module (plugins + routing), kept as an [Application] extension for `testApplication`.
  *
- * Routes are a thin layer: receive -> command -> [CommandExecutor] -> respond.
- *
- *   GET  /ping                     -> health + live display geometry (no auth)
+ *   GET  /ping                     -> health + clock + live display geometry (no auth)
  *   GET  /tree[?system=1]          -> compact accessibility hierarchy text
  *   GET  /screenshot[?quality=]    -> original-size JPEG (full display)
- *   GET  /apps -> all visible installed applications with labels, without filtering or truncation
- *   GET  /state -> helper clock, keyboard visibility, and drained transient events
+ *   GET  /apps                     -> all visible installed applications with labels
+ *   GET  /state                    -> helper clock, keyboard visibility, and drained transient events
  *   POST /landing                  -> session-end cleanup
  *   POST /action_boundary          -> mark host-dispatched action boundary for wait_transient
- *   POST /click_element           -> fresh selector lookup + tap
- *   POST /click_screen            -> explicit screen-coordinate tap or long-press
- *   POST /long_press_element      -> fresh selector lookup + long-press
- *   POST /find_elements           -> compact tree snippets for selector matches
- *   POST /swipe  {x1,y1,x2,y2,duration?} -> two-point swipe in pixels
- *   POST /text   {text,append?}    -> set or append text on the currently focused editable field via accessibility
- *   POST /clipboard {text}         -> stage plain text onto the device clipboard
- *   POST /wait_transient {text,match_mode?,timeout_ms?} -> event-driven wait for toast/notification
- *   POST /key    {key}             -> home|back|recents|notifications
- *   POST /double_tap {x,y} /drag {x1,y1,x2,y2,duration?} /pinch {scale,x?,y?,duration?}
+ *   POST /click_element            -> fresh selector lookup + tap
+ *   POST /click_screen             -> explicit screen-coordinate tap or long-press
+ *   POST /long_press_element       -> fresh selector lookup + long-press
+ *   POST /find_elements            -> compact tree snippets for selector matches
+ *   POST /swipe                    -> two-point swipe in pixels
+ *   POST /text                     -> set or append text on the focused editable field
+ *   POST /clipboard                -> stage plain text onto the device clipboard
+ *   POST /wait_transient           -> event-driven wait for toast/notification
+ *   POST /key                      -> home|back|recents|notifications (optional count)
  */
 fun Application.helperApi(
     executor: CommandExecutor,
     readDisplayGeometry: () -> DisplayGeometry? = { null },
     onHostActivity: () -> Unit = {},
+    nowEpochMs: () -> Long = System::currentTimeMillis,
 ) {
     install(ContentNegotiation) {
         json(HelperJson)
@@ -220,6 +206,7 @@ fun Application.helperApi(
             call.respond(
                 PingResponse(
                     tokenSet = TokenStore.isSet,
+                    nowEpochMs = nowEpochMs(),
                     width = geometry?.width,
                     height = geometry?.height,
                     rotation = geometry?.rotation,
@@ -229,36 +216,25 @@ fun Application.helperApi(
 
         get("/tree") {
             call.authed(onHostActivity) {
-                val q = call.request.queryParameters
-                val system = q["system"]?.let { it == "1" || it.equals("true", true) } ?: false
+                val system = call.request.queryParameters["system"]
+                    ?.let { it == "1" || it.equals("true", true) } ?: false
                 call.respondResult(executor.execute(HelperCommand.DumpTree(includeSystem = system)))
             }
         }
 
         get("/screenshot") {
             call.authed(onHostActivity) {
-                val q = call.request.queryParameters
-                val quality = (q["quality"]?.toIntOrNull() ?: 82).coerceIn(1, 100)
-                call.respondResult(
-                    executor.execute(
-                        HelperCommand.Screenshot(
-                            quality = quality,
-                        ),
-                    ),
-                )
+                val quality = (call.request.queryParameters["quality"]?.toIntOrNull() ?: 82).coerceIn(1, 100)
+                call.respondResult(executor.execute(HelperCommand.Screenshot(quality = quality)))
             }
         }
 
         get("/apps") {
-            call.authed(onHostActivity) {
-                call.respondResult(executor.execute(HelperCommand.ListApps))
-            }
+            call.authed(onHostActivity) { call.respondResult(executor.execute(HelperCommand.ListApps)) }
         }
 
         get("/state") {
-            call.authed(onHostActivity) {
-                call.respondResult(executor.execute(HelperCommand.PollState))
-            }
+            call.authed(onHostActivity) { call.respondResult(executor.execute(HelperCommand.PollState)) }
         }
 
         post("/landing") {
@@ -269,81 +245,43 @@ fun Application.helperApi(
         }
 
         post("/action_boundary") {
-            call.authed(onHostActivity) {
-                call.respondResult(executor.execute(HelperCommand.MarkActionBoundary))
-            }
+            call.authed(onHostActivity) { call.respondResult(executor.execute(HelperCommand.MarkActionBoundary)) }
         }
 
         post("/click_element") {
-            call.authed(onHostActivity) {
-                call.respondResult(executor.execute(call.receive<HelperCommand.ClickElement>()))
-            }
+            call.authed(onHostActivity) { call.respondResult(executor.execute(call.receive<HelperCommand.ClickElement>())) }
         }
 
         post("/click_screen") {
-            call.authed(onHostActivity) {
-                call.respondResult(executor.execute(call.receive<HelperCommand.ClickScreen>()))
-            }
+            call.authed(onHostActivity) { call.respondResult(executor.execute(call.receive<HelperCommand.ClickScreen>())) }
         }
 
         post("/long_press_element") {
-            call.authed(onHostActivity) {
-                call.respondResult(executor.execute(call.receive<HelperCommand.LongPressElement>()))
-            }
+            call.authed(onHostActivity) { call.respondResult(executor.execute(call.receive<HelperCommand.LongPressElement>())) }
         }
 
         post("/find_elements") {
-            call.authed(onHostActivity) {
-                call.respondResult(executor.execute(call.receive<HelperCommand.FindElements>()))
-            }
+            call.authed(onHostActivity) { call.respondResult(executor.execute(call.receive<HelperCommand.FindElements>())) }
         }
 
         post("/swipe") {
-            call.authed(onHostActivity) {
-                call.respondResult(executor.execute(call.receive<HelperCommand.Swipe>()))
-            }
+            call.authed(onHostActivity) { call.respondResult(executor.execute(call.receive<HelperCommand.Swipe>())) }
         }
 
         post("/text") {
-            call.authed(onHostActivity) {
-                call.respondResult(executor.execute(call.receive<HelperCommand.SetText>()))
-            }
+            call.authed(onHostActivity) { call.respondResult(executor.execute(call.receive<HelperCommand.SetText>())) }
         }
 
         post("/key") {
-            call.authed(onHostActivity) {
-                call.respondResult(executor.execute(call.receive<HelperCommand.KeyPress>()))
-            }
-        }
-
-        post("/double_tap") {
-            call.authed(onHostActivity) {
-                call.respondResult(executor.execute(call.receive<HelperCommand.DoubleTap>()))
-            }
-        }
-
-        post("/drag") {
-            call.authed(onHostActivity) {
-                call.respondResult(executor.execute(call.receive<HelperCommand.Drag>()))
-            }
-        }
-
-        post("/pinch") {
-            call.authed(onHostActivity) {
-                call.respondResult(executor.execute(call.receive<HelperCommand.Pinch>()))
-            }
+            call.authed(onHostActivity) { call.respondResult(executor.execute(call.receive<HelperCommand.KeyPress>())) }
         }
 
         post("/clipboard") {
-            call.authed(onHostActivity) {
-                call.respondResult(executor.execute(call.receive<HelperCommand.SetClipboard>()))
-            }
+            call.authed(onHostActivity) { call.respondResult(executor.execute(call.receive<HelperCommand.SetClipboard>())) }
         }
 
         post("/wait_transient") {
-            call.authed(onHostActivity) {
-                call.respondResult(executor.execute(call.receive<HelperCommand.WaitTransient>()))
-            }
+            call.authed(onHostActivity) { call.respondResult(executor.execute(call.receive<HelperCommand.WaitTransient>())) }
         }
     }
 }
@@ -360,7 +298,7 @@ private suspend fun ApplicationCall.authed(
                 "-a dev.tea.androidhelper.SET_TOKEN --es token <hex>",
         )
     }
-    val supplied = request.headers["X-Tea-Token"] ?: request.queryParameters["token"]
+    val supplied = request.headers["X-Tea-Token"]
     if (supplied != expected) {
         throw HelperCommandException(ErrorCode.UNAUTHORIZED, "token mismatch (caller stale or cleared)")
     }

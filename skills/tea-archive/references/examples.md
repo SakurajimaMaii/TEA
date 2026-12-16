@@ -1,19 +1,20 @@
-# 页面与功能档案完整示例
+# 页面、功能与领域档案完整示例
 
-本文件提供各类页面（`layout`、`branch`、`modal`、常规 `page`、`external`）与页面依附功能（`features/*.md`）的完整写作与 HTML 线框示范；字段契约与校验规则见 [app-map.md](app-map.md)。以下应用、页面与控件标识均为通用示例。
+本文件提供各类页面（`layout`、`branch`、`modal`、常规 `page`、`external`）、页面依附功能（`features/*.md`）与领域契约（`domain/glossary.md`、`domain/rules.md`）的完整写作与 HTML 线框示范；字段契约与校验规则见 [app-map.md](app-map.md)。以下应用、页面、术语与控件标识均为通用示例。
 
 ## 目录
 
-1. [框架容器：`pages/主页.md`（`route: layout`）](#1-框架容器示例pages主页mdroute-layout)
-2. [分支与局部模态：`pages/主页/我的.md`（`route: branch`）与 `pages/主页/我的/侧边菜单.md`（`route: modal`）](#2-分支与局部模态示例pages主页我的mdroute-branch与-pages主页我的侧边菜单mdroute-modal)
-3. [常规页面与外部边界：`pages/编辑资料.md`（省略 `route`）与 `pages/外部协议页.md`（`route: external`）](#3-常规页面与外部边界示例pages编辑资料md省略-route与-pages外部协议页mdroute-external)
-4. [页面依附功能：`features/筛选面板.md`（`kind: panel`）与 `features/快捷工具悬浮层.md`（`kind: overlay`）](#4-页面依附功能示例featuresmd-单向挂载叶子)
+1. [`pages/主页.md`（`route: layout`）](#1-pages主页mdroute-layout)
+2. [`pages/主页/我的.md` 与 `pages/主页/我的/侧边菜单.md`](#2-pages主页我的md-与-pages主页我的侧边菜单md)
+3. [`pages/编辑资料.md` 与 `pages/外部协议页.md`](#3-pages编辑资料md-与-pages外部协议页md)
+4. [`features/筛选面板.md` 与 `features/快捷工具悬浮层.md`](#4-features筛选面板md-与-features快捷工具悬浮层md)
+5. [`domain/glossary.md` 与 `domain/rules.md`](#5-domainglossarymd-与-domainrulesmd)
 
 ---
 
-### 1. 框架容器示例：`pages/主页.md`（`route: layout`）
+### 1. `pages/主页.md`（`route: layout`）
 
-（注：「启动与登录 → 主页」属于前后流程跳转，写在 `pages/启动与登录.md` 的 `## 页面跳转` 中；`主页` 承载多个同级 `branch` 子路由，因此在 YAML 声明 `route: layout`。）
+（注：「启动与登录 → 主页」属于前后流程跳转，写在 `pages/启动与登录.md` 的 `## Navigation` 中；`主页` 承载多个同级 `branch` 子路由，因此在 YAML 声明 `route: layout`。）
 
 ````markdown
 ---
@@ -26,13 +27,13 @@ source_run: runs/2026-11-30-a3f27c91bd
 
 登录后应用主框架，顶部展示全局搜索与状态入口，中部为可切换的内容承载区，底部固定主导航 Tab。
 
-## 参考截图
+## Reference Screenshots
 
 ![[screenshots/主页-发现.jpg]]
 
 仅供参考，展示主框架、顶部分栏与底部 Tab 外观（已登录态）。
 
-## UI 示意
+## UI Layout
 
 <div style="max-width:420px;padding:14px;border:1px solid #777;border-radius:12px;background:#fff;color:#222;font-size:13px;">
   <!-- 顶部全局栏 -->
@@ -67,12 +68,12 @@ source_run: runs/2026-11-30-a3f27c91bd
   </div>
 </div>
 
-## 页面功能
+## Capabilities
 
 - **底部导航切换**：点击底部标签在对应 `branch` 子路由间原位切换（引擎会沿 `layout` 自动合成 `branch` 间 1 跳 `lateral` 横向切换边）。
 - **顶部全局搜索入口**：搜索框位于主框架顶栏，点击后整屏跳转至顶层全局页 [[pages/搜索页]]。
 
-## 页面跳转
+## Navigation
 
 - [[pages/主页/发现]]：点击底部导航「发现」（`matchText: "发现", matchMode: "exact"`）。
 - [[pages/主页/我的]]：点击底部导航「我的」（`matchText: "我的", matchMode: "exact"`）。
@@ -82,7 +83,7 @@ source_run: runs/2026-11-30-a3f27c91bd
 
 ---
 
-### 2. 分支与局部模态示例：`pages/主页/我的.md`（`route: branch`）与 `pages/主页/我的/侧边菜单.md`（`route: modal`）
+### 2. `pages/主页/我的.md` 与 `pages/主页/我的/侧边菜单.md`
 
 （`pages/主页/我的.md` 直接位于 `route: layout` 的 `pages/主页/` 目录下，可继续建 `pages/主页/我的/` 挂下钻页或局部模态；`侧边菜单.md` 声明 `route: modal` 与 `back_action`，自动生成 `侧边菜单 -> 我的` 的 `back` 返回边。）
 
@@ -102,13 +103,13 @@ source_run: runs/2026-11-30-a3f27c91bd
 
 「主页」下的「我的」分支页，展示个人资料摘要、资产/互动计数、快捷工具行与设置入口。
 
-## 参考截图
+## Reference Screenshots
 
 ![[screenshots/我的.jpg]]
 
 仅供参考（已登录态）。
 
-## UI 示意
+## UI Layout
 
 <div style="max-width:420px;padding:14px;border:1px solid #777;border-radius:12px;background:#fff;color:#222;font-size:13px;">
   <!-- 顶部栏 -->
@@ -152,12 +153,12 @@ source_run: runs/2026-11-30-a3f27c91bd
   </div>
 </div>
 
-## 页面功能
+## Capabilities
 
 - **资料摘要与账号状态**：展示当前用户的资料概览及关注、粉丝、获赞等动态计数槽位（随账号变化，不固化具体数值）；未填写签名时显示引导文案。
 - **业务入口分发**：顶栏右侧「菜单」唤出 [[pages/主页/我的/侧边菜单]]；点击「编辑资料」进入个人资料编辑页；分组列表进入下级设置与账户服务页。
 
-## 页面跳转
+## Navigation
 
 - [[pages/主页/我的/侧边菜单]]：点击右上角「菜单」图标（`matchId: "com.example.app:id/btn_menu"`）。
 - [[pages/编辑资料]]：点击资料卡右侧「编辑资料」（`matchText: "编辑资料", matchMode: "exact"`）。
@@ -180,13 +181,13 @@ source_run: runs/2026-11-30-a3f27c91bd
 
 从「我的」右上角触发的右侧滑出抽屉（局部模态），聚合设置与快捷搜索入口。
 
-## 参考截图
+## Reference Screenshots
 
 ![[screenshots/侧边菜单.jpg]]
 
 仅供参考，用于快速了解抽屉覆盖范围与入口排布。
 
-## UI 示意
+## UI Layout
 
 <div style="max-width:420px;display:flex;border:1px solid #777;border-radius:12px;overflow:hidden;background:#fff;color:#222;font-size:13px;">
   <!-- 左侧半透明遮罩 -->
@@ -203,12 +204,12 @@ source_run: runs/2026-11-30-a3f27c91bd
   </div>
 </div>
 
-## 页面功能
+## Capabilities
 
 - **抽屉生命周期**：覆盖在当前分支页之上展示当前账户摘要与快捷入口，关闭后原地恢复来源页状态。
 - **未测入口**：「帮助与反馈」仅见入口但尚未展开交互，归入 `unexplored`。
 
-## 页面跳转
+## Navigation
 
 - [[pages/主页/我的/设置]]：点击「设置」（`matchText: "设置", matchMode: "exact"`）。
 - [[pages/搜索页]]：点击顶部全局搜索快捷按钮（`matchLabel: "搜索"`）。
@@ -216,7 +217,7 @@ source_run: runs/2026-11-30-a3f27c91bd
 
 ---
 
-### 3. 常规页面与外部边界示例：`pages/编辑资料.md`（省略 `route`）与 `pages/外部协议页.md`（`route: external`）
+### 3. `pages/编辑资料.md` 与 `pages/外部协议页.md`
 
 ````markdown
 ---
@@ -231,13 +232,13 @@ source_run: runs/2026-11-30-a3f27c91bd
 
 用于修改用户头像、昵称与个人简介。
 
-## 参考截图
+## Reference Screenshots
 
 ![[screenshots/编辑资料.jpg]]
 
 仅供参考。
 
-## UI 示意
+## UI Layout
 
 <div style="max-width:420px;padding:14px;border:1px solid #777;border-radius:12px;background:#fff;color:#222;font-size:13px;">
   <!-- 顶部栏 -->
@@ -267,16 +268,16 @@ source_run: runs/2026-11-30-a3f27c91bd
   </div>
 </div>
 
-## 页面功能
+## Capabilities
 
 - **可编辑字段与只读字段**：支持更换头像（交互规则见 [[features/更换头像]]）、修改昵称与个人简介；用户 ID 为系统固定只读标识，不可编辑，仅支持复制。
 - **保存与放弃规则**：修改字段后必须点击右上角「保存」才提交生效；未保存直接返回则保留原值。
 
-## 测试注意
+## Interaction Constraints
 
 - 软键盘弹起时可能遮挡页面底部行，输入完成后先收起键盘再点击右上角「保存」或核对底部字段。
 
-## 页面跳转
+## Navigation
 
 - （暂无新增下级路由页面。）
 ````
@@ -298,9 +299,9 @@ source_run: runs/2026-11-30-a3f27c91bd
 
 ---
 
-### 4. 页面依附功能示例（`features/*.md` 单向挂载叶子）
+### 4. `features/筛选面板.md` 与 `features/快捷工具悬浮层.md`
 
-功能文档专门记录依附在某宿主页上的复杂面板、固定功能分区或局部浮层（必须声明 `updated_at` 与 `source_run`；可按需声明 `kind`、`trigger`、`dismiss`，严禁声明 `route` / `back_action`，**严禁反写指向 `pages/**` 的非嵌入 `[[pages/...]]` 链接**；跨页跳转一律写在宿主页 `pages/*.md` 的 `## 页面跳转`）：
+功能文档专门记录依附在某宿主页上的复杂面板、固定功能分区或局部浮层（必须声明 `updated_at` 与 `source_run`；可按需声明 `kind`、`trigger`、`dismiss`，严禁声明 `route` / `back_action`，**严禁反写指向 `pages/**` 的非嵌入 `[[pages/...]]` 链接**；跨页跳转一律写在宿主页 `pages/*.md` 的 `## Navigation`）：
 
 ````markdown
 ---
@@ -313,13 +314,13 @@ source_run: runs/2026-11-30-a3f27c91bd
 
 # 筛选面板
 
-所属页面：发现（由宿主页「## 页面功能」单向挂载）。
+所属页面：发现（由宿主页「## Capabilities」单向挂载）。
 
-## 参考截图
+## Reference Screenshots
 
 ![[screenshots/筛选面板.jpg]]
 
-## UI 示意
+## UI Layout
 
 <div style="max-width:420px;padding:14px;border:1px solid #777;border-radius:10px;background:#fff;color:#222;font-size:13px;">
   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
@@ -344,7 +345,7 @@ source_run: runs/2026-11-30-a3f27c91bd
   </div>
 </div>
 
-## 功能规则
+## Behavior
 
 - **重置 vs 确认筛选**：多条件组合选择后必须点击「确认筛选」才会刷新列表；点击「重置」只清空草稿条件，不立即关闭面板。
 ````
@@ -352,7 +353,7 @@ source_run: runs/2026-11-30-a3f27c91bd
 ````markdown
 ---
 kind: overlay
-trigger: 点击房主互动页底栏「更多」或长按工具入口触发
+trigger: 点击视频播放页底栏「更多」或长按工具入口触发
 dismiss: 点击右上角关闭或按系统返回收起
 updated_at: 2026-11-30
 source_run: runs/2026-11-30-a3f27c91bd
@@ -360,9 +361,9 @@ source_run: runs/2026-11-30-a3f27c91bd
 
 # 快捷工具悬浮层
 
-所属页面：房主互动页（底部图标栏可横向滑动，左滑容器可展开右侧隐藏按钮，留意 `clipped=right` / `... off-screen right` 注解）。
+所属页面：视频播放页（底部图标栏可横向滑动，左滑容器可展开右侧隐藏按钮，留意 `clipped=right` / `... off-screen right` 注解）。
 
-## UI 示意
+## UI Layout
 
 <div style="max-width:420px;padding:12px;border:1px solid #777;border-radius:10px;background:#fff;color:#222;font-size:13px;">
   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
@@ -377,7 +378,52 @@ source_run: runs/2026-11-30-a3f27c91bd
   </div>
 </div>
 
-## 功能规则
+## Behavior
 
 - **横向工具栏滚动**：工具按钮超过首屏宽度时，底部容器可横向左滑展开隐藏项；部分功能点击后直接切换本页状态，不触发跨页跳转。
+````
+
+---
+
+### 5. `domain/glossary.md` 与 `domain/rules.md`
+
+领域文档按需懒创建（首条专有术语或跨页业务规则定稿时再落盘），无需 `updated_at` / `source_run` YAML 头部，禁止声明 `route` / `back_action` / `kind` / `trigger` / `dismiss`，不混入 UI 控件细节或日期日记体：
+
+````markdown
+# 示例应用
+
+电商交易与履约核心业务术语。
+
+## Language
+
+**Order**:
+A confirmed purchase request placed by a **Customer** for one or more items.
+_UI_: Order, My Orders
+_Avoid_: Purchase, Transaction
+
+**Invoice**:
+A payment request for an **Order**, sent to its **Customer** after delivery.
+_UI_: Invoice
+_Avoid_: Bill, Receipt
+
+**Customer**:
+A person or organization that places an **Order**.
+_UI_: Member
+_Avoid_: Client, Buyer, Account
+````
+
+````markdown
+# 领域规则与红线
+
+仅记录跨页面、长期成立的声明式业务契约与安全边界；规则变化就地修订，失效即删。
+
+## Invariants
+
+- **订单取消边界**：仅未进入履约阶段的 **Order** 允许用户直接取消；已出库后只能走售后退单流程。
+- **账单生成时机**：仅在 **Order** 完成签收后生成对应 **Invoice**，取消订单不产生账单。
+
+## Roles & Guardrails
+
+- **账号角色边界**：普通会员（`credentials.yaml#/example_qa/accounts/member`）仅可管理本人 **Order**；管理员账号（`credentials.yaml#/example_qa/accounts/admin`）才具备退款审批权限。
+- **不可逆操作禁区**：未经用户当轮明确放行，严禁触发真实扣款、永久删除业务数据或注销账号。
 ````

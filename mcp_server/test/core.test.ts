@@ -2,13 +2,16 @@ import { describe, expect, it } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { apkVersion, apkVersionInfo, resolveAdb, resolveApk } from "../src/config.js";
+import { apkVersionInfo, resolveAdb, resolveApk } from "../src/device/android-config.js";
 import { errorDetail } from "../src/failure.js";
-import { computePerformBudgetMs, responseError } from "../src/device/helper-http.js";
+import {
+  computePerformBudgetMs,
+  requestHelperTextWithResponse,
+  responseError,
+} from "../src/device/helper-http.js";
 import { SERVER_INSTRUCTIONS, buildApiReference } from "../src/guidance.js";
 import { formatDelaySec } from "../src/kernel.js";
 import { TeaServer } from "../src/server.js";
-import { ObservationState } from "../src/observation.js";
 import {
   OpenUrlParamsSchema,
   PressKeyParamsSchema,
@@ -29,6 +32,7 @@ import {
   TargetPlatform,
   emptyEnvBaseline,
   emptyUiSignals,
+  foregroundHeader,
   helperSetupRequiredError,
   isIosPlatform,
   normalizeOsFamily,
@@ -48,7 +52,6 @@ import {
   formatRunTimelineEntry,
   formatTimelineDelta,
   mergeAndDedupe,
-  resolveTimelineAnchorMs,
   shortenActivityName,
   sortRunTimelineEntries,
 } from "../src/timeline.js";
@@ -156,9 +159,20 @@ describe("core stateless utilities", () => {
     expect(httpLockedFallback?.code).toBe("device_locked");
     expect(httpLockedFallback?.message).toBe("The device screen is locked.");
 
-    const timedOut = errorDetail({ code: "timeout", message: "too slow" }, "uiTree");
-    expect(timedOut).toContain("timeline:");
-    expect(timedOut).not.toContain("readTimeline");
+    const actionTimedOut = errorDetail({ code: "timeout", message: "too slow" }, "click");
+    expect(actionTimedOut).toContain("timeline:");
+    expect(actionTimedOut).not.toContain("readTimeline");
+
+    const preflightTimedOut = errorDetail(
+      { code: "timeout", message: "Command xcrun simctl list timed out after 20000 ms." },
+      "preflight",
+    );
+    expect(preflightTimedOut).toContain("retry `preflight`");
+    expect(preflightTimedOut).not.toContain("tea.uiTree()");
+
+    const readTimedOut = errorDetail({ code: "timeout", message: "too slow" }, "uiTree");
+    expect(readTimedOut).toContain("retry this read in the same script");
+    expect(readTimedOut).not.toContain("before repeating any action");
 
     const httpTimeout = responseError(
       408,
@@ -171,7 +185,19 @@ describe("core stateless utilities", () => {
     const httpTimeoutEmpty = responseError(408, "");
     expect(httpTimeoutEmpty?.kind).toBe("timeout");
     expect(httpTimeoutEmpty?.code).toBe("timeout");
-    expect(httpTimeoutEmpty?.message).toBe("The device operation timed out.");
+    expect(httpTimeoutEmpty?.message).toContain("timed out");
+
+    const http504Timeout = responseError(
+      504,
+      JSON.stringify({ ok: false, error: { code: "timeout", message: "gateway snapshot timed out" } }),
+    );
+    expect(http504Timeout?.kind).toBe("timeout");
+    expect(http504Timeout?.code).toBe("timeout");
+    expect(http504Timeout?.message).toBe("gateway snapshot timed out");
+
+    const http504Empty = responseError(504, "");
+    expect(http504Empty?.kind).toBe("timeout");
+    expect(http504Empty?.code).toBe("timeout");
 
     const bodyTimeout = responseError(
       200,
@@ -305,7 +331,7 @@ describe("core stateless utilities", () => {
     expect(buf.since(251).events).toHaveLength(0);
   });
 
-  it("tracks display geometry from compact tree headers and ObservationState", () => {
+  it("tracks display geometry from compact tree headers", () => {
     expect(parseCompactTreeDimensions("[1080x2400 rotation=0]\n- TextView text=\"Ok\"")).toEqual({
       width: 1080,
       height: 2400,
@@ -315,15 +341,6 @@ describe("core stateless utilities", () => {
     expect(noRotDims).toEqual({ width: 1179, height: 2556 });
     expect(noRotDims && "rotation" in noRotDims).toBe(false);
     expect(parseCompactTreeDimensions("invalid")).toBeNull();
-
-    const obs = new ObservationState();
-    expect(obs.geometry).toBeNull();
-    obs.recordGeometry(1268, 2756);
-    expect(obs.geometry).toEqual({ width: 1268, height: 2756 });
-    obs.recordGeometry(0, 100);
-    expect(obs.geometry).toEqual({ width: 1268, height: 2756 });
-    obs.clearGeometry();
-    expect(obs.geometry).toBeNull();
   });
 
   it("validates portable regex subset, strict camelCase selectors, and unknown option rejection", () => {
@@ -495,7 +512,8 @@ describe("core stateless utilities", () => {
     expect(events[4]!.pkg).toBe("com.third.party");
     expect(events[5]!.pkg).toBe("com.third.party");
 
-    // Verify multiline inspect entry uses TIMELINE_CONTENT_INDENT (32 spaces) on continuation lines
+    // Verify multiline inspect entry uses compact TIMELINE_CONTENT_INDENT (2 spaces) on continuation lines
+    expect(TIMELINE_CONTENT_INDENT).toBe("  ");
     const multiRendered = formatRunTimelineEntry("+0.5s", {
       kind: "inspect",
       epochMs: anchor + 500,
@@ -503,7 +521,7 @@ describe("core stateless utilities", () => {
       text: "line1\nline2\nline3",
     });
     expect(multiRendered).toBe(
-      `   +0.5s  inspect               line1\n${TIMELINE_CONTENT_INDENT}line2\n${TIMELINE_CONTENT_INDENT}line3`,
+      `   +0.5s  inspect               line1\n  line2\n  line3`,
     );
 
     // Verify no 40-event cap
@@ -526,12 +544,8 @@ describe("core stateless utilities", () => {
       { kind: "device", epochMs: events[1]!.epochMs, orderSeq: 101, event: events[1]! },
       { kind: "action", epochMs: anchor + 400, orderSeq: 5, label: 'click(text="Missing")', ok: false, errorCode: "element_not_found", durationMs: 1500 },
     ]);
-    // Anchor stays strictly at runStartEpochMs (anchor) so script calls before the first action
-    // are monotonically >= +0.0s, while pre-run passive device events still show negative offsets.
-    const tlAnchor = resolveTimelineAnchorMs(unified, anchor);
-    expect(tlAnchor).toBe(anchor);
     const rendered = unified
-      .map((e) => formatRunTimelineEntry(formatTimelineDelta(tlAnchor, e.epochMs), e))
+      .map((e) => formatRunTimelineEntry(formatTimelineDelta(anchor, e.epochMs), e))
       .join("\n");
     expect(rendered).toContain("-0.2s  notification");
     expect(rendered).toContain("(heads_up)");
@@ -706,7 +720,7 @@ describe("core stateless utilities", () => {
         },
         deviceEpochMs: async () => Date.now(),
         page: async () => "com.demo/.MainActivity",
-        tree: async () => "[1080x2400 rotation=0]",
+        tree: async () => ({ tree: "[1080x2400 rotation=0]" }),
         shot: async () => ({
           bytes: Buffer.from([1]),
           meta: { width: 1, height: 1, format: "png" },
@@ -782,7 +796,7 @@ describe("core stateless utilities", () => {
       expect(seenPlatforms).toEqual(["android", "ios-simulator"]);
       expect(disposedConn).toEqual({ serial: "emu-1", token: "tok" });
 
-      sm.stop();
+      await sm.stopAsync();
 
       // Default providerFactory resolves Android, iOS Simulator & iOS Device providers and rejects unsupported platforms without leaving orphan runs/
       expect(createDefaultProvider("android")).toBeInstanceOf(AndroidProvider);
@@ -1046,14 +1060,12 @@ describe("core stateless utilities", () => {
       process.env.TEA_HELPER_APK = path.join(tmp, "does-not-exist.apk");
       expect(resolveApk()).toBeNull();
 
-      // apkVersion reads sibling output-metadata.json
-      expect(apkVersion(apkPath)).toBeNull();
+      // apkVersionInfo reads sibling output-metadata.json
       expect(apkVersionInfo(apkPath)).toBeNull();
       fs.writeFileSync(
         path.join(apkDir, "output-metadata.json"),
         JSON.stringify({ elements: [{ versionCode: 100, versionName: "1.2.3" }] }),
       );
-      expect(apkVersion(apkPath)).toBe("1.2.3");
       expect(apkVersionInfo(apkPath)).toEqual({ versionCode: 100, versionName: "1.2.3" });
 
       fs.writeFileSync(
@@ -1063,7 +1075,6 @@ describe("core stateless utilities", () => {
       expect(apkVersionInfo(apkPath)).toEqual({ versionCode: null, versionName: "1.2.4" });
 
       fs.writeFileSync(path.join(apkDir, "output-metadata.json"), "{ invalid json");
-      expect(apkVersion(apkPath)).toBeNull();
       expect(apkVersionInfo(apkPath)).toBeNull();
 
       // resolveApk falls back to bundled <packageDir>/apks/app-release.apk when workspace builds are absent
@@ -1157,7 +1168,7 @@ describe("core stateless utilities", () => {
         },
         deviceEpochMs: async () => Date.now(),
         page: async () => "com.example.App",
-        tree: async () => "[1179x2556]",
+        tree: async () => ({ tree: "[1179x2556]" }),
         shot: async () => ({
           bytes: Buffer.from([0xff, 0xd8, 0xff, 0xd9]),
           meta: { width: 1, height: 1, format: "jpeg" },
@@ -1430,25 +1441,78 @@ describe("core stateless utilities", () => {
 
       // Establish baseline orientation ("portrait") and record geometry
       await session.pollDeviceEvents();
-      session.observation.recordGeometry(1080, 2400);
-      expect(session.observation.geometry).toEqual({ width: 1080, height: 2400 });
+      session.recordGeometry(1080, 2400);
+      expect(session.geometry).toEqual({ width: 1080, height: 2400 });
+      session.recordGeometry(0, 100);
+      expect(session.geometry).toEqual({ width: 1080, height: 2400 });
 
       // Same orientation keeps cached geometry
       await session.pollDeviceEvents();
-      expect(session.observation.geometry).toEqual({ width: 1080, height: 2400 });
+      expect(session.geometry).toEqual({ width: 1080, height: 2400 });
 
       // 1. updatedEnv.orientation transition clears cached geometry even without an explicit event
       nextOrientation = "landscape";
       await session.pollDeviceEvents();
-      expect(session.observation.geometry).toBeNull();
+      expect(session.geometry).toBeNull();
 
       // 2. Explicit orientation_changed event also clears cached geometry
-      session.observation.recordGeometry(2400, 1080);
+      session.recordGeometry(2400, 1080);
       emitOrientationEvent = true;
       await session.pollDeviceEvents();
-      expect(session.observation.geometry).toBeNull();
+      expect(session.geometry).toBeNull();
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it("foregroundHeader renders null for empty/null/undefined and requestHelperTextWithResponse preserves 401 body when onUnauthorizedRetry returns false", async () => {
+    expect(foregroundHeader("android", null)).toBe("page: null");
+    expect(foregroundHeader("android", undefined)).toBe("page: null");
+    expect(foregroundHeader("android", "")).toBe("page: null");
+    expect(foregroundHeader("android", "com.demo/.Main")).toBe("page: com.demo/.Main");
+    expect(foregroundHeader("ios-simulator", null)).toBe("app: null");
+    expect(foregroundHeader("ios-simulator", "")).toBe("app: null");
+    expect(foregroundHeader("ios-simulator", "com.example.App")).toBe("app: com.example.App");
+
+    // When onUnauthorizedRetry returns false, the original 401 response body must remain readable
+    let calls = 0;
+    const noRetryErr = await requestHelperTextWithResponse({
+      baseUrl: "http://127.0.0.1:18888",
+      endpointPath: "/tree",
+      body: null,
+      budgetMs: 2_000,
+      fetchImpl: async () => {
+        calls += 1;
+        return new Response(
+          JSON.stringify({ ok: false, error: { code: "unauthorized", message: "token mismatch" } }),
+          { status: 401 },
+        );
+      },
+      onUnauthorizedRetry: async () => false,
+    }).catch((e: unknown) => e);
+    expect(calls).toBe(1);
+    expect(noRetryErr).toMatchObject({ kind: "authentication", code: "authentication_failed" });
+
+    // When onUnauthorizedRetry returns true, stale body is cancelled and request retries once
+    let retryCalls = 0;
+    const retried = await requestHelperTextWithResponse({
+      baseUrl: "http://127.0.0.1:18888",
+      endpointPath: "/tree",
+      body: null,
+      budgetMs: 2_000,
+      fetchImpl: async () => {
+        retryCalls += 1;
+        if (retryCalls === 1) {
+          return new Response(
+            JSON.stringify({ ok: false, error: { code: "unauthorized", message: "stale" } }),
+            { status: 401 },
+          );
+        }
+        return new Response("[1080x2400]", { status: 200 });
+      },
+      onUnauthorizedRetry: async () => true,
+    });
+    expect(retryCalls).toBe(2);
+    expect(retried.text).toBe("[1080x2400]");
   });
 });

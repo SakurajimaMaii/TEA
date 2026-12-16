@@ -31,35 +31,35 @@ function sampleDocs() {
     ],
     [
       "pages/主页.md",
-      `---\nroute: layout\n${PROV}\n---\n# 主页\n主容器。\n## 参考截图\n![[screenshots/main.png]]\n## UI 示意\n<div>main</div>\n## 页面功能\n- 切换 Tab\n## 页面跳转\n- [[pages/主页/发现]]：点击底栏「发现」。\n- [[pages/主页/我的]]：点击底栏「我的」。\n- [[pages/主页/搜索弹窗]]：点击顶栏搜索。\n`,
+      `---\nroute: layout\n${PROV}\n---\n# 主页\n主容器。\n## Reference Screenshots\n![[screenshots/main.png]]\n## UI Layout\n<div>main</div>\n## Capabilities\n- 切换 Tab\n## Navigation\n- [[pages/主页/发现]]：点击底栏「发现」。\n- [[pages/主页/我的]]：点击底栏「我的」。\n- [[pages/主页/搜索弹窗]]：点击顶栏搜索。\n`,
     ],
     [
       "pages/主页/发现.md",
-      `---\nroute: layout\ntags: [feed]\n${PROV}\n---\n# 发现\n发现子容器。\n## 参考截图\n![[screenshots/discover.png]]\n## UI 示意\n<div>discover</div>\n## 页面功能\n- 顶部频道切换；复杂筛选见 [[features/筛选面板]]。\n## 页面跳转\n- [[pages/主页/发现/推荐]]：点击「推荐」Tab。\n- [[pages/主页/发现/关注]]：点击「关注」Tab。\n`,
+      `---\nroute: layout\ntags: [feed]\n${PROV}\n---\n# 发现\n发现子容器。\n## Reference Screenshots\n![[screenshots/discover.png]]\n## UI Layout\n<div>discover</div>\n## Capabilities\n- 顶部频道切换；复杂筛选见 [[features/筛选面板]]。\n## Navigation\n- [[pages/主页/发现/推荐]]：点击「推荐」Tab。\n- [[pages/主页/发现/关注]]：点击「关注」Tab。\n`,
     ],
     [
       "pages/主页/发现/推荐.md",
-      `---\nroute: branch\n${PROV}\n---\n# 推荐\n推荐信息流。\n## 参考截图\n![[screenshots/rec.png]]\n## UI 示意\n<div>rec</div>\n## 页面功能\n- 刷推荐流\n## 页面跳转\n- [[pages/全局弹窗]]：点击活动浮窗。\n`,
+      `---\nroute: branch\n${PROV}\n---\n# 推荐\n推荐信息流。\n## Reference Screenshots\n![[screenshots/rec.png]]\n## UI Layout\n<div>rec</div>\n## Capabilities\n- 刷推荐流\n## Navigation\n- [[pages/全局弹窗]]：点击活动浮窗。\n`,
     ],
     [
       "pages/主页/发现/关注.md",
-      `---\nroute: branch\n${PROV}\n---\n# 关注\n关注动态。\n## 参考截图\n![[screenshots/follow.png]]\n## UI 示意\n<div>follow</div>\n## 页面功能\n- 看关注\n## 页面跳转\n- [[pages/外链页]]：点击外链卡片。\n`,
+      `---\nroute: branch\n${PROV}\n---\n# 关注\n关注动态。\n## Reference Screenshots\n![[screenshots/follow.png]]\n## UI Layout\n<div>follow</div>\n## Capabilities\n- 看关注\n## Navigation\n- [[pages/外链页]]：点击外链卡片。\n`,
     ],
     [
       "pages/主页/我的.md",
-      `---\nroute: branch\naliases: [个人中心]\n${PROV}\n---\n# 我的\n个人资料。\n## 参考截图\n![[screenshots/me.png]]\n## UI 示意\n<div>me</div>\n## 页面功能\n- 看资料；换头像见 [[features/换头像]]。\n## 页面跳转\n- [[pages/主页/我的/设置]]：点击「设置」。\n`,
+      `---\nroute: branch\naliases: [个人中心]\n${PROV}\n---\n# 我的\n个人资料。\n## Reference Screenshots\n![[screenshots/me.png]]\n## UI Layout\n<div>me</div>\n## Capabilities\n- 看资料；换头像见 [[features/换头像]]。\n## Navigation\n- [[pages/主页/我的/设置]]：点击「设置」。\n`,
     ],
     [
       "pages/主页/我的/设置.md",
-      `---\nback_action: 点击返回箭头\nunexplored: [账号注销]\n${PROV}\n---\n# 设置\n应用设置。\n## 参考截图\n![[screenshots/settings.png]]\n## UI 示意\n<div>settings</div>\n## 页面功能\n- 清缓存\n## 页面跳转\n- [[pages/外链页]]：点击隐私政策。\n`,
+      `---\nback_action: 点击返回箭头\nunexplored: [账号注销]\n${PROV}\n---\n# 设置\n应用设置。\n## Reference Screenshots\n![[screenshots/settings.png]]\n## UI Layout\n<div>settings</div>\n## Capabilities\n- 清缓存\n## Navigation\n- [[pages/外链页]]：点击隐私政策。\n`,
     ],
     [
       "pages/主页/搜索弹窗.md",
-      `---\nroute: modal\nback_action: 点击取消\ntags: [search]\n${PROV}\n---\n# 搜索弹窗\n页内搜索浮层。\n## 参考截图\n![[screenshots/search.png]]\n## UI 示意\n<div>search</div>\n## 页面功能\n- 搜内容\n## 页面跳转\n- 无\n`,
+      `---\nroute: modal\nback_action: 点击取消\ntags: [search]\n${PROV}\n---\n# 搜索弹窗\n页内搜索浮层。\n## Reference Screenshots\n![[screenshots/search.png]]\n## UI Layout\n<div>search</div>\n## Capabilities\n- 搜内容\n## Navigation\n- 无\n`,
     ],
     [
       "pages/全局弹窗.md",
-      `---\nroute: modal\nback_action: 点击关闭按钮\n${PROV}\n---\n# 全局弹窗\n全局活动弹窗。\n## 参考截图\n![[screenshots/global_modal.png]]\n## UI 示意\n<div>modal</div>\n## 页面功能\n- 活动提醒\n## 页面跳转\n- 无\n`,
+      `---\nroute: modal\nback_action: 点击关闭按钮\n${PROV}\n---\n# 全局弹窗\n全局活动弹窗。\n## Reference Screenshots\n![[screenshots/global_modal.png]]\n## UI Layout\n<div>modal</div>\n## Capabilities\n- 活动提醒\n## Navigation\n- 无\n`,
     ],
     [
       "pages/外链页.md",
@@ -67,13 +67,20 @@ function sampleDocs() {
     ],
     [
       "features/筛选面板.md",
-      `---\nkind: panel\ntrigger: 点击发现页筛选按钮\ndismiss: 点击遮罩关闭\ntags: [panel]\n${PROV}\n---\n# 筛选面板\n在发现页中展开的高级筛选面板。\n## UI 示意\n<div>filter panel</div>\n`,
+      `---\nkind: panel\ntrigger: 点击发现页筛选按钮\ndismiss: 点击遮罩关闭\ntags: [panel]\n${PROV}\n---\n# 筛选面板\n在发现页中展开的高级筛选面板。\n## UI Layout\n<div>filter panel</div>\n`,
     ],
     [
       "features/换头像.md",
       `---\nkind: section\n${PROV}\n---\n# 换头像\n从我的页面点击头像触发换头像流程。\n`,
     ],
-    ["notes/general.md", "# 应用级通用笔记\n注意等待加载。（2026-11-30 · runs/2026-11-30-a3f27c91bd）\n"],
+    [
+      "domain/glossary.md",
+      "# 示例应用\n\n## Language\n\n**Order**:\nA confirmed purchase request placed by a **Customer**.\n_UI_: Order, My Orders\n_Avoid_: Purchase, Transaction\n",
+    ],
+    [
+      "domain/rules.md",
+      "# 领域规则与红线\n\n## Invariants\n\n- 未履约前允许用户取消 **Order**。\n",
+    ],
   ];
 
   const docs = files.map(([p, c]) => parseMarkdownDoc(p, c));
@@ -118,10 +125,10 @@ unexplored:
     expect(fm.errors).toEqual([]);
     expect(bodyStart).toBe(14);
     expect(fm.route).toEqual({ kind: "kind", route: "branch" });
-    expect(fm.backAction).toBe("点击空白遮罩返回");
-    expect(fm.status).toBe("stub");
-    expect(fm.updatedAt).toBe("2026-11-30");
-    expect(fm.sourceRun).toBe("runs/2026-11-30-a3f27c91bd");
+    expect(fm.backAction.value).toBe("点击空白遮罩返回");
+    expect(fm.status.value).toBe("stub");
+    expect(fm.updatedAt.value).toBe("2026-11-30");
+    expect(fm.sourceRun.value).toBe("runs/2026-11-30-a3f27c91bd");
     expect(fm.aliases).toEqual(["侧边栏", "菜单抽屉"]);
     expect(fm.tags).toEqual(["drawer", "webview"]);
     expect(fm.unexplored).toEqual(["主题切换"]);
@@ -141,21 +148,21 @@ ${PROV}
 
 修改用户个人资料与头像。
 
-## 参考截图
+## Reference Screenshots
 
 ![[screenshots/编辑资料.png]]
 
-## UI 示意
+## UI Layout
 
 <div style="padding:8px;">
   <span>保存</span>
 </div>
 
-## 页面功能
+## Capabilities
 
 - 修改昵称：\`[[inline/code/ignored]]\`
 
-## 页面跳转
+## Navigation
 
 - [[pages/主页/我的/选择头像]]：点击头像入口（\`match_id="iv_avatar"\`）。`;
     const doc = parseMarkdownDoc("pages/主页/我的/编辑资料.md", src);
@@ -174,11 +181,12 @@ ${PROV}
     const text = graph.renderOverview(null, 5, true);
 
     expect(text).toContain(
-      "stats: 9 pages (page: 1, layout: 2, branch: 3, modal: 2, external: 1; 0 stub), 2 features, 1 notes, 9 nav_edges, 6 lateral_edges",
+      "stats: 9 pages (page: 1, layout: 2, branch: 3, modal: 2, external: 1; 0 stub), 2 features, 2 domain, 9 nav_edges, 6 lateral_edges",
     );
+    expect(text).toContain("domain:\n- domain/glossary — 示例应用\n- domain/rules — 领域规则与红线");
+    expect(text.indexOf("domain:")).toBeLessThan(text.indexOf("tree:"));
     expect(text).toContain("- pages/外链页 (external) (multi_entry: 2) [2026-11-30]");
     expect(text).toContain("- pages/主页/我的/设置: [账号注销]");
-    expect(text).toContain("notes:\n- notes/general — 应用级通用笔记");
     expect(text).toContain("summary: 0 errors, 0 warnings");
 
     const lat = graph.routeResult("pages/主页/发现/推荐", "pages/主页/我的", 6, 1, []).report;
@@ -191,7 +199,8 @@ ${PROV}
     const latRelative = graph.routeResult("发现/推荐.md", "我的/设置", 6, 1, []).report;
     expect(latRelative).toContain("pages/主页/发现/推荐 -> pages/主页/我的 -> pages/主页/我的/设置");
     expect(graph.renderInspect("主页/我的/设置", null, null, 0)).toContain("node: pages/主页/我的/设置");
-    expect(graph.renderInspect("general", null, null, 0)).toContain("node: notes/general");
+    expect(graph.renderInspect("glossary", null, null, 0)).toContain("node: domain/glossary");
+    expect(graph.renderInspect("rules", null, null, 0)).toContain("node: domain/rules");
     expect(graph.renderOverview("主页/发现", 2, false)).toContain("- pages/主页/发现");
 
     const combo = graph.routeResult("设置", "全局弹窗", 6, 1, []).report;
@@ -201,7 +210,7 @@ ${PROV}
     expect(combo).toContain("[back]");
 
     expect(() => graph.routeResult("features/筛选面板", "pages/主页", 6, 1, [])).toThrow(
-      /不是页面/,
+      /is not a page/,
     );
 
     const extList = graph.renderInspect(null, null, "external", 2, "both", null, 10);
@@ -235,7 +244,7 @@ ${PROV}
       ),
     ];
     const badGraph = ProjectGraph.build("示例应用-android", badFeatureDocs, fsCtx);
-    expect(badGraph.audit.errors.some((e) => e.includes("features/ 不允许反向链接到 pages/"))).toBe(true);
+    expect(badGraph.audit.errors.some((e) => e.includes("features/ cannot link back to pages/"))).toBe(true);
     expect(badGraph.audit.orphanFeatures).toContain("features/孤儿功能");
     expect(badGraph.auditCounts().warnings).toBeGreaterThanOrEqual(1);
     const badOv = badGraph.renderOverview(null, 5, true);
@@ -247,7 +256,7 @@ ${PROV}
       ...docs,
       parseMarkdownDoc(
         "pages/违规页.md",
-        `---\nkind: panel\ntrigger: [x]\ndismiss: x\n${PROV}\n---\n# 违规页\n## 参考截图\n![[screenshots/main.png]]\n## UI 示意\n<div>v</div>\n## 页面功能\n- v\n## 页面跳转\n- 无\n`,
+        `---\nkind: panel\ntrigger: [x]\ndismiss: x\n${PROV}\n---\n# 违规页\n## Reference Screenshots\n![[screenshots/main.png]]\n## UI Layout\n<div>v</div>\n## Capabilities\n- v\n## Navigation\n- 无\n`,
       ),
       parseMarkdownDoc(
         "features/坏字段.md",
@@ -255,24 +264,24 @@ ${PROV}
       ),
       parseMarkdownDoc(
         "pages/缺溯源页.md",
-        "# 缺溯源页\n## 参考截图\n![[screenshots/main.png]]\n## UI 示意\n<div>m</div>\n## 页面功能\n- v\n## 页面跳转\n- 无\n",
+        "# 缺溯源页\n## Reference Screenshots\n![[screenshots/main.png]]\n## UI Layout\n<div>m</div>\n## Capabilities\n- v\n## Navigation\n- 无\n",
       ),
       parseMarkdownDoc(
         "pages/坏日期页.md",
-        "---\nupdated_at: 2026-02-30\nsource_run: runs/bad\n---\n# 坏日期页\n## 参考截图\n![[screenshots/main.png]]\n## UI 示意\n<div>b</div>\n## 页面功能\n- v\n## 页面跳转\n- 无\n",
+        "---\nupdated_at: 2026-02-30\nsource_run: runs/bad\n---\n# 坏日期页\n## Reference Screenshots\n![[screenshots/main.png]]\n## UI Layout\n<div>b</div>\n## Capabilities\n- v\n## Navigation\n- 无\n",
       ),
     ];
     const badMetaGraph = ProjectGraph.build("示例应用-android", badMetaDocs, fsCtx);
-    expect(badMetaGraph.audit.errors.some((e) => e.includes("kind 字段仅允许写在 features/"))).toBe(true);
-    expect(badMetaGraph.audit.errors.some((e) => e.includes("trigger 字段仅允许写在 features/"))).toBe(true);
-    expect(badMetaGraph.audit.errors.some((e) => e.includes("dismiss 字段仅允许写在 features/"))).toBe(true);
-    expect(badMetaGraph.audit.errors.some((e) => e.includes("不支持的 feature kind"))).toBe(true);
-    expect(badMetaGraph.audit.errors.some((e) => e.includes("trigger 不能为空字符串"))).toBe(true);
-    expect(badMetaGraph.audit.errors.some((e) => e.includes("dismiss 字段必须为标量字符串"))).toBe(true);
-    expect(badMetaGraph.audit.errors.some((e) => e.includes("缺少必填字段 updated_at"))).toBe(true);
-    expect(badMetaGraph.audit.errors.some((e) => e.includes("缺少必填字段 source_run"))).toBe(true);
-    expect(badMetaGraph.audit.errors.some((e) => e.includes("不是合法公历日期"))).toBe(true);
-    expect(badMetaGraph.audit.errors.some((e) => e.includes("source_run `runs/bad` 格式非法"))).toBe(true);
+    expect(badMetaGraph.audit.errors.some((e) => e.includes("kind field is only allowed in features/"))).toBe(true);
+    expect(badMetaGraph.audit.errors.some((e) => e.includes("trigger field is only allowed in features/"))).toBe(true);
+    expect(badMetaGraph.audit.errors.some((e) => e.includes("dismiss field is only allowed in features/"))).toBe(true);
+    expect(badMetaGraph.audit.errors.some((e) => e.includes("unsupported feature kind"))).toBe(true);
+    expect(badMetaGraph.audit.errors.some((e) => e.includes("trigger cannot be an empty string"))).toBe(true);
+    expect(badMetaGraph.audit.errors.some((e) => e.includes("dismiss must be a scalar string"))).toBe(true);
+    expect(badMetaGraph.audit.errors.some((e) => e.includes("missing required field updated_at"))).toBe(true);
+    expect(badMetaGraph.audit.errors.some((e) => e.includes("missing required field source_run"))).toBe(true);
+    expect(badMetaGraph.audit.errors.some((e) => e.includes("is not a valid calendar date"))).toBe(true);
+    expect(badMetaGraph.audit.errors.some((e) => e.includes("invalid source_run `runs/bad`"))).toBe(true);
   });
 
   it("audits workspace projects, enforces Model 2 tree invariants, and decodes file URIs", () => {
@@ -288,7 +297,7 @@ ${PROV}
       );
       fs.writeFileSync(
         path.join(proj, "pages/主页.md"),
-        `---\n${PROV}\n---\n# 主页\n## 参考截图\n![[screenshots/home.png]]\n## UI 示意\n<div>h</div>\n## 页面功能\n- f\n## 页面跳转\n- 无\n`,
+        `---\n${PROV}\n---\n# 主页\n## Reference Screenshots\n![[screenshots/home.png]]\n## UI Layout\n<div>h</div>\n## Capabilities\n- f\n## Navigation\n- 无\n`,
       );
       fs.writeFileSync(path.join(proj, "pages/主页/subPages/Tab.md"), "# Tab\n");
 
@@ -296,85 +305,53 @@ ${PROV}
       expect(scan.fsCtx.structureErrors.some((e) => e.includes("subPages"))).toBe(true);
 
       const cache = new MapCache();
-      const badOv = handleMapOverview(cache, { workspace_root: tmp, include_audit: true }, {});
-      expect(badOv.ok).toBe(true);
-      if (badOv.ok) {
-        expect(Number(badOv.data.audit_errors)).toBeGreaterThan(0);
-        expect(badOv.report).toContain("subPages");
-      }
+      const badOv = handleMapOverview(cache, { workspaceRoot: tmp, includeAudit: true }, {});
+      expect(Number(badOv.audit_errors)).toBeGreaterThan(0);
+      expect(String(badOv.report)).toContain("subPages");
 
       // Remove invalid subPages/ and verify clean audit
       fs.rmSync(path.join(proj, "pages/主页/subPages"), { recursive: true, force: true });
-      const cleanOv = handleMapOverview(cache, { workspace_root: tmp, include_audit: true }, {});
-      expect(cleanOv.ok).toBe(true);
-      if (cleanOv.ok) {
-        expect(cleanOv.data.audit_errors).toBe(0);
-      }
+      const cleanOv = handleMapOverview(cache, { workspaceRoot: tmp, includeAudit: true }, {});
+      expect(cleanOv.audit_errors).toBe(0);
 
       // Verify handler data for tea.map.overview, tea.map.inspect, and tea.map.route
       const emptyDir = path.join(tmp, "empty-ws");
       fs.mkdirSync(emptyDir, { recursive: true });
-      const uninitOv = handleMapOverview(
-        cache,
-        { workspace_root: emptyDir },
-        {},
-      );
-      expect(uninitOv.ok).toBe(true);
-      if (uninitOv.ok) {
-        expect(uninitOv.data).toMatchObject({
-          initialized: false,
-        });
-      }
+      const uninitOv = handleMapOverview(cache, { workspaceRoot: emptyDir }, {});
+      expect(uninitOv).toMatchObject({ initialized: false });
 
-      const initOv = handleMapOverview(
-        cache,
-        { workspace_root: tmp, include_audit: true },
-        {},
-      );
-      expect(initOv.ok).toBe(true);
-      if (initOv.ok) {
-        expect(initOv.data).toMatchObject({
-          initialized: true,
-          project: "Demo",
-          project_dir: "projects/demo-android",
-          app_id: "com.demo",
-          page_count: 1,
-          audit_errors: 0,
-          audit_warnings: 2,
-        });
-        expect(initOv.report).toContain("project: Demo (com.demo) [projects/demo-android]");
-        expect(initOv.report).toContain("- dead_end_pages (1):\n  * pages/主页");
-      }
+      const initOv = handleMapOverview(cache, { workspaceRoot: tmp, includeAudit: true }, {});
+      expect(initOv).toMatchObject({
+        initialized: true,
+        project: "Demo",
+        project_dir: "projects/demo-android",
+        app_id: "com.demo",
+        page_count: 1,
+        audit_errors: 0,
+        audit_warnings: 2,
+      });
+      expect(String(initOv.report)).toContain("project: Demo (com.demo) [projects/demo-android]");
+      expect(String(initOv.report)).toContain("- dead_end_pages (1):\n  * pages/主页");
 
-      const inspected = handleMapInspect(
-        cache,
-        { workspace_root: tmp, node: "pages/主页" },
-        {},
-      );
-      expect(inspected.ok).toBe(true);
-      if (inspected.ok) {
-        expect(inspected.data).toMatchObject({
-          project: "Demo",
-          app_id: "com.demo",
-        });
-      }
+      const inspected = handleMapInspect(cache, { workspaceRoot: tmp, node: "pages/主页" }, {});
+      expect(inspected).toMatchObject({
+        project: "Demo",
+        app_id: "com.demo",
+      });
 
       const routed = handleMapRoute(
         cache,
-        { workspace_root: tmp, from: "pages/主页", to: "pages/主页" },
+        { workspaceRoot: tmp, from: "pages/主页", to: "pages/主页" },
         {},
       );
-      expect(routed.ok).toBe(true);
-      if (routed.ok) {
-        expect(routed.data).toMatchObject({
-          project: "Demo",
-          from: "pages/主页",
-          to: "pages/主页",
-          found: true,
-          already_at: true,
-          routes: [],
-        });
-      }
+      expect(routed).toMatchObject({
+        project: "Demo",
+        from: "pages/主页",
+        to: "pages/主页",
+        found: true,
+        already_at: true,
+        routes: [],
+      });
 
       // Test decodeFileUri and workspace priority
       const spaceDir = path.join(tmp, "dir 一切");
@@ -390,14 +367,23 @@ ${PROV}
       expect(() => resolveWorkspaceRoot(path.join(tmp, "nonexistent-dir"), null, null)).not.toThrow(/workspace_root/);
 
       const { docs, fsCtx } = sampleDocs();
-      const filteredDocs = docs.filter((d) => d.relPath !== "notes/general.md");
+      const filteredDocs = [...docs];
       filteredDocs.push(
-        parseMarkdownDoc("notes/general.md", "# 应用级通用笔记\n" + "字".repeat(3050)),
+        parseMarkdownDoc("notes/general.md", "# 旧笔记\n旧内容\n"),
+        parseMarkdownDoc("domain/extra.md", "# 非法额外领域文件\n"),
+        parseMarkdownDoc("domain/glossary.md", "---\nback_action: 返回\n---\n# 示例应用\n"),
+      );
+      // Replace original domain/glossary.md to test back_action error without duplicate id
+      const dedupDocs = filteredDocs.filter(
+        (d, idx) =>
+          !(d.relPath === "domain/glossary.md" && idx < filteredDocs.length - 1),
       );
       fsCtx.existingImages.add("screenshots/orphan.jpg");
-      const auditGraph = ProjectGraph.build("示例应用-android", filteredDocs, fsCtx);
+      const auditGraph = ProjectGraph.build("示例应用-android", dedupDocs, fsCtx);
       const ovText = auditGraph.renderOverview(null, 3, true);
-      expect(ovText).toContain("## 测试注意");
+      expect(ovText).toContain("deprecated notes/ directory");
+      expect(ovText).toContain("domain/ only allows glossary.md and rules.md");
+      expect(ovText).toContain("back_action field is forbidden in domain/ documents");
       expect(ovText).toContain("runs/<run_id>/shots/");
 
       const noRoute = auditGraph.routeResult("pages/外链页", "pages/主页/发现/推荐", 2, 1, []);
@@ -415,7 +401,7 @@ ${PROV}
       ["---", "aliases: scalar", "  - item", "---", "# Bad"],
       "pages/bad.md",
     );
-    expect(scalarList.frontmatter.errors.some((e) => e.includes("既写了标量又写了列表项"))).toBe(true);
+    expect(scalarList.frontmatter.errors.some((e) => e.includes("has both a scalar value and list items"))).toBe(true);
 
     const nullThenList = parseFrontmatter(
       ["---", "aliases: null", "  - item", "---", "# BadNull"],
@@ -441,21 +427,21 @@ ${PROV}
       "it's, ok",
       'a, "b"',
     ]);
-    expect(apostropheFm.frontmatter.backAction).toBe("Tap What's New");
-    expect(apostropheFm.frontmatter.status).toBe("verified");
+    expect(apostropheFm.frontmatter.backAction.value).toBe("Tap What's New");
+    expect(apostropheFm.frontmatter.status.value).toBe("verified");
 
     // 2. D2: line-start inline triple backticks, exact backtick matching, and empty ```html
     const trickyDoc = parseMarkdownDoc(
       "pages/解析.md",
       `---\n${PROV}\n---\n# 解析\n` +
-        "## 参考截图\n![[screenshots/main.png]]\n" +
-        "## UI 示意\n<div>ok</div>\n" +
+        "## Reference Screenshots\n![[screenshots/main.png]]\n" +
+        "## UI Layout\n<div>ok</div>\n" +
         "```html\n```\n" +
-        "## 页面功能\n" +
+        "## Capabilities\n" +
         "```[[pages/不存在1]]``` 行首三反引号不应吞掉下文\n" +
         "- `foo `` bar` 与 ``unclosed `[[pages/不存在2]]`\n" +
         "- 真实特征：[[features/筛选面板]]\n" +
-        "## 页面跳转\n" +
+        "## Navigation\n" +
         "- [[pages/主页]]：真实跳转。\n",
     );
     expect(trickyDoc.fencedHtmlLines).toEqual([10]);
@@ -465,21 +451,21 @@ ${PROV}
     expect(linkedTargets).not.toContain("pages/不存在1");
     expect(linkedTargets).not.toContain("pages/不存在2");
 
-    // 3. D1, D3, D8: feature link in ## 页面跳转, self-link orphan/dead-end, [[index]] in jumps, query '#'
+    // 3. D1, D3, D8: feature link in ## Navigation, self-link orphan/dead-end, [[index]] in jumps, query '#'
     const { docs, fsCtx } = sampleDocs();
     const extraDocs = [
       ...docs.filter((d) => d.id !== "pages/主页/发现"),
       parseMarkdownDoc(
         "pages/主页/发现.md",
-        `---\nroute: layout\ntags: [feed]\n${PROV}\n---\n# 发现\n## 参考截图\n![[screenshots/discover.png]]\n## UI 示意\n<div>discover</div>\n## 页面功能\n- 无功能挂载\n## 页面跳转\n- [[pages/主页/发现/推荐]]：切推荐。\n- [[pages/主页/发现/关注]]：切关注。\n- [[features/筛选面板]]：错误放进页面跳转。\n`,
+        `---\nroute: layout\ntags: [feed]\n${PROV}\n---\n# 发现\n## Reference Screenshots\n![[screenshots/discover.png]]\n## UI Layout\n<div>discover</div>\n## Capabilities\n- 无功能挂载\n## Navigation\n- [[pages/主页/发现/推荐]]：切推荐。\n- [[pages/主页/发现/关注]]：切关注。\n- [[features/筛选面板]]：错误放进页面跳转。\n`,
       ),
       parseMarkdownDoc(
         "pages/自环页.md",
-        `---\n${PROV}\n---\n# 自环页\n## 参考截图\n![[screenshots/main.png]]\n## UI 示意\n<div>self</div>\n## 页面功能\n- 自刷新\n## 页面跳转\n- [[pages/自环页]]：刷新本页。\n- [[index]]：返回入口说明。\n`,
+        `---\n${PROV}\n---\n# 自环页\n## Reference Screenshots\n![[screenshots/main.png]]\n## UI Layout\n<div>self</div>\n## Capabilities\n- 自刷新\n## Navigation\n- [[pages/自环页]]：刷新本页。\n- [[index]]：返回入口说明。\n`,
       ),
       parseMarkdownDoc(
         "pages/单入口含自环.md",
-        `---\n${PROV}\n---\n# 单入口含自环\n## 参考截图\n![[screenshots/main.png]]\n## UI 示意\n<div>single</div>\n## 页面功能\n- f\n## 页面跳转\n- [[pages/单入口含自环]]：自环。\n- [[pages/主页]]：去主页。\n`,
+        `---\n${PROV}\n---\n# 单入口含自环\n## Reference Screenshots\n![[screenshots/main.png]]\n## UI Layout\n<div>single</div>\n## Capabilities\n- f\n## Navigation\n- [[pages/单入口含自环]]：自环。\n- [[pages/主页]]：去主页。\n`,
       ),
     ];
     // Add one real incoming nav edge to pages/单入口含自环 from pages/主页/我的
@@ -487,7 +473,7 @@ ${PROV}
       d.id === "pages/主页/我的"
         ? parseMarkdownDoc(
             "pages/主页/我的.md",
-            `---\nroute: branch\naliases: [个人中心]\n${PROV}\n---\n# 我的\n## 参考截图\n![[screenshots/me.png]]\n## UI 示意\n<div>me</div>\n## 页面功能\n- 换头像见 [[features/换头像]]。\n## 页面跳转\n- [[pages/主页/我的/设置]]：点击设置。\n- [[pages/单入口含自环]]：进入单入口。\n`,
+            `---\nroute: branch\naliases: [个人中心]\n${PROV}\n---\n# 我的\n## Reference Screenshots\n![[screenshots/me.png]]\n## UI Layout\n<div>me</div>\n## Capabilities\n- 换头像见 [[features/换头像]]。\n## Navigation\n- [[pages/主页/我的/设置]]：点击设置。\n- [[pages/单入口含自环]]：进入单入口。\n`,
           )
         : d,
     );
@@ -496,7 +482,7 @@ ${PROV}
     // D1: error reported, feature edge still emitted so features/筛选面板 is NOT an orphan
     expect(
       parityGraph.audit.errors.some((e) =>
-        e.includes("「## 页面跳转」仅用于 Page -> Page 路由跳转，禁止挂载功能文档"),
+        e.includes("`## Navigation` is strictly for Page -> Page transitions; do not link feature doc"),
       ),
     ).toBe(true);
     expect(parityGraph.audit.orphanFeatures).not.toContain("features/筛选面板");
@@ -523,7 +509,7 @@ ${PROV}
       ["index.md", "---\nname: Clique\napp_id: com.clique\n---\n# Clique\n- [[pages/root]]\n"],
       [
         "pages/root.md",
-        `---\nroute: layout\n${PROV}\n---\n# Root\n## 参考截图\n![[screenshots/s.png]]\n## UI 示意\n<div>r</div>\n## 页面功能\n- tabs\n## 页面跳转\n` +
+        `---\nroute: layout\n${PROV}\n---\n# Root\n## Reference Screenshots\n![[screenshots/s.png]]\n## UI Layout\n<div>r</div>\n## Capabilities\n- tabs\n## Navigation\n` +
           Array.from({ length: 10 }, (_, i) => `- [[pages/root/b${i}]]：切 Tab ${i}。`).join("\n") +
           "\n",
       ],
@@ -532,21 +518,21 @@ ${PROV}
       const jump = i === 9 ? "- [[pages/tail1]]：去 tail1。" : "- 无";
       cliqueFiles.push([
         `pages/root/b${i}.md`,
-        `---\nroute: branch\n${PROV}\n---\n# B${i}\n## 参考截图\n![[screenshots/s.png]]\n## UI 示意\n<div>b${i}</div>\n## 页面功能\n- tab\n## 页面跳转\n${jump}\n`,
+        `---\nroute: branch\n${PROV}\n---\n# B${i}\n## Reference Screenshots\n![[screenshots/s.png]]\n## UI Layout\n<div>b${i}</div>\n## Capabilities\n- tab\n## Navigation\n${jump}\n`,
       ]);
     }
     cliqueFiles.push(
       [
         "pages/tail1.md",
-        `---\n${PROV}\n---\n# Tail1\n## 参考截图\n![[screenshots/s.png]]\n## UI 示意\n<div>t1</div>\n## 页面功能\n- f\n## 页面跳转\n- [[pages/tail2]]：t2\n`,
+        `---\n${PROV}\n---\n# Tail1\n## Reference Screenshots\n![[screenshots/s.png]]\n## UI Layout\n<div>t1</div>\n## Capabilities\n- f\n## Navigation\n- [[pages/tail2]]：t2\n`,
       ],
       [
         "pages/tail2.md",
-        `---\n${PROV}\n---\n# Tail2\n## 参考截图\n![[screenshots/s.png]]\n## UI 示意\n<div>t2</div>\n## 页面功能\n- f\n## 页面跳转\n- [[pages/tail3]]：t3\n`,
+        `---\n${PROV}\n---\n# Tail2\n## Reference Screenshots\n![[screenshots/s.png]]\n## UI Layout\n<div>t2</div>\n## Capabilities\n- f\n## Navigation\n- [[pages/tail3]]：t3\n`,
       ],
       [
         "pages/tail3.md",
-        `---\n${PROV}\n---\n# Tail3\n## 参考截图\n![[screenshots/s.png]]\n## UI 示意\n<div>t3</div>\n## 页面功能\n- f\n## 页面跳转\n- [[pages/root/b0]]：回 b0\n`,
+        `---\n${PROV}\n---\n# Tail3\n## Reference Screenshots\n![[screenshots/s.png]]\n## UI Layout\n<div>t3</div>\n## Capabilities\n- f\n## Navigation\n- [[pages/root/b0]]：回 b0\n`,
       ],
     );
     const cliqueGraph = ProjectGraph.build(
@@ -570,23 +556,23 @@ ${PROV}
       ["index.md", "---\nname: Alt\napp_id: com.alt\n---\n# Alt\n- [[pages/A]]\n"],
       [
         "pages/A.md",
-        `---\n${PROV}\n---\n# A\n## 参考截图\n![[screenshots/s.png]]\n## UI 示意\n<div>a</div>\n## 页面功能\n- f\n## 页面跳转\n- [[pages/X]]：直达 X1\n- [[pages/X]]：重复边 X2\n- [[pages/B]]：经 B\n- [[pages/C]]：经 C\n`,
+        `---\n${PROV}\n---\n# A\n## Reference Screenshots\n![[screenshots/s.png]]\n## UI Layout\n<div>a</div>\n## Capabilities\n- f\n## Navigation\n- [[pages/X]]：直达 X1\n- [[pages/X]]：重复边 X2\n- [[pages/B]]：经 B\n- [[pages/C]]：经 C\n`,
       ],
       [
         "pages/B.md",
-        `---\n${PROV}\n---\n# B\n## 参考截图\n![[screenshots/s.png]]\n## UI 示意\n<div>b</div>\n## 页面功能\n- f\n## 页面跳转\n- [[pages/X]]：到 X\n`,
+        `---\n${PROV}\n---\n# B\n## Reference Screenshots\n![[screenshots/s.png]]\n## UI Layout\n<div>b</div>\n## Capabilities\n- f\n## Navigation\n- [[pages/X]]：到 X\n`,
       ],
       [
         "pages/C.md",
-        `---\n${PROV}\n---\n# C\n## 参考截图\n![[screenshots/s.png]]\n## UI 示意\n<div>c</div>\n## 页面功能\n- f\n## 页面跳转\n- [[pages/X]]：到 X\n`,
+        `---\n${PROV}\n---\n# C\n## Reference Screenshots\n![[screenshots/s.png]]\n## UI Layout\n<div>c</div>\n## Capabilities\n- f\n## Navigation\n- [[pages/X]]：到 X\n`,
       ],
       [
         "pages/X.md",
-        `---\n${PROV}\n---\n# X\n## 参考截图\n![[screenshots/s.png]]\n## UI 示意\n<div>x</div>\n## 页面功能\n- f\n## 页面跳转\n- [[pages/Z]]：到 Z\n`,
+        `---\n${PROV}\n---\n# X\n## Reference Screenshots\n![[screenshots/s.png]]\n## UI Layout\n<div>x</div>\n## Capabilities\n- f\n## Navigation\n- [[pages/Z]]：到 Z\n`,
       ],
       [
         "pages/Z.md",
-        `---\n${PROV}\n---\n# Z\n## 参考截图\n![[screenshots/s.png]]\n## UI 示意\n<div>z</div>\n## 页面功能\n- f\n## 页面跳转\n- [[pages/A]]：回 A\n`,
+        `---\n${PROV}\n---\n# Z\n## Reference Screenshots\n![[screenshots/s.png]]\n## UI Layout\n<div>z</div>\n## Capabilities\n- f\n## Navigation\n- [[pages/A]]：回 A\n`,
       ],
     ];
     const altGraph = ProjectGraph.build(
@@ -627,12 +613,12 @@ ${PROV}
         `---\nname: Demo\napp_id: com.demo\n---\n# Demo\n- [[pages/home]]\n- [[pages/${nfcCafe}]]\n`,
       );
       const makeHome = (title: string) =>
-        `---\n${PROV}\n---\n# ${title}\n## 参考截图\n![[screenshots/${nfcCafe}.png]]\n## UI 示意\n<div>h</div>\n## 页面功能\n- f\n## 页面跳转\n- [[pages/${nfcCafe}]]：go\n`;
+        `---\n${PROV}\n---\n# ${title}\n## Reference Screenshots\n![[screenshots/${nfcCafe}.png]]\n## UI Layout\n<div>h</div>\n## Capabilities\n- f\n## Navigation\n- [[pages/${nfcCafe}]]：go\n`;
       const homePath = path.join(proj, "pages/home.md");
       fs.writeFileSync(homePath, makeHome("Title-A"));
       fs.writeFileSync(
         path.join(proj, `pages/${nfdCafe}.md`),
-        `---\n${PROV}\n---\n# ${nfcCafe}\n## 参考截图\n![[screenshots/${nfcCafe}.png]]\n## UI 示意\n<div>c</div>\n## 页面功能\n- f\n## 页面跳转\n- [[pages/home]]：back\n`,
+        `---\n${PROV}\n---\n# ${nfcCafe}\n## Reference Screenshots\n![[screenshots/${nfcCafe}.png]]\n## UI Layout\n<div>c</div>\n## Capabilities\n- f\n## Navigation\n- [[pages/home]]：back\n`,
       );
 
       const cache = new MapCache();
@@ -679,7 +665,7 @@ ${PROV}
       );
       fs.writeFileSync(
         path.join(alphaDir, "pages/home.md"),
-        `---\n${PROV}\n---\n# Home\n## UI 示意\n<div>a</div>\n## 页面功能\n- a\n## 页面跳转\n- 无\n`,
+        `---\n${PROV}\n---\n# Home\n## UI Layout\n<div>a</div>\n## Capabilities\n- a\n## Navigation\n- 无\n`,
       );
       fs.writeFileSync(
         path.join(betaDir, "index.md"),
@@ -687,53 +673,43 @@ ${PROV}
       );
       fs.writeFileSync(
         path.join(betaDir, "pages/main.md"),
-        `---\n${PROV}\n---\n# Main\n## UI 示意\n<div>b</div>\n## 页面功能\n- b\n## 页面跳转\n- 无\n`,
+        `---\n${PROV}\n---\n# Main\n## UI Layout\n<div>b</div>\n## Capabilities\n- b\n## Navigation\n- 无\n`,
       );
 
       const cache = new MapCache();
 
-      // 1. Multiple projects, no project arg, no matching currentPage -> returns project list instead of throwing
-      const multiOv = handleMapOverview(cache, { workspace_root: tmp }, {});
-      expect(multiOv.ok).toBe(true);
-      if (multiOv.ok) {
-        expect(multiOv.data).toMatchObject({
-          initialized: true,
-          multiple: true,
-          projects: [
-            { project: "alpha-android", project_dir: "projects/alpha-android", app_id: "com.alpha" },
-            { project: "beta-android", project_dir: "projects/beta-android", app_id: "com.beta" },
-            { project: "gamma-android", project_dir: "projects/gamma-android" },
-          ],
-        });
-        expect(multiOv.report).toContain("alpha-android (com.alpha) [projects/alpha-android]");
-        expect(multiOv.report).toContain("beta-android (com.beta) [projects/beta-android]");
-        expect(multiOv.report).toContain("gamma-android [projects/gamma-android]");
-      }
+      // 1. Multiple projects, no project arg, no matching currentForeground -> returns project list instead of throwing
+      const multiOv = handleMapOverview(cache, { workspaceRoot: tmp }, {});
+      expect(multiOv).toMatchObject({
+        initialized: true,
+        multiple: true,
+        projects: [
+          { project: "alpha-android", project_dir: "projects/alpha-android", app_id: "com.alpha" },
+          { project: "beta-android", project_dir: "projects/beta-android", app_id: "com.beta" },
+          { project: "gamma-android", project_dir: "projects/gamma-android" },
+        ],
+      });
+      expect(String(multiOv.report)).toContain("alpha-android (com.alpha) [projects/alpha-android]");
+      expect(String(multiOv.report)).toContain("beta-android (com.beta) [projects/beta-android]");
+      expect(String(multiOv.report)).toContain("gamma-android [projects/gamma-android]");
 
-      // 2. Active session currentPage matching one project's app_id still auto-selects it
+      // 2. Active session currentForeground matching one project's app_id still auto-selects it
       const matchedOv = handleMapOverview(
         cache,
-        { workspace_root: tmp },
-        { currentPage: "com.alpha/.HomeActivity" },
+        { workspaceRoot: tmp },
+        { currentForeground: "com.alpha/.HomeActivity" },
       );
-      expect(matchedOv.ok).toBe(true);
-      if (matchedOv.ok) {
-        expect(matchedOv.data.multiple).toBeUndefined();
-        expect(matchedOv.data.project).toBe("Alpha");
-        expect(matchedOv.data.app_id).toBe("com.alpha");
-      }
+      expect(matchedOv.multiple).toBeUndefined();
+      expect(matchedOv.project).toBe("Alpha");
+      expect(matchedOv.app_id).toBe("com.alpha");
 
       // 3. Explicit project selects normally
-      const explicitOv = handleMapOverview(cache, { workspace_root: tmp, project: "beta-android" }, {});
-      expect(explicitOv.ok).toBe(true);
-      if (explicitOv.ok) {
-        expect(explicitOv.data.multiple).toBeUndefined();
-        expect(explicitOv.data.project).toBe("Beta");
-      }
+      const explicitOv = handleMapOverview(cache, { workspaceRoot: tmp, project: "beta-android" }, {});
+      expect(explicitOv.multiple).toBeUndefined();
+      expect(explicitOv.project).toBe("Beta");
 
       // 4. map.inspect without project still requires disambiguation
-      const ambInspect = handleMapInspect(cache, { workspace_root: tmp, query: "Home" }, {});
-      expect(ambInspect.ok).toBe(false);
+      expect(() => handleMapInspect(cache, { workspaceRoot: tmp, query: "Home" }, {})).toThrow();
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
@@ -753,7 +729,7 @@ ${PROV}
       );
       fs.writeFileSync(
         path.join(androidDir, "pages/home.md"),
-        `---\n${PROV}\n---\n# Android Home\n## UI 示意\n<div>a</div>\n## 页面功能\n- a\n## 页面跳转\n- 无\n`,
+        `---\n${PROV}\n---\n# Android Home\n## UI Layout\n<div>a</div>\n## Capabilities\n- a\n## Navigation\n- 无\n`,
       );
       fs.writeFileSync(
         path.join(iosDir, "index.md"),
@@ -761,7 +737,7 @@ ${PROV}
       );
       fs.writeFileSync(
         path.join(iosDir, "pages/home.md"),
-        `---\n${PROV}\n---\n# iOS Home\n## UI 示意\n<div>i</div>\n## 页面功能\n- i\n## 页面跳转\n- 无\n`,
+        `---\n${PROV}\n---\n# iOS Home\n## UI Layout\n<div>i</div>\n## Capabilities\n- i\n## Navigation\n- 无\n`,
       );
 
       const cache = new MapCache();
@@ -769,39 +745,30 @@ ${PROV}
       for (const iosVariant of ["ios-simulator", "ios-device"] as const) {
         const iosOv = handleMapOverview(
           cache,
-          { workspace_root: tmp },
-          { activePlatform: iosVariant, currentApp: "com.example.shop" },
+          { workspaceRoot: tmp },
+          { activePlatform: iosVariant, currentForeground: "com.example.shop" },
         );
-        expect(iosOv.ok).toBe(true);
-        if (iosOv.ok) {
-          expect(iosOv.data.multiple).toBeUndefined();
-          expect(iosOv.data.project).toBe("Shop iOS");
-          expect(iosOv.data.project_dir).toBe("projects/shop-ios");
-        }
+        expect(iosOv.multiple).toBeUndefined();
+        expect(iosOv.project).toBe("Shop iOS");
+        expect(iosOv.project_dir).toBe("projects/shop-ios");
       }
 
       const androidOv = handleMapOverview(
         cache,
-        { workspace_root: tmp },
-        { activePlatform: "android", currentPage: "com.example.shop/.MainActivity" },
+        { workspaceRoot: tmp },
+        { activePlatform: "android", currentForeground: "com.example.shop/.MainActivity" },
       );
-      expect(androidOv.ok).toBe(true);
-      if (androidOv.ok) {
-        expect(androidOv.data.multiple).toBeUndefined();
-        expect(androidOv.data.project).toBe("Shop Android");
-        expect(androidOv.data.project_dir).toBe("projects/shop-android");
-      }
+      expect(androidOv.multiple).toBeUndefined();
+      expect(androidOv.project).toBe("Shop Android");
+      expect(androidOv.project_dir).toBe("projects/shop-android");
 
       // Without activePlatform, shared app_id still reports multiple projects cleanly
       const ambOv = handleMapOverview(
         cache,
-        { workspace_root: tmp },
-        { currentPage: "com.example.shop/.MainActivity" },
+        { workspaceRoot: tmp },
+        { currentForeground: "com.example.shop/.MainActivity" },
       );
-      expect(ambOv.ok).toBe(true);
-      if (ambOv.ok) {
-        expect(ambOv.data.multiple).toBe(true);
-      }
+      expect(ambOv.multiple).toBe(true);
 
       // Single -android project matching app_id must NOT auto-select into an active iOS session when other projects exist
       fs.rmSync(iosDir, { recursive: true, force: true });
@@ -813,26 +780,23 @@ ${PROV}
       );
       fs.writeFileSync(
         path.join(otherDir, "pages/home.md"),
-        `---\n${PROV}\n---\n# Other Home\n## UI 示意\n<div>o</div>\n## 页面功能\n- o\n## 页面跳转\n- 无\n`,
+        `---\n${PROV}\n---\n# Other Home\n## UI Layout\n<div>o</div>\n## Capabilities\n- o\n## Navigation\n- 无\n`,
       );
       for (const iosVariant of ["ios-simulator", "ios-device"] as const) {
         const mismatchOv = handleMapOverview(
           cache,
-          { workspace_root: tmp },
-          { activePlatform: iosVariant, currentApp: "com.example.shop" },
+          { workspaceRoot: tmp },
+          { activePlatform: iosVariant, currentForeground: "com.example.shop" },
         );
-        expect(mismatchOv.ok).toBe(true);
-        if (mismatchOv.ok) {
-          expect(mismatchOv.data.multiple).toBe(true);
-          expect(mismatchOv.data.project).toBeUndefined();
-        }
+        expect(mismatchOv.multiple).toBe(true);
+        expect(mismatchOv.project).toBeUndefined();
       }
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
 
-  it("enforces -android / -ios project directory suffix parity with check_notes.py", () => {
+  it("enforces -android / -ios project directory suffix parity with check_archive.py", () => {
     expect(isValidProjectDirName("demo-android")).toBe(true);
     expect(isValidProjectDirName("demo-ios")).toBe(true);
     expect(isValidProjectDirName("示例应用-android")).toBe(true);
@@ -855,24 +819,24 @@ ${PROV}
     const missingSuffixGraph = ProjectGraph.build("demo", docs, fsCtx);
     expect(missingSuffixGraph.auditCounts()).toEqual({ errors: 1, warnings: 0 });
     expect(missingSuffixGraph.audit.errors).toEqual([projectDirNameError("demo")]);
-    expect(missingSuffixGraph.audit.errors[0]).toContain("项目目录名必须以 -android 或 -ios 结尾");
-    expect(missingSuffixGraph.audit.errors[0]).toContain("当前为：demo");
-    expect(missingSuffixGraph.audit.errors[0]).not.toContain("OS 家族");
+    expect(missingSuffixGraph.audit.errors[0]).toContain("project directory name must end with -android or -ios");
+    expect(missingSuffixGraph.audit.errors[0]).toContain("got: demo");
+    expect(missingSuffixGraph.audit.errors[0]).not.toContain("OS family");
 
     // Empty project prefix before valid suffix is rejected
     const emptyPrefixGraph = ProjectGraph.build("-android", docs, fsCtx);
     expect(emptyPrefixGraph.auditCounts()).toEqual({ errors: 1, warnings: 0 });
     expect(emptyPrefixGraph.audit.errors).toEqual([projectDirNameError("-android")]);
 
-    // -ios-simulator and -ios-device emit the OS-family consolidation hint matching check_notes.py 1:1
+    // -ios-simulator and -ios-device emit the OS-family consolidation hint matching check_archive.py 1:1
     for (const badName of ["demo-ios-simulator", "demo-ios-device"] as const) {
       const badVariantGraph = ProjectGraph.build(badName, docs, fsCtx);
       expect(badVariantGraph.auditCounts()).toEqual({ errors: 1, warnings: 0 });
       expect(badVariantGraph.audit.errors).toEqual([projectDirNameError(badName)]);
-      expect(badVariantGraph.audit.errors[0]).toContain("项目目录名必须以 -android 或 -ios 结尾");
-      expect(badVariantGraph.audit.errors[0]).toContain(`当前为：${badName}`);
+      expect(badVariantGraph.audit.errors[0]).toContain("project directory name must end with -android or -ios");
+      expect(badVariantGraph.audit.errors[0]).toContain(`got: ${badName}`);
       expect(badVariantGraph.audit.errors[0]).toContain(
-        "（归档目录按 OS 家族统一使用 -ios，ios-simulator 与 ios-device 共享 projects/<项目名>-ios）",
+        "(archive directories use OS family -ios; ios-simulator and ios-device share projects/<project>-ios)",
       );
     }
 
@@ -902,29 +866,23 @@ ${PROV}
 
       const missingOv = handleMapOverview(
         cache,
-        { workspace_root: tmp, project: "demo", include_audit: true },
+        { workspaceRoot: tmp, project: "demo", includeAudit: true },
         {},
       );
-      expect(missingOv.ok).toBe(true);
-      if (missingOv.ok) {
-        expect(missingOv.data.audit_errors).toBe(1);
-        expect(missingOv.report).toContain(projectDirNameError("demo"));
-        expect(missingOv.report).not.toContain("OS 家族");
-      }
+      expect(missingOv.audit_errors).toBe(1);
+      expect(String(missingOv.report)).toContain(projectDirNameError("demo"));
+      expect(String(missingOv.report)).not.toContain("OS family");
 
       for (const badName of ["demo-ios-simulator", "demo-ios-device"] as const) {
         const variantOv = handleMapOverview(
           cache,
-          { workspace_root: tmp, project: badName, include_audit: true },
+          { workspaceRoot: tmp, project: badName, includeAudit: true },
           {},
         );
-        expect(variantOv.ok).toBe(true);
-        if (variantOv.ok) {
-          expect(variantOv.data.audit_errors).toBe(1);
-          expect(variantOv.report).toContain(projectDirNameError(badName));
-          expect(variantOv.report).toContain("OS 家族");
-          expect(variantOv.report).toContain("projects/<项目名>-ios");
-        }
+        expect(variantOv.audit_errors).toBe(1);
+        expect(String(variantOv.report)).toContain(projectDirNameError(badName));
+        expect(String(variantOv.report)).toContain("OS family");
+        expect(String(variantOv.report)).toContain("projects/<project>-ios");
       }
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
@@ -953,7 +911,7 @@ ${PROV}
       );
       fs.writeFileSync(
         path.join(androidDir, "pages/home.md"),
-        `---\n${PROV}\n---\n# Android Home\n## UI 示意\n<div>a</div>\n## 页面功能\n- a\n## 页面跳转\n- 无\n`,
+        `---\n${PROV}\n---\n# Android Home\n## UI Layout\n<div>a</div>\n## Capabilities\n- a\n## Navigation\n- 无\n`,
       );
       fs.writeFileSync(
         path.join(iosDir, "index.md"),
@@ -961,35 +919,29 @@ ${PROV}
       );
       fs.writeFileSync(
         path.join(iosDir, "pages/home.md"),
-        `---\n${PROV}\n---\n# iOS Home\n## UI 示意\n<div>i</div>\n## 页面功能\n- i\n## 页面跳转\n- 无\n`,
+        `---\n${PROV}\n---\n# iOS Home\n## UI Layout\n<div>i</div>\n## Capabilities\n- i\n## Navigation\n- 无\n`,
       );
 
       const cache = new MapCache();
 
       const androidOv = handleMapOverview(
         cache,
-        { workspace_root: tmp },
-        { activePlatform: "android", currentPage: "com.example.shop/.MainActivity" },
+        { workspaceRoot: tmp },
+        { activePlatform: "android", currentForeground: "com.example.shop/.MainActivity" },
       );
-      expect(androidOv.ok).toBe(true);
-      if (androidOv.ok) {
-        expect(androidOv.data.multiple).toBeUndefined();
-        expect(androidOv.data.project).toBe("Shop Android");
-        expect(androidOv.data.project_dir).toBe("projects/shop-android");
-      }
+      expect(androidOv.multiple).toBeUndefined();
+      expect(androidOv.project).toBe("Shop Android");
+      expect(androidOv.project_dir).toBe("projects/shop-android");
 
       for (const iosVariant of ["ios-simulator", "ios-device"] as const) {
         const iosOv = handleMapOverview(
           cache,
-          { workspace_root: tmp },
-          { activePlatform: iosVariant, currentApp: "com.example.shop" },
+          { workspaceRoot: tmp },
+          { activePlatform: iosVariant, currentForeground: "com.example.shop" },
         );
-        expect(iosOv.ok).toBe(true);
-        if (iosOv.ok) {
-          expect(iosOv.data.multiple).toBeUndefined();
-          expect(iosOv.data.project).toBe("Shop iOS");
-          expect(iosOv.data.project_dir).toBe("projects/shop-ios");
-        }
+        expect(iosOv.multiple).toBeUndefined();
+        expect(iosOv.project).toBe("Shop iOS");
+        expect(iosOv.project_dir).toBe("projects/shop-ios");
       }
 
       // 2. Stray platform: in suffixless directories must NOT synthesize a platform for disambiguation
@@ -1009,14 +961,68 @@ ${PROV}
 
       const ambOv = handleMapOverview(
         cache,
-        { workspace_root: wsNoSuffix },
-        { activePlatform: "ios-simulator", currentApp: "com.example.shop" },
+        { workspaceRoot: wsNoSuffix },
+        { activePlatform: "ios-simulator", currentForeground: "com.example.shop" },
       );
-      expect(ambOv.ok).toBe(true);
-      if (ambOv.ok) {
-        expect(ambOv.data.multiple).toBe(true);
-        expect(ambOv.data.project).toBeUndefined();
-      }
+      expect(ambOv.multiple).toBe(true);
+      expect(ambOv.project).toBeUndefined();
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("warns on unexpected archive files/directories without polluting domain_count or causing errors", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-map-unexpected-"));
+    try {
+      const proj = path.join(tmp, "projects/demo-ios");
+      fs.mkdirSync(path.join(proj, "pages"), { recursive: true });
+      fs.mkdirSync(path.join(proj, "features"), { recursive: true });
+      fs.mkdirSync(path.join(proj, "domain"), { recursive: true });
+      fs.mkdirSync(path.join(proj, "screenshots/sub"), { recursive: true });
+      fs.mkdirSync(path.join(proj, "tmp_dir"), { recursive: true });
+      fs.writeFileSync(path.join(proj, "screenshots/home.png"), "png");
+      fs.writeFileSync(path.join(proj, "index.md"), "---\nname: Demo\napp_id: com.demo\n---\n# Demo\n- [[pages/home]]\n");
+      fs.writeFileSync(
+        path.join(proj, "pages/home.md"),
+        `---\nroute: external\n${PROV}\n---\n# Home\n`,
+      );
+      // Unexpected entries of various types (files, stray .md, folders)
+      fs.writeFileSync(path.join(proj, "draft.md"), "# Stray Markdown\n");
+      fs.writeFileSync(path.join(proj, "scratch.txt"), "junk");
+      fs.writeFileSync(path.join(proj, "tmp_dir/broken.md"), "---\n\tbad\n---\n");
+      fs.writeFileSync(path.join(proj, "pages/raw.png"), "png");
+      fs.writeFileSync(path.join(proj, "features/blob.json"), "{}");
+      fs.writeFileSync(path.join(proj, "domain/stray.txt"), "x");
+      fs.writeFileSync(path.join(proj, "screenshots/readme.txt"), "x");
+      fs.writeFileSync(path.join(proj, ".DS_Store"), "hidden");
+
+      const cache = new MapCache();
+      const ov = handleMapOverview(cache, { workspaceRoot: tmp, includeAudit: true }, {});
+      expect(ov.audit_errors).toBe(0);
+      expect(ov.domain_count).toBe(0);
+      expect(String(ov.report)).toContain("draft.md unexpected file in project archive (suspected misplaced artifact");
+      expect(String(ov.report)).toContain("scratch.txt unexpected file in project archive");
+      expect(String(ov.report)).toContain("tmp_dir/ unexpected directory in project archive");
+      expect(String(ov.report)).toContain("pages/raw.png unexpected non-markdown file in pages/");
+      expect(String(ov.report)).toContain("features/blob.json unexpected non-markdown file in features/");
+      expect(String(ov.report)).toContain("domain/stray.txt unexpected non-markdown file in domain/");
+      expect(String(ov.report)).toContain("screenshots/sub/ unexpected subdirectory in screenshots/");
+      expect(String(ov.report)).toContain("screenshots/readme.txt unexpected non-image file in screenshots/");
+      expect(String(ov.report)).not.toContain(".DS_Store");
+
+      // Direct ProjectGraph.build also guards against stray .md outside standard dirs
+      const { docs, fsCtx } = sampleDocs();
+      const withStray = [
+        ...docs,
+        parseMarkdownDoc("stray.md", "# Stray Root Doc\n"),
+        parseMarkdownDoc("misc/extra.md", "# Stray Subdir Doc\n"),
+      ];
+      const g = ProjectGraph.build("示例应用-android", withStray, fsCtx);
+      expect(g.auditCounts().errors).toBe(0);
+      expect(g.byId.has("stray")).toBe(false);
+      expect(g.byId.has("misc/extra")).toBe(false);
+      expect(g.audit.warnings.some((w) => w.includes("stray.md unexpected markdown file"))).toBe(true);
+      expect(g.audit.warnings.some((w) => w.includes("misc/extra.md unexpected markdown file"))).toBe(true);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

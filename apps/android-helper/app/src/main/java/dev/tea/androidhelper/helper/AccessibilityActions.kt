@@ -33,6 +33,9 @@ internal data class ElementMatch(
 internal data class SelectedElement(
     val match: ElementMatch,
     val warning: String? = null,
+    val windowSnapshots: List<WindowSnapshot> = emptyList(),
+    val screenWidth: Int = 0,
+    val screenHeight: Int = 0,
 ) {
     fun dispose() {
         match.dispose()
@@ -78,10 +81,11 @@ internal object AccessibilityActions {
         val anchorCount: Int? = null,
         val width: Int = 0,
         val height: Int = 0,
+        val windowSnapshots: List<WindowSnapshot> = emptyList(),
     )
 
     private data class CapturedNode(
-        val node: AccessibilityNodeInfo,
+        val node: AccessibilityNodeInfo?,
         val viewport: NodeViewport,
         val windowId: Int?,
         val windowLayer: Int?,
@@ -93,6 +97,7 @@ internal object AccessibilityActions {
         service: AccessibilityService,
         selector: ElementSelector,
         visibleOnly: Boolean = false,
+        captureWindowSnapshots: Boolean = false,
     ): FindOutcome {
         validate(selector)
         val matcher = SelectorMatcher(selector)
@@ -102,14 +107,20 @@ internal object AccessibilityActions {
         }
         val size = TreeDumper.physicalDisplaySize(service)
         val screen = Rect(0, 0, size.x, size.y)
-        val windows = try {
-            service.windows
-        } catch (_: Throwable) {
-            emptyList()
-        }
-
-        val roots = collectSelectedRoots(service, windows, screen, selector.includeSystemUi)
+        val windows = runCatching { service.windows }.getOrDefault(emptyList())
+        var roots: List<RootEntry> = emptyList()
         try {
+            roots = collectSelectedRoots(service, windows, screen, selector.includeSystemUi)
+            val snapshots = if (captureWindowSnapshots && windows.isNotEmpty()) {
+                val pkgByWindowId = HashMap<Int, String?>(roots.size)
+                for (entry in roots) {
+                    val wid = entry.window?.id ?: continue
+                    pkgByWindowId[wid] = entry.root.packageName?.toString()
+                }
+                snapshotWindows(windows, pkgByWindowId)
+            } else {
+                emptyList()
+            }
             if (anchorMatcher == null) {
                 val result = mutableListOf<ElementMatch>()
                 for ((root, clip, win) in roots) {
@@ -129,6 +140,7 @@ internal object AccessibilityActions {
                     anchorCount = null,
                     width = size.x,
                     height = size.y,
+                    windowSnapshots = snapshots,
                 )
             }
 
@@ -156,15 +168,17 @@ internal object AccessibilityActions {
                         anchorCount = 0,
                         width = size.x,
                         height = size.y,
+                        windowSnapshots = snapshots,
                     )
                     is AnchorResolution.Matched -> {
                         val out = ArrayList<ElementMatch>(res.targetIndices.size)
                         for (idx in res.targetIndices) {
-                            transferIndices.add(idx)
                             val c = captured[idx]
+                            val node = c.node ?: continue
+                            transferIndices.add(idx)
                             out.add(
                                 ElementMatch(
-                                    node = c.node,
+                                    node = node,
                                     viewport = c.viewport,
                                     windowId = c.windowId,
                                     windowLayer = c.windowLayer,
@@ -177,13 +191,14 @@ internal object AccessibilityActions {
                             anchorCount = res.anchorCount,
                             width = size.x,
                             height = size.y,
+                            windowSnapshots = snapshots,
                         )
                     }
                 }
             } finally {
                 for (i in captured.indices) {
                     if (i !in transferIndices) {
-                        captured[i].node.recycleCompat()
+                        captured[i].node?.recycleCompat()
                     }
                 }
             }
@@ -191,6 +206,41 @@ internal object AccessibilityActions {
             roots.forEach { (root, _, _) -> root.recycleCompat() }
             windows.forEach(AccessibilityWindowInfo::recycleCompat)
         }
+    }
+
+    private fun snapshotWindows(
+        windows: List<AccessibilityWindowInfo>,
+        pkgByWindowId: Map<Int, String?>,
+    ): List<WindowSnapshot> {
+        val snapshots = ArrayList<WindowSnapshot>(windows.size)
+        val rect = Rect()
+        for (win in windows) {
+            win.getBoundsInScreen(rect)
+            val isA11yOverlay = win.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
+            val isSystem = win.type == AccessibilityWindowInfo.TYPE_SYSTEM
+            val isFocusedOrActive = win.isFocused || win.isActive
+            val pkg = if (pkgByWindowId.containsKey(win.id)) {
+                pkgByWindowId[win.id]
+            } else if (!isA11yOverlay && (!isSystem || isFocusedOrActive)) {
+                windowPackage(win)
+            } else {
+                null
+            }
+            snapshots.add(
+                WindowSnapshot(
+                    id = win.id,
+                    layer = win.layer,
+                    bounds = BoundsBox(rect.left, rect.top, rect.right, rect.bottom),
+                    isInputMethod = win.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD,
+                    isSystemWindow = isSystem,
+                    isAccessibilityOverlay = isA11yOverlay,
+                    isFocusedOrActive = isFocusedOrActive,
+                    title = if (!isA11yOverlay) win.title?.toString() else null,
+                    packageName = pkg,
+                ),
+            )
+        }
+        return snapshots
     }
 
     private data class RootEntry(
@@ -222,37 +272,13 @@ internal object AccessibilityActions {
                 }
             }
         }
-        return selectWithFallback(entries) {
-            val root = try {
-                service.rootInActiveWindow
-            } catch (_: Throwable) {
-                null
-            }
-            if (root == null) {
-                null
-            } else if (root.packageName == service.packageName) {
-                root.recycleCompat()
-                null
-            } else {
-                RootEntry(root, screen ?: Rect(), null)
-            }
+        if (entries.isNotEmpty()) return entries
+        val root = runCatching { service.rootInActiveWindow }.getOrNull() ?: return emptyList()
+        if (root.packageName == service.packageName) {
+            root.recycleCompat()
+            return emptyList()
         }
-    }
-
-    private fun collectSelectedRoots(
-        service: AccessibilityService,
-        includeSystemUi: Boolean,
-    ): List<RootEntry> {
-        val windows = try {
-            service.windows
-        } catch (_: Throwable) {
-            emptyList()
-        }
-        return try {
-            collectSelectedRoots(service, windows, screen = null, includeSystemUi = includeSystemUi)
-        } finally {
-            windows.forEach(AccessibilityWindowInfo::recycleCompat)
-        }
+        return listOf(RootEntry(root, screen ?: Rect(), null))
     }
 
     private fun deduplicateElementMatches(matches: List<ElementMatch>): List<ElementMatch> =
@@ -362,11 +388,22 @@ internal object AccessibilityActions {
         selector: ElementSelector,
         timeoutMs: Long = DEFAULT_CLICK_TIMEOUT_MS,
     ): SelectedElement {
+        var latestSnapshots: List<WindowSnapshot> = emptyList()
+        var latestWidth = 0
+        var latestHeight = 0
         val picked = awaitSelected(
             selector = selector,
             timeoutMs = timeoutMs,
             find = {
-                val outcome = findOutcome(service, selector, visibleOnly = true)
+                val outcome = findOutcome(
+                    service,
+                    selector,
+                    visibleOnly = true,
+                    captureWindowSnapshots = true,
+                )
+                latestSnapshots = outcome.windowSnapshots
+                latestWidth = outcome.width
+                latestHeight = outcome.height
                 outcome.matches to outcome.anchorCount
             },
             describeMatch = ::describe,
@@ -375,14 +412,21 @@ internal object AccessibilityActions {
                 notFoundMessage(service, selector, timeout, anchorCount)
             },
         )
-        return SelectedElement(match = picked.match, warning = picked.warning)
+        return SelectedElement(
+            match = picked.match,
+            warning = picked.warning,
+            windowSnapshots = latestSnapshots,
+            screenWidth = latestWidth,
+            screenHeight = latestHeight,
+        )
     }
 
     suspend fun click(
         service: AccessibilityService,
-        match: ElementMatch,
+        selected: SelectedElement,
         durationMs: Long = 60L,
     ): Pair<Float, Float> {
+        val match = selected.match
         val bounds = match.bounds
         if (bounds.isEmpty) {
             throw HelperCommandException(
@@ -390,7 +434,13 @@ internal object AccessibilityActions {
                 "The matched element has no visible area. Scroll it into view before interacting.",
             )
         }
-        val (x, y) = resolveSafeTapAndCheckOcclusion(service, match)
+        val (x, y) = resolveSafeTapAndCheckOcclusion(
+            service = service,
+            match = match,
+            snapshots = selected.windowSnapshots,
+            screenWidth = selected.screenWidth,
+            screenHeight = selected.screenHeight,
+        )
         dispatchTap(service, x, y, durationMs)
         return x to y
     }
@@ -398,111 +448,30 @@ internal object AccessibilityActions {
     private fun resolveSafeTapAndCheckOcclusion(
         service: AccessibilityService,
         match: ElementMatch,
+        snapshots: List<WindowSnapshot>,
+        screenWidth: Int,
+        screenHeight: Int,
     ): Pair<Float, Float> {
         val bounds = match.bounds
         val targetBox = BoundsBox(bounds.left, bounds.top, bounds.right, bounds.bottom)
-        val fallback = ((bounds.left + bounds.right) / 2f) to ((bounds.top + bounds.bottom) / 2f)
-        return withWindowSnapshots(
-            service = service,
-            match = match,
-            intersectsTarget = { box ->
-                !box.isEmpty &&
-                    box.left < targetBox.right &&
-                    box.right > targetBox.left &&
-                    box.top < targetBox.bottom &&
-                    box.bottom > targetBox.top
-            },
-            onEmpty = { fallback },
-        ) { snapshots, screenWidth, screenHeight ->
-            when (
-                val res = ClickOcclusionGuard.resolveTapTarget(
-                    targetBounds = targetBox,
-                    targetWindowId = match.windowId,
-                    targetWindowLayer = match.windowLayer,
-                    targetIsInputMethod = match.windowIsInputMethod,
-                    windows = snapshots,
-                    helperPackage = service.packageName,
-                    screenWidth = screenWidth,
-                    screenHeight = screenHeight,
-                )
-            ) {
-                is TargetTapResolution.TapPoint -> res.x to res.y
-                is TargetTapResolution.Occluded -> throwOccludedException(match, res.finding)
-            }
+        if (snapshots.isEmpty()) {
+            return ((bounds.left + bounds.right) / 2f) to ((bounds.top + bounds.bottom) / 2f)
         }
-    }
-
-    private inline fun <T> withWindowSnapshots(
-        service: AccessibilityService,
-        match: ElementMatch,
-        intersectsTarget: (BoundsBox) -> Boolean,
-        onEmpty: () -> T,
-        block: (snapshots: List<WindowSnapshot>, screenWidth: Int, screenHeight: Int) -> T,
-    ): T {
-        val windows = try {
-            service.windows
-        } catch (_: Throwable) {
-            emptyList()
+        return when (
+            val res = ClickOcclusionGuard.resolveTapTarget(
+                targetBounds = targetBox,
+                targetWindowId = match.windowId,
+                targetWindowLayer = match.windowLayer,
+                targetIsInputMethod = match.windowIsInputMethod,
+                windows = snapshots,
+                helperPackage = service.packageName,
+                screenWidth = screenWidth,
+                screenHeight = screenHeight,
+            )
+        ) {
+            is TargetTapResolution.TapPoint -> res.x to res.y
+            is TargetTapResolution.Occluded -> throwOccludedException(match, res.finding)
         }
-        if (windows.isEmpty()) return onEmpty()
-        return try {
-            val size = TreeDumper.physicalDisplaySize(service)
-            val snapshots = ArrayList<WindowSnapshot>(windows.size)
-            val rect = Rect()
-            for (win in windows) {
-                win.getBoundsInScreen(rect)
-                val box = BoundsBox(rect.left, rect.top, rect.right, rect.bottom)
-                val isIme = win.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD
-                val isA11yOverlay = win.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
-                val isSystem = win.type == AccessibilityWindowInfo.TYPE_SYSTEM
-                val isFocusedOrActive = win.isFocused || win.isActive
-                val relevantCandidate = isRelevantUpperWindowCandidate(
-                    targetWindowId = match.windowId,
-                    targetWindowLayer = match.windowLayer,
-                    windowId = win.id,
-                    windowLayer = win.layer,
-                    isAccessibilityOverlay = isA11yOverlay,
-                    isSystemWindow = isSystem,
-                    isFocusedOrActive = isFocusedOrActive,
-                    intersectsTarget = intersectsTarget(box),
-                )
-                val pkg = if (relevantCandidate) windowPackage(win) else null
-                val title = if (relevantCandidate) win.title?.toString() else null
-                snapshots.add(
-                    WindowSnapshot(
-                        id = win.id,
-                        layer = win.layer,
-                        bounds = box,
-                        isInputMethod = isIme,
-                        isSystemWindow = isSystem,
-                        isAccessibilityOverlay = isA11yOverlay,
-                        isFocusedOrActive = isFocusedOrActive,
-                        title = title,
-                        packageName = pkg,
-                    ),
-                )
-            }
-            block(snapshots, size.x, size.y)
-        } finally {
-            windows.forEach(AccessibilityWindowInfo::recycleCompat)
-        }
-    }
-
-    internal fun isRelevantUpperWindowCandidate(
-        targetWindowId: Int?,
-        targetWindowLayer: Int?,
-        windowId: Int,
-        windowLayer: Int,
-        isAccessibilityOverlay: Boolean,
-        isSystemWindow: Boolean,
-        isFocusedOrActive: Boolean,
-        intersectsTarget: Boolean,
-    ): Boolean {
-        if (targetWindowId != null && windowId == targetWindowId) return false
-        if (isAccessibilityOverlay) return false
-        if (targetWindowLayer == null || windowLayer <= targetWindowLayer) return false
-        if (isSystemWindow && !isFocusedOrActive) return false
-        return intersectsTarget
     }
 
     private fun throwOccludedException(match: ElementMatch, finding: OcclusionFinding): Nothing {
@@ -655,7 +624,7 @@ internal object AccessibilityActions {
         )
         out.add(
             CapturedNode(
-                node = node.copyCompat(),
+                node = if (isTarget) node.copyCompat() else null,
                 viewport = viewport,
                 windowId = windowId,
                 windowLayer = windowLayer,
@@ -704,11 +673,17 @@ internal object AccessibilityActions {
         mode: MatchMode?,
         includeSystemUi: Boolean = false,
         limit: Int = 3,
+        includeId: Boolean = true,
     ): List<String> {
         if (mode == MatchMode.REGEX) return emptyList()
         val needle = normalize(raw)
         if (needle.isEmpty()) return emptyList()
-        val roots = collectSelectedRoots(service, includeSystemUi)
+        val windows = runCatching { service.windows }.getOrDefault(emptyList())
+        val roots = try {
+            collectSelectedRoots(service, windows, screen = null, includeSystemUi = includeSystemUi)
+        } finally {
+            windows.forEach(AccessibilityWindowInfo::recycleCompat)
+        }
         if (roots.isEmpty()) return emptyList()
         val found = mutableListOf<Triple<Double, String, String>>()
         var seen = 0
@@ -717,25 +692,22 @@ internal object AccessibilityActions {
             if (node.isVisibleToUser) {
                 val text = TreeDumper.textValue(node)?.takeIf { it.isNotBlank() }
                 val label = node.contentDescription?.toString()?.takeIf { it.isNotBlank() }
-                val id = node.viewIdResourceName.orEmpty()
-                for ((field, value) in listOf("text" to text, "label" to label)) {
+                val id = node.viewIdResourceName?.takeIf { it.isNotBlank() }
+                val idTag = id.orEmpty()
+                val fields = if (includeId) {
+                    listOf("text" to text, "label" to label, "id" to id)
+                } else {
+                    listOf("text" to text, "label" to label)
+                }
+                for ((field, value) in fields) {
                     if (value == null) continue
                     val score = similarity(needle, normalize(value))
-                    if (score >= 0.45) found += Triple(score, "$field=\"$value\"", id)
+                    if (score >= 0.45) {
+                        found += Triple(score, "$field=\"$value\"", if (field == "id") "" else idTag)
+                    }
                 }
             }
-            for (index in 0 until node.childCount) {
-                val child = try {
-                    node.getChild(index)
-                } catch (_: Throwable) {
-                    null
-                } ?: continue
-                try {
-                    walk(child)
-                } finally {
-                    child.recycleCompat()
-                }
-            }
+            node.forEachVisibleChild(::walk)
         }
         try {
             for (entry in roots) {
@@ -767,7 +739,13 @@ internal object AccessibilityActions {
         if (anchorQuery != null) {
             val resolvedAnchorCount = anchorCount ?: 0
             if (resolvedAnchorCount == 0) {
-                val closest = closestForRaw(service, anchorQuery, selector.matchMode, selector.includeSystemUi)
+                val closest = closestForRaw(
+                    service = service,
+                    raw = anchorQuery,
+                    mode = selector.matchMode,
+                    includeSystemUi = selector.includeSystemUi,
+                    includeId = false,
+                )
                 val suffix = if (closest.isEmpty()) "" else "\nClosest anchors: " + closest.joinToString("; ")
                 return "No anchor element matches anchor_text=\"$anchorQuery\"$timing." + suffix
             }
@@ -930,19 +908,13 @@ internal class FieldMatcher(raw: String?, private val mode: MatchMode, private v
     }
 }
 
-internal fun ElementSelector.describeWithoutAnchor(): String = buildList {
-    id?.let { add("id=\"$it\"") }
-    text?.let { add("text=\"$it\"") }
-    label?.let { add("label=\"$it\"") }
-    elementType?.let { add("element_type=\"$it\"") }
-    matchMode?.let { add("mode=${it.name.lowercase()}") }
-}.joinToString(" + ").ifBlank { "an empty selector" }
+internal fun ElementSelector.describeWithoutAnchor(): String = describe(includeAnchor = false)
 
-internal fun ElementSelector.describe(): String = buildList {
+internal fun ElementSelector.describe(includeAnchor: Boolean = true): String = buildList {
     id?.let { add("id=\"$it\"") }
     text?.let { add("text=\"$it\"") }
     label?.let { add("label=\"$it\"") }
     elementType?.let { add("element_type=\"$it\"") }
-    anchorText?.takeIf { it.isNotBlank() }?.let { add("anchor_text=\"$it\"") }
+    if (includeAnchor) anchorText?.takeIf { it.isNotBlank() }?.let { add("anchor_text=\"$it\"") }
     matchMode?.let { add("mode=${it.name.lowercase()}") }
 }.joinToString(" + ").ifBlank { "an empty selector" }

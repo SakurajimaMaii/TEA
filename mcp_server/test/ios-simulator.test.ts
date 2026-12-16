@@ -4,29 +4,28 @@ import os from "node:os";
 import path from "node:path";
 import { runWithAbortSignal } from "../src/abort.js";
 import {
-  IosHelperClient,
   IosHelperConnection,
   IosSimDeps,
   IosSimulatorConnection,
   IosSimulatorProvider,
-  IosSpawnedProcess,
   IpsDiagnosticsScanner,
   iosCapabilities,
   isTeaHelperAppId,
   parseBootedSimulators,
   parseIpsDiagnosticReport,
-  parseJpegDimensions,
   parsePingPayload,
   parseSimctlAppsPlistJson,
   resolveHardwareKeyboardConnected,
-  terminateRunner,
 } from "../src/device/ios/index.js";
 import {
   findReadySimulatorXctestrun,
-  resolvePrebuiltSimulatorReleaseDir,
   resolveSimulatorCacheDir,
 } from "../src/device/ios/simulator-build.js";
-import { getTeaPackageVersion } from "../src/device/ios/release-assets.js";
+import {
+  getTeaPackageVersion,
+  resolvePrebuiltSimulatorReleaseDir,
+} from "../src/device/ios/release-assets.js";
+import { type IosSpawnedProcess, terminateRunner } from "../src/device/process.js";
 import { DeviceError, emptyEnvBaseline } from "../src/device/types.js";
 import { TeaServer } from "../src/server.js";
 import { SessionManager } from "../src/session.js";
@@ -223,6 +222,7 @@ function createMockSimHarness(opts?: {
   pingSequence?: Array<Record<string, unknown> | Error>;
   appsPlistJson?: string;
   jpegBytes?: Buffer;
+  jpegDims?: { width: number; height: number };
   ipsFiles?: Record<string, { content: string; mtimeMs: number }>;
   helperSwipeWarning?: string;
 }) {
@@ -338,7 +338,7 @@ function createMockSimHarness(opts?: {
       throw err;
     },
     readFile: async (filePath) => {
-      if (filePath.endsWith("Host/Info.plist")) {
+      if (filePath.endsWith("Runner/Info.plist")) {
         return `<?xml version="1.0"?><plist><dict><key>CFBundleShortVersionString</key><string>0.1.0</string></dict></plist>`;
       }
       const base = path.basename(filePath);
@@ -404,18 +404,13 @@ function createMockSimHarness(opts?: {
       }
       if (pathname === "/screenshot") {
         const bytes = opts?.jpegBytes ?? defaultJpeg;
-        const dims = parseJpegDimensions(bytes);
         return new Response(new Uint8Array(bytes), {
           status: 200,
           headers: {
             "Content-Type": "image/jpeg",
-            ...(dims
-              ? {
-                  "X-Tea-Width": String(dims.width),
-                  "X-Tea-Height": String(dims.height),
-                  "X-Tea-Format": "jpeg",
-                }
-              : {}),
+            "X-Tea-Width": String(opts?.jpegDims?.width ?? 1179),
+            "X-Tea-Height": String(opts?.jpegDims?.height ?? 2556),
+            "X-Tea-Format": "jpeg",
           },
         });
       }
@@ -457,6 +452,13 @@ function createMockSimHarness(opts?: {
           resp.warning = opts.helperSwipeWarning;
         }
         return new Response(JSON.stringify(resp), { status: 200 });
+      }
+      if (pathname === "/clipboard") {
+        const body = (parsedBody ?? {}) as { text?: string };
+        return new Response(
+          JSON.stringify({ ok: true, detail: `clipboard dispatched (${(body.text ?? "").length} chars)` }),
+          { status: 200 },
+        );
       }
       if (pathname === "/landing") {
         return new Response(JSON.stringify({ ok: true, detail: "landed" }), { status: 200 });
@@ -673,7 +675,7 @@ describe("IosSimulatorProvider helpers and provider", () => {
     expect(harness.execCalls.some((c) => c.file === "plutil" && c.args.join(" ") === "-convert json -o - -")).toBe(true);
   });
 
-  it("launch(), stop(), and openUrl() invoke simctl and reject invalid entry or URI", async () => {
+  it("launch() invokes simctl while stop() and openUrl() route through the unified helper endpoints and reject invalid entry or URI", async () => {
     const harness = createMockSimHarness();
     const provider = new IosSimulatorProvider(harness.deps);
     const { connection } = await provider.prepare();
@@ -688,73 +690,59 @@ describe("IosSimulatorProvider helpers and provider", () => {
 
     await provider.stop(connection, "com.example.Demo");
     expect(
-      harness.execCalls.some((c) => c.args.join(" ") === "simctl terminate SIM-UDID-1 com.example.Demo"),
+      harness.fetchCalls.some(
+        (f) => new URL(f.url).pathname === "/terminate_app" && (f.body as { app_id?: string })?.app_id === "com.example.Demo",
+      ),
     ).toBe(true);
+    expect(
+      harness.execCalls.some((c) => c.args.join(" ") === "simctl terminate SIM-UDID-1 com.example.Demo"),
+    ).toBe(false);
 
     expect(await provider.openUrl(connection, "  myapp://item/42?a=1  ")).toBe("myapp://item/42?a=1");
     expect(
-      harness.execCalls.some(
-        (c) => c.args.join(" ") === "simctl openurl SIM-UDID-1 myapp://item/42?a=1",
+      harness.fetchCalls.some(
+        (f) => new URL(f.url).pathname === "/open_url" && (f.body as { url?: string })?.url === "myapp://item/42?a=1",
       ),
     ).toBe(true);
+    expect(harness.execCalls.some((c) => c.args[1] === "openurl")).toBe(false);
     for (const bad of ["", "   ", "example.com/no-scheme", "https://bad url", "https://a\nb"]) {
       await expect(provider.openUrl(connection, bad)).rejects.toThrow(DeviceError);
     }
   });
 
-  it("parseJpegDimensions & shot() parse SOF0/SOF2 physical dimensions while skipping EXIF APP1 thumbnails", async () => {
-    const sof0WithExif = buildJpegWithMarkers({
-      sofMarker: 0xc0,
-      width: 1179,
-      height: 2556,
-      includeApp0: true,
-      includeExifThumbSof: true,
-      extraFfPadding: true,
-    });
-    expect(parseJpegDimensions(sof0WithExif)).toEqual({ width: 1179, height: 2556 });
-
+  it("shot() reads physical pixel dimensions from helper response headers and rejects missing dimensions", async () => {
     const sof2Progressive = buildJpegWithMarkers({
       sofMarker: 0xc2,
       width: 1290,
       height: 2796,
       includeApp0: true,
     });
-    expect(parseJpegDimensions(sof2Progressive)).toEqual({ width: 1290, height: 2796 });
-
-    expect(parseJpegDimensions(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))).toBeNull();
-    expect(parseJpegDimensions(Buffer.from([0xff, 0xd8]))).toBeNull();
-
-    const harness = createMockSimHarness({ jpegBytes: sof2Progressive });
+    const harness = createMockSimHarness({
+      jpegBytes: sof2Progressive,
+      jpegDims: { width: 1290, height: 2796 },
+    });
     const provider = new IosSimulatorProvider(harness.deps);
     const { connection } = await provider.prepare();
     const frame = await provider.shot(connection);
     expect(frame.meta).toEqual({ width: 1290, height: 2796, format: "jpeg" });
     expect(frame.bytes.equals(sof2Progressive)).toBe(true);
-    expect(
-      harness.fetchCalls.some((f) => f.url.includes("/screenshot?quality=80")),
-    ).toBe(true);
-    expect(
-      harness.execCalls.some(
-        (c) => c.args.includes("screenshot"),
-      ),
-    ).toBe(false);
+    expect(harness.fetchCalls.some((f) => f.url.includes("/screenshot?quality=80"))).toBe(true);
+    expect(harness.execCalls.some((c) => c.args.includes("screenshot"))).toBe(false);
   });
 
-  it("setClipboard() pipes UTF-8 text to simctl pbcopy without dispatching /key", async () => {
+  it("setClipboard() posts UTF-8 text to /clipboard without simctl pbcopy or /key", async () => {
     const harness = createMockSimHarness();
     const provider = new IosSimulatorProvider(harness.deps);
     const { connection } = await provider.prepare();
 
     const text = "中文输入测试 🚀";
     const res = await provider.setClipboard(connection, text);
-    expect(res).toContain("clipboard set");
+    expect(res).toContain("clipboard dispatched");
 
-    const pbCall = harness.execCalls.find((c) => c.args[1] === "pbcopy");
-    expect(pbCall?.args).toEqual(["simctl", "pbcopy", "SIM-UDID-1"]);
-    expect(pbCall?.input).toBe(text);
-
-    const keyCall = harness.fetchCalls.find((f) => f.url.endsWith("/key"));
-    expect(keyCall).toBeUndefined();
+    const clipCall = harness.fetchCalls.find((f) => new URL(f.url).pathname === "/clipboard");
+    expect(clipCall?.body).toEqual({ text });
+    expect(harness.execCalls.find((c) => c.args[1] === "pbcopy")).toBeUndefined();
+    expect(harness.fetchCalls.find((f) => f.url.endsWith("/key"))).toBeUndefined();
   });
 
   it("pressKey() forwards home/enter/backspace and rejects paste/back/recents/notifications with unsupported_key", async () => {
@@ -1022,9 +1010,7 @@ describe("IosSimulatorProvider helpers and provider", () => {
       "notification",
       "keyboard_shown",
       "keyboard_hidden",
-      "window_changed",
       "app_changed",
-      "page_changed",
     ]);
 
     // 401 maps to authentication error without retry; uiSignals surfaces errors honestly instead of returning fake empty signals
@@ -1102,31 +1088,33 @@ describe("IosSimulatorProvider helpers and provider", () => {
     expect(hangHarness.runnerProcess.killSignals).toContain("SIGTERM");
   });
 
-  it("page() buffers drained /state events so subsequent uiSignals() preserves them without loss or duplication", async () => {
+  it("page() reads GET /state?peek=1 non-destructively so subsequent uiSignals() still receives queued helper events", async () => {
     const harness = createMockSimHarness();
-    // Simulate destructive XCTestDriver GET /state drain semantics: each GET /state drains and clears helper events.
     let helperEvents: Array<Record<string, unknown>> = [
       { kind: "keyboard_shown", epoch_ms: 1_765_000_000_100, pkg: "com.example.Demo", text: "" },
       { kind: "notification", epoch_ms: 1_765_000_000_200, pkg: null, text: "Saved draft" },
     ];
     let failState = false;
-    const drainingDeps: IosSimDeps = {
+    const seenStateUrls: string[] = [];
+    const peekingDeps: IosSimDeps = {
       ...harness.deps,
       fetch: (async (input: string | URL | Request, init?: RequestInit) => {
         const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-        if (new URL(url).pathname === "/state") {
+        const parsedUrl = new URL(url);
+        if (parsedUrl.pathname === "/state") {
+          seenStateUrls.push(parsedUrl.pathname + parsedUrl.search);
           if (failState) {
             throw new Error("transient /state failure");
           }
-          const drained = helperEvents;
-          helperEvents = [];
+          const isPeek = parsedUrl.searchParams.get("peek") === "1";
+          const events = isPeek ? [] : helperEvents.splice(0);
           return new Response(
             JSON.stringify({
               ok: true,
               now_epoch_ms: 1_765_000_000_500,
               keyboard_visible: true,
               active_app: "com.example.Demo",
-              events: drained,
+              events,
             }),
             { status: 200 },
           );
@@ -1135,12 +1123,13 @@ describe("IosSimulatorProvider helpers and provider", () => {
       }) as typeof globalThis.fetch,
     };
 
-    const provider = new IosSimulatorProvider(drainingDeps);
+    const provider = new IosSimulatorProvider(peekingDeps);
     const { connection } = await provider.prepare();
 
-    // page() drains helper /state (getting keyboard_shown + notification)
+    // page() calls GET /state?peek=1 without draining helperEvents
     expect(await provider.page(connection)).toBe("com.example.Demo");
-    expect(helperEvents).toEqual([]);
+    expect(seenStateUrls).toEqual(["/state?peek=1"]);
+    expect(helperEvents).toHaveLength(2);
 
     // New event arrives before finalizeRun() calls uiSignals()
     helperEvents.push({
@@ -1159,11 +1148,11 @@ describe("IosSimulatorProvider helpers and provider", () => {
       "keyboard_hidden",
     ]);
 
-    // Second uiSignals() must NOT duplicate already-drained buffered events
+    // Second uiSignals() must NOT duplicate already-drained events
     const secondSignals = await provider.uiSignals(connection);
     expect(secondSignals.events).toEqual([]);
 
-    // If /state fails inside uiSignals(), the error propagates while previously drained events stay buffered until recovery
+    // Transient /state failure propagates and preserves undrained helper events until recovery
     helperEvents.push({
       kind: "notification",
       epoch_ms: 1_765_000_000_600,
@@ -1187,6 +1176,7 @@ describe("IosSimulatorProvider helpers and provider", () => {
 
     let currentTree = "[1179x2556 rotation=0]\n- Button label=\"Go\" [0,0][100,100]";
     let currentJpeg = buildJpegWithMarkers({ width: 1179, height: 2556, includeApp0: true });
+    let currentDims = { width: 1179, height: 2556 };
     let nextSwipeWarning = landscapeWarning;
 
     const rotatingDeps: IosSimDeps = {
@@ -1195,13 +1185,12 @@ describe("IosSimulatorProvider helpers and provider", () => {
         const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
         const pathname = new URL(url).pathname;
         if (pathname === "/screenshot") {
-          const dims = parseJpegDimensions(currentJpeg)!;
           return new Response(new Uint8Array(currentJpeg), {
             status: 200,
             headers: {
               "Content-Type": "image/jpeg",
-              "X-Tea-Width": String(dims.width),
-              "X-Tea-Height": String(dims.height),
+              "X-Tea-Width": String(currentDims.width),
+              "X-Tea-Height": String(currentDims.height),
               "X-Tea-Format": "jpeg",
             },
           });
@@ -1239,6 +1228,7 @@ describe("IosSimulatorProvider helpers and provider", () => {
 
     // 1. Rotate to landscape observed via shot() -> swipe forwards raw coordinates with zero extra /ping calls
     currentJpeg = buildJpegWithMarkers({ width: 2556, height: 1179, includeApp0: true });
+    currentDims = { width: 2556, height: 1179 };
     const frame = await provider.shot(connection);
     expect(frame.meta).toEqual({ width: 2556, height: 1179, format: "jpeg" });
 
@@ -1412,7 +1402,7 @@ describe("IosSimulatorProvider helpers and provider", () => {
       expect(out1).toContain("[invalid_argument]");
       expect(out1).toContain("does not clear existing text on iOS");
       expect(out1).toContain("[unsupported_key]");
-      expect(out1).toContain("clipboard set (4 chars)");
+      expect(out1).toContain("clipboard dispatched (4 chars)");
       expect(out1).toContain("warning: 'Helper gesture notice: synthetic warning on swipe.'");
       expect(out1).toContain("[warning: Helper gesture notice: synthetic warning on swipe.]");
       expect(out1).toContain("kind: 'notification'");
@@ -1624,7 +1614,16 @@ describe("IosSimulatorProvider helpers and provider", () => {
     const { connection } = await provider.prepare();
     expect(connection.serial).toBe("SIM-UDID-1");
 
-    // Pipes were unsubscribed from appendTail and switched to flowing discard mode via .resume() (never .destroy())
+    // Post-prepare monitor stays attached to capture mid-session runner crashes (C9), absorbing errors safely
+    expect(stdoutSpy.listenerCount).toBe(1);
+    expect(stderrSpy.listenerCount).toBe(1);
+    expect(stdoutSpy.destroy).not.toHaveBeenCalled();
+    expect(stderrSpy.destroy).not.toHaveBeenCalled();
+    expect(() => proc.emit("error", new Error("late EPIPE"))).not.toThrow();
+    expect(connection.runnerExitDetail?.()).toContain("late EPIPE");
+
+    // On dispose, monitor detaches cleanly and switches pipes to flowing discard mode via .resume() (never .destroy())
+    await provider.dispose(connection);
     expect(stdoutSpy.removeListener).toHaveBeenCalledTimes(1);
     expect(stderrSpy.removeListener).toHaveBeenCalledTimes(1);
     expect(stdoutSpy.listenerCount).toBe(0);
@@ -1633,9 +1632,7 @@ describe("IosSimulatorProvider helpers and provider", () => {
     expect(stderrSpy.resume).toHaveBeenCalledTimes(1);
     expect(stdoutSpy.destroy).not.toHaveBeenCalled();
     expect(stderrSpy.destroy).not.toHaveBeenCalled();
-
-    // Post-prepare error event must be safely absorbed by the fallback error listener
-    expect(() => proc.emit("error", new Error("late EPIPE"))).not.toThrow();
+    expect(() => proc.emit("error", new Error("post-dispose EPIPE"))).not.toThrow();
   });
 
   it("pollCrashes & pollSystemEvents exclude physical iOS platform=2 .ips files while retaining simulator platform=7", async () => {
@@ -1986,11 +1983,10 @@ describe("IosSimulatorProvider helpers and provider", () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-ios-cache-hash-"));
     try {
       const helperRoot = path.join(tmp, "apps/ios-helper");
-      fs.mkdirSync(path.join(helperRoot, "Host"), { recursive: true });
       fs.mkdirSync(path.join(helperRoot, "Runner"), { recursive: true });
       fs.mkdirSync(path.join(helperRoot, "scripts"), { recursive: true });
       fs.writeFileSync(
-        path.join(helperRoot, "Host/Info.plist"),
+        path.join(helperRoot, "Runner/Info.plist"),
         `<plist><dict><key>CFBundleShortVersionString</key><string>0.1.0</string></dict></plist>`,
       );
       fs.writeFileSync(path.join(helperRoot, "Runner/XCTestDriver.swift"), "let version = 1\n");
@@ -2041,6 +2037,19 @@ describe("IosSimulatorProvider helpers and provider", () => {
       fs.writeFileSync(path.join(helperRoot, "scripts/ensure-wda.sh"), "#!/usr/bin/env bash\nWDA_REF=v16.16.0\n");
       const cacheDir5 = await resolveSimulatorCacheDir(makeBuildDeps(), helperRoot);
       expect(cacheDir5).not.toBe(cacheDir4);
+
+      // Edit Runner localization .strings or localize-runner.sh -> source hash changes
+      fs.mkdirSync(path.join(helperRoot, "Runner/Localization/zh-Hans.lproj"), { recursive: true });
+      fs.writeFileSync(
+        path.join(helperRoot, "Runner/Localization/zh-Hans.lproj/InfoPlist.strings"),
+        `"CFBundleDisplayName" = "TEA 助手";\n`,
+      );
+      const cacheDir6 = await resolveSimulatorCacheDir(makeBuildDeps(), helperRoot);
+      expect(cacheDir6).not.toBe(cacheDir5);
+
+      fs.writeFileSync(path.join(helperRoot, "scripts/localize-runner.sh"), "#!/usr/bin/env bash\n");
+      const cacheDir7 = await resolveSimulatorCacheDir(makeBuildDeps(), helperRoot);
+      expect(cacheDir7).not.toBe(cacheDir6);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
@@ -2130,11 +2139,10 @@ describe("IosSimulatorProvider helpers and provider", () => {
     stateMode = "bad_epoch";
     await expect(provider.uiSignals(connection)).rejects.toMatchObject({ kind: "command" });
 
-    // Previously buffered event must still be intact once /state recovers,
-    // AND live active_app: null must NOT be masked by stale buffered active_app
+    // Recovery returns clean live state (including active_app: null)
     stateMode = "ok";
     const recovered = await provider.uiSignals(connection);
-    expect(recovered.events.map((e) => e.detail)).toEqual(['[com.example.Demo] "Queued"']);
+    expect(recovered.events).toEqual([]);
     expect(recovered.activeApp).toBeNull();
 
     // waitTransient must reject non-"notification" kind rather than coercing it
@@ -2144,7 +2152,7 @@ describe("IosSimulatorProvider helpers and provider", () => {
     ).rejects.toMatchObject({ kind: "command" });
   });
 
-  it("IosHelperClient supports /screenshot, /clipboard, /open_url, /terminate_app, real device clock, and error propagation", async () => {
+  it("IosProvider supports /screenshot, /clipboard, /open_url, /terminate_app, real device clock via /ping, and error propagation", async () => {
     const jpeg = buildJpegWithMarkers({ width: 1179, height: 2556, includeApp0: true });
     const calls: Array<{ url: string; method: string; body?: unknown }> = [];
     let nextShotMode: "ok_headers" | "ok_no_headers" | "failed" | "device_locked" | "timeout" = "ok_headers";
@@ -2153,7 +2161,7 @@ describe("IosSimulatorProvider helpers and provider", () => {
     let pingAttempt = 0;
     let cancelledPingBody = false;
 
-    const client = new IosHelperClient({
+    const client = new IosSimulatorProvider({
       sleep: async () => {},
       fetch: (async (input: string | URL | Request, init?: RequestInit) => {
         const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
@@ -2180,26 +2188,7 @@ describe("IosSimulatorProvider helpers and provider", () => {
               scale: 3,
               width_pt: 393,
               height_pt: 852,
-              now_epoch_ms: 1_770_000_000_123,
-            }),
-            { status: 200 },
-          );
-        }
-        if (pathname === "/state") {
-          return new Response(
-            JSON.stringify({
-              ok: true,
-              now_epoch_ms: 1_770_000_005_456,
-              keyboard_visible: false,
-              active_app: "com.example.App",
-              events: [
-                {
-                  kind: "notification",
-                  epoch_ms: 1_770_000_005_100,
-                  pkg: "com.example.App",
-                  text: "Clock sync event",
-                },
-              ],
+              now_epoch_ms: pingAttempt === 2 ? 1_770_000_000_123 : 1_770_000_005_456,
             }),
             { status: 200 },
           );
@@ -2292,7 +2281,7 @@ describe("IosSimulatorProvider helpers and provider", () => {
     };
     expect(await client.deviceEpochMs(connWithClock)).toBe(1_770_000_000_123);
 
-    // Without ping clock, deviceEpochMs reads /state and preserves drained events for subsequent uiSignals
+    // Without cached ping clock, deviceEpochMs queries non-destructive /ping (never /state)
     const connWithoutClock: IosHelperConnection = {
       serial: "00008030-0000000000000002",
       port: 19200,
@@ -2301,19 +2290,18 @@ describe("IosSimulatorProvider helpers and provider", () => {
       heightPx: 2556,
     };
     expect(await client.deviceEpochMs(connWithoutClock)).toBe(1_770_000_005_456);
-    const drained = await client.uiSignals(connWithoutClock);
-    expect(drained.events.some((e) => e.detail.includes("Clock sync event"))).toBe(true);
+    expect(calls.some((c) => new URL(c.url).pathname === "/state")).toBe(false);
 
-    // shot() with headers, fallback to JPEG dimensions, and screenshot_failed error
+    // shot() with headers, rejects missing dimensions, and propagates screenshot_failed/device_locked/timeout
     const frame1 = await client.shot(connWithClock);
     expect(frame1.meta).toEqual({ width: 1179, height: 2556, format: "jpeg" });
     expect(frame1.bytes.equals(jpeg)).toBe(true);
     expect(calls.at(-1)?.url).toBe("http://127.0.0.1:19200/screenshot?quality=80");
 
     nextShotMode = "ok_no_headers";
-    const frame2 = await client.shot(connWithClock, { quality: 90 });
-    expect(frame2.meta).toEqual({ width: 1179, height: 2556, format: "jpeg" });
-    expect(calls.at(-1)?.url).toBe("http://127.0.0.1:19200/screenshot?quality=90");
+    await expect(client.shot(connWithClock, { quality: 90 })).rejects.toMatchObject({
+      code: "screenshot_failed",
+    });
 
     nextShotMode = "failed";
     await expect(client.shot(connWithClock)).rejects.toMatchObject({ code: "screenshot_failed" });
@@ -2334,7 +2322,7 @@ describe("IosSimulatorProvider helpers and provider", () => {
       message: "Screenshot timed out after 5.0s.",
     });
 
-    // setClipboard(), openUrl(), terminateApp() happy paths and error propagation
+    // setClipboard(), openUrl(), stop() happy paths and error propagation
     expect(await client.setClipboard(connWithClock, "hello")).toBe("clipboard dispatched (5 chars)");
     expect(calls.at(-1)).toMatchObject({ method: "POST", body: { text: "hello" } });
     await expect(client.setClipboard(connWithClock, "")).rejects.toMatchObject({ code: "invalid_argument" });
@@ -2352,9 +2340,9 @@ describe("IosSimulatorProvider helpers and provider", () => {
       code: "device_locked",
     });
 
-    await expect(client.terminateApp(connWithClock, " com.example.App ")).resolves.toBeUndefined();
+    await expect(client.stop(connWithClock, " com.example.App ")).resolves.toBeUndefined();
     expect(calls.at(-1)).toMatchObject({ method: "POST", body: { app_id: "com.example.App" } });
-    await expect(client.terminateApp(connWithClock, "bad bundle")).rejects.toMatchObject({
+    await expect(client.stop(connWithClock, "bad bundle")).rejects.toMatchObject({
       code: "invalid_argument",
     });
   });
@@ -2424,7 +2412,6 @@ describe("IosSimulatorProvider helpers and provider", () => {
 
     const scanner = new IpsDiagnosticsScanner({
       expectedPlatformCode: 2,
-      fallbackCrashSummary: "iOS device crash",
       resolveReportsDir: () => "/tmp/device-crashes",
       readDir: async () => Object.keys(files),
       readFile: async (p) => files[path.basename(p)]!.content,
@@ -2681,7 +2668,7 @@ describe("IosSimulatorProvider helpers and provider", () => {
     }
   });
 
-  it("parsePingPayload accepts tea-helper without tokenSet, IosHelperClient uses 10s selector budget, and terminateRunner handles signalCode & bounded SIGKILL fallback", async () => {
+  it("parsePingPayload accepts tea-helper without tokenSet, IosProvider uses 30s selector budget, and terminateRunner handles signalCode & bounded SIGKILL fallback", async () => {
     // 1. parsePingPayload contract
     expect(
       parsePingPayload(JSON.stringify({ ok: true, service: "tea-helper", width_pt: 393, height_pt: 852, scale: 3 })),
@@ -2690,8 +2677,8 @@ describe("IosSimulatorProvider helpers and provider", () => {
       parsePingPayload(JSON.stringify({ ok: true, service: "tea-ios-helper", width_pt: 393, height_pt: 852, scale: 3 })),
     ).toBeNull();
 
-    // 2. IosHelperClient.perform uses 30_000ms minBudgetMs for selector/swipe ops and dynamic length scaling for type_text
-    const abortingClient = new IosHelperClient({
+    // 2. IosProvider.perform uses 30_000ms minBudgetMs for selector/swipe ops and dynamic length scaling for type_text
+    const abortingClient = new IosSimulatorProvider({
       fetch: (async () => {
         const err = new Error("aborted");
         err.name = "AbortError";
@@ -2735,8 +2722,8 @@ describe("IosSimulatorProvider helpers and provider", () => {
       message: expect.stringContaining("18000 ms"),
     });
 
-    // 2b. IosHelperClient maps HTTP 409 stale_element directly without flattening to command_failed/internal
-    const staleClient = new IosHelperClient({
+    // 2b. IosProvider maps HTTP 409 stale_element directly without flattening to command_failed/internal
+    const staleClient = new IosSimulatorProvider({
       fetch: (async (_url, init) => {
         const payload = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
         expect(payload.ref).toBe("@e9");
@@ -2879,12 +2866,13 @@ describe("IosSimulatorProvider helpers and provider", () => {
       expect(h.spawnCalls[0]?.args).toContain(releaseXctestrun);
 
       // 2. Inside a TEA source checkout:
-      // - When local source-hash cache is missing, falls back to prebuilt release dir
+      // - When local source-hash cache is missing (and TEA_RELEASE_BASE_URL is unset),
+      //   MUST NOT silently fall back to a potentially stale prebuilt release dir.
       const helperRoot = path.join(tmp, "apps", "ios-helper");
-      fs.mkdirSync(path.join(helperRoot, "Host"), { recursive: true });
+      fs.mkdirSync(path.join(helperRoot, "Runner"), { recursive: true });
       fs.mkdirSync(path.join(helperRoot, "scripts"), { recursive: true });
       fs.writeFileSync(
-        path.join(helperRoot, "Host", "Info.plist"),
+        path.join(helperRoot, "Runner", "Info.plist"),
         `<plist><dict><key>CFBundleShortVersionString</key><string>${version}</string></dict></plist>`,
       );
       fs.writeFileSync(path.join(helperRoot, "scripts", "build-simulator.sh"), "#!/usr/bin/env bash\n");
@@ -2894,8 +2882,8 @@ describe("IosSimulatorProvider helpers and provider", () => {
         helperRootDir: () => helperRoot,
         stat: (p: string) => fs.promises.stat(p),
       };
-      const repoFallbackHit = await findReadySimulatorXctestrun(repoDeps);
-      expect(repoFallbackHit?.cacheDir).toBe(releaseDir);
+      const repoMiss = await findReadySimulatorXctestrun(repoDeps);
+      expect(repoMiss).toBeNull();
 
       // - Once local source-hash cache exists, repo checkout prefers local cache unless TEA_RELEASE_BASE_URL is set
       const localCacheDir = await resolveSimulatorCacheDir(repoDeps, helperRoot);
@@ -2993,16 +2981,29 @@ describe("IosSimulatorProvider helpers and provider", () => {
       resolveHardwareKeyboardConnected({ PasteboardAutomaticSync: true }, "SIM-UDID-1"),
     ).toBe(true);
 
-    // 2. Live runtimeInfo() with mid-session flip true -> false (never cached on Connection)
+    // 2. Live runtimeInfo() parses defaults export XML directly via parsePlistXml (zero plutil calls)
     let mode:
-      | "json_true"
-      | "json_false"
+      | "xml_true"
+      | "xml_false"
       | "defaults_fail"
       | "defaults_empty"
-      | "xml_fallback_false"
-      | "malformed" = "json_true";
+      | "xml_date_data_false"
+      | "malformed" = "xml_true";
     const plutilCalls: number[] = [];
     const h = createMockSimHarness();
+    const makePrefXml = (connected: boolean) => `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>DevicePreferences</key>
+  <dict>
+    <key>SIM-UDID-1</key>
+    <dict>
+      <key>ConnectHardwareKeyboard</key>
+      ${connected ? "<true/>" : "<false/>"}
+    </dict>
+  </dict>
+</dict>
+</plist>`;
     const xmlWithDateAndData = `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0">
 <dict>
@@ -3034,39 +3035,20 @@ describe("IosSimulatorProvider helpers and provider", () => {
           if (mode === "defaults_empty") {
             return { success: true, stdout: Buffer.alloc(0), stderr: "" };
           }
-          if (mode === "xml_fallback_false") {
+          if (mode === "xml_date_data_false") {
             return { success: true, stdout: Buffer.from(xmlWithDateAndData, "utf8"), stderr: "" };
           }
           if (mode === "malformed") {
             return { success: true, stdout: Buffer.from("<<<not-a-plist>>>", "utf8"), stderr: "" };
           }
-          return { success: true, stdout: Buffer.from("<plist><dict/></plist>", "utf8"), stderr: "" };
+          return {
+            success: true,
+            stdout: Buffer.from(makePrefXml(mode === "xml_true"), "utf8"),
+            stderr: "",
+          };
         }
         if (file === "plutil" && args[0] === "-convert" && args[1] === "json") {
           plutilCalls.push(1);
-          if (mode === "json_true") {
-            return {
-              success: true,
-              stdout: JSON.stringify({
-                DevicePreferences: { "SIM-UDID-1": { ConnectHardwareKeyboard: true } },
-              }),
-              stderr: "",
-            };
-          }
-          if (mode === "json_false") {
-            return {
-              success: true,
-              stdout: JSON.stringify({
-                DevicePreferences: { "SIM-UDID-1": { ConnectHardwareKeyboard: false } },
-              }),
-              stderr: "",
-            };
-          }
-          return {
-            success: false,
-            stdout: "",
-            stderr: "invalid object in plist for destination format",
-          };
         }
         return h.deps.execFile(file, args, execOpts);
       },
@@ -3074,31 +3056,27 @@ describe("IosSimulatorProvider helpers and provider", () => {
 
     const { connection } = await provider.prepare();
     try {
-      expect(await provider.runtimeInfo(connection)).toEqual({ hardwareKeyboardConnected: true });
-      mode = "json_false";
-      expect(await provider.runtimeInfo(connection)).toEqual({ hardwareKeyboardConnected: false });
+      expect(await provider.runtimeInfo!(connection)).toEqual({ hardwareKeyboardConnected: true });
+      mode = "xml_false";
+      expect(await provider.runtimeInfo!(connection)).toEqual({ hardwareKeyboardConnected: false });
 
-      // plutil fails on <date>/<data> -> falls back to parsePlistXml
-      mode = "xml_fallback_false";
-      expect(await provider.runtimeInfo(connection)).toEqual({ hardwareKeyboardConnected: false });
+      // <date>/<data> plist parses directly in-process with zero plutil calls
+      mode = "xml_date_data_false";
+      expect(await provider.runtimeInfo!(connection)).toEqual({ hardwareKeyboardConnected: false });
 
-      // defaults failure / empty output returns null WITHOUT calling plutil
-      const plutilBefore = plutilCalls.length;
       mode = "defaults_fail";
-      expect(await provider.runtimeInfo(connection)).toEqual({ hardwareKeyboardConnected: null });
+      expect(await provider.runtimeInfo!(connection)).toEqual({ hardwareKeyboardConnected: null });
       mode = "defaults_empty";
-      expect(await provider.runtimeInfo(connection)).toEqual({ hardwareKeyboardConnected: null });
-      expect(plutilCalls.length).toBe(plutilBefore);
-
-      // malformed output returns null
+      expect(await provider.runtimeInfo!(connection)).toEqual({ hardwareKeyboardConnected: null });
       mode = "malformed";
-      expect(await provider.runtimeInfo(connection)).toEqual({ hardwareKeyboardConnected: null });
+      expect(await provider.runtimeInfo!(connection)).toEqual({ hardwareKeyboardConnected: null });
+      expect(plutilCalls.length).toBe(0);
 
       // aborted AbortSignal rethrows DeviceError timeout
       const ac = new AbortController();
       ac.abort(new Error("cancelled"));
       await expect(
-        runWithAbortSignal(ac.signal, () => provider.runtimeInfo(connection)),
+        runWithAbortSignal(ac.signal, () => provider.runtimeInfo!(connection)),
       ).rejects.toMatchObject({ kind: "timeout" });
     } finally {
       await provider.dispose(connection);
@@ -3160,7 +3138,7 @@ describe("IosSimulatorProvider helpers and provider", () => {
     }
   });
 
-  it("calls best-effort POST /action_boundary before host simctl actions (launch, stop, openUrl, setClipboard) only after validation, never on pressKey, and degrades on 404", async () => {
+  it("calls best-effort POST /action_boundary before host simctl launch only after validation, routes stop/openUrl/setClipboard directly to helper, and degrades on 404", async () => {
     const timeline: string[] = [];
     let boundaryStatus = 200;
     const h = createMockSimHarness();
@@ -3188,7 +3166,7 @@ describe("IosSimulatorProvider helpers and provider", () => {
             status: 200,
           });
         }
-        if (pathname === "/key") {
+        if (["/terminate_app", "/open_url", "/clipboard", "/key"].includes(pathname)) {
           timeline.push(`http:${init?.method ?? "GET"}:${pathname}`);
         }
         return baseFetch(input, init);
@@ -3215,23 +3193,19 @@ describe("IosSimulatorProvider helpers and provider", () => {
       });
       expect(timeline).toEqual([]);
 
-      // Valid host actions call POST /action_boundary BEFORE simctl
+      // launch calls POST /action_boundary before simctl launch; stop/openUrl/setClipboard/pressKey go directly to helper
       await provider.launch(connection, "com.example.Demo");
       await provider.stop(connection, "com.example.Demo");
       await provider.openUrl(connection, "myapp://open");
       await provider.setClipboard(connection, "hello");
-      // pressKey goes directly to helper /key (no extra /action_boundary)
       await provider.pressKey(connection, "home");
 
       expect(timeline).toEqual([
         "http:POST:/action_boundary",
         "simctl:launch",
-        "http:POST:/action_boundary",
-        "simctl:terminate",
-        "http:POST:/action_boundary",
-        "simctl:openurl",
-        "http:POST:/action_boundary",
-        "simctl:pbcopy",
+        "http:POST:/terminate_app",
+        "http:POST:/open_url",
+        "http:POST:/clipboard",
         "http:POST:/key",
       ]);
 
@@ -3375,66 +3349,6 @@ describe("IosSimulatorProvider helpers and provider", () => {
         geometry: null,
       });
       expect("page" in fallbackEmpty).toBe(false);
-    } finally {
-      await provider.dispose(connection);
-    }
-  });
-
-  it("drainBufferedUiSignals drains buffered /state events with zero HTTP fetches and returns null once empty", async () => {
-    let stateCalls = 0;
-    const harness = createMockSimHarness();
-    const baseFetch = harness.deps.fetch;
-    const provider = new IosSimulatorProvider({
-      ...harness.deps,
-      fetch: (async (input: string | URL | Request, init?: RequestInit) => {
-        const pathname = new URL(String(input)).pathname;
-        if (pathname === "/state") {
-          stateCalls += 1;
-          return new Response(
-            JSON.stringify({
-              ok: true,
-              now_epoch_ms: 1700000001234,
-              keyboard_visible: true,
-              active_app: "com.example.Demo",
-              events: [
-                {
-                  epoch_ms: 1700000001200,
-                  kind: "notification",
-                  text: "Buffered banner",
-                  pkg: "com.apple.MobileSMS",
-                },
-              ],
-            }),
-            { status: 200 },
-          );
-        }
-        return baseFetch(input, init);
-      }) as typeof globalThis.fetch,
-    });
-    const { connection } = await provider.prepare();
-    try {
-      // Initially empty
-      expect(provider.drainBufferedUiSignals(connection)).toBeNull();
-      expect(stateCalls).toBe(0);
-
-      // page() triggers GET /state and buffers its drained events
-      const activeApp = await provider.page(connection);
-      expect(activeApp).toBe("com.example.Demo");
-      expect(stateCalls).toBe(1);
-
-      // drainBufferedUiSignals() returns buffered events with zero extra HTTP calls
-      const drained = provider.drainBufferedUiSignals(connection);
-      expect(stateCalls).toBe(1);
-      expect(drained).not.toBeNull();
-      expect(drained?.nowEpochMs).toBe(1700000001234);
-      expect(drained?.keyboardVisible).toBe(true);
-      expect(drained?.activeApp).toBe("com.example.Demo");
-      expect(drained?.events).toHaveLength(1);
-      expect(drained?.events[0]?.detail).toBe('[com.apple.MobileSMS] "Buffered banner"');
-
-      // Second drain is empty (no duplicate replay)
-      expect(provider.drainBufferedUiSignals(connection)).toBeNull();
-      expect(stateCalls).toBe(1);
     } finally {
       await provider.dispose(connection);
     }

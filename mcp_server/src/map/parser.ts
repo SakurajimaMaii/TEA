@@ -22,7 +22,6 @@ export interface ParsedDoc {
   headings: Set<string>;
   h2Headings: Set<string>;
   links: ParsedLink[];
-  bodyNonWsChars: number;
   imageEmbedCount: number;
   uiHasBareDiv: boolean;
   fencedHtmlLines: number[];
@@ -32,11 +31,11 @@ export interface ParsedDoc {
   emptyWikilinkLines: number[];
 }
 
+export const IMAGE_EXTS = [".png", ".jpg", ".jpeg", ".webp", ".gif"] as const;
+
 export function isImageTarget(filePart: string): boolean {
   const lower = filePart.toLowerCase();
-  return [".png", ".jpg", ".jpeg", ".webp", ".gif"].some((ext) =>
-    lower.endsWith(ext),
-  );
+  return IMAGE_EXTS.some((ext) => lower.endsWith(ext));
 }
 
 function matchFenceOpen(line: string): [string, number, string] | null {
@@ -237,7 +236,6 @@ export function parseMarkdownDoc(relPath: string, content: string): ParsedDoc {
   const h2Headings = new Set<string>();
   let title: string | null = null;
   const links: ParsedLink[] = [];
-  let bodyNonWsChars = 0;
   let imageEmbedCount = 0;
   let uiHasBareDiv = false;
   const fencedHtmlLines: number[] = [];
@@ -262,9 +260,6 @@ export function parseMarkdownDoc(relPath: string, content: string): ParsedDoc {
   for (let idx = bodyStart; idx < lines.length; idx += 1) {
     const lineno = idx + 1;
     const line = lines[idx]!.replace(/\r$/, "");
-    for (const ch of line) {
-      if (!/\s/.test(ch)) bodyNonWsChars += 1;
-    }
 
     if (!inFence) {
       const openFence = matchFenceOpen(line);
@@ -327,7 +322,7 @@ export function parseMarkdownDoc(relPath: string, content: string): ParsedDoc {
     const closes = countDivCloses(line);
     if (opens > 0 && divDepth === 0) {
       divOpenLine = lineno;
-      if (currentH2 === "UI 示意") {
+      if (currentH2 === "UI Layout") {
         uiHasBareDiv = true;
       }
     }
@@ -360,7 +355,7 @@ export function parseMarkdownDoc(relPath: string, content: string): ParsedDoc {
         }
       }
 
-      const inJumpsSection = currentH2 === "页面跳转";
+      const inJumpsSection = currentH2 === "Navigation";
       for (const found of scanWikilinks(cleaned)) {
         if (!found.rawTarget) {
           emptyWikilinkLines.push(lineno);
@@ -398,7 +393,6 @@ export function parseMarkdownDoc(relPath: string, content: string): ParsedDoc {
     headings,
     h2Headings,
     links,
-    bodyNonWsChars,
     imageEmbedCount,
     uiHasBareDiv,
     fencedHtmlLines,

@@ -176,15 +176,14 @@ describe("Unified 3-platform helper setup engine (Scheme A)", () => {
     ]);
   });
 
-  it("setupIosSimulatorHelper builds when uncached, pre-installs Host and Runner apps, and verifies container", async () => {
+  it("setupIosSimulatorHelper builds when uncached, pre-installs single Runner app, and verifies container", async () => {
     const tmp = makeTempDir("tea-setup-sim-");
     const helperRoot = path.join(tmp, "apps", "ios-helper");
     const homeDir = path.join(tmp, "home");
-    fs.mkdirSync(path.join(helperRoot, "Host"), { recursive: true });
     fs.mkdirSync(path.join(helperRoot, "Runner"), { recursive: true });
     fs.mkdirSync(path.join(helperRoot, "scripts"), { recursive: true });
     fs.writeFileSync(
-      path.join(helperRoot, "Host", "Info.plist"),
+      path.join(helperRoot, "Runner", "Info.plist"),
       `<plist><dict><key>CFBundleShortVersionString</key><string>0.1.0</string></dict></plist>`,
     );
     fs.writeFileSync(path.join(helperRoot, "Runner", "XCTestDriver.swift"), "let ok = true\n");
@@ -221,7 +220,6 @@ describe("Unified 3-platform helper setup engine (Scheme A)", () => {
         if (cmd === "bash" && args[0]?.endsWith("build-simulator.sh")) {
           const cacheDir = opts?.env?.TEA_IOS_HELPER_CACHE_DIR!;
           const simProd = path.join(cacheDir, "Build", "Products", "Debug-iphonesimulator");
-          fs.mkdirSync(path.join(simProd, "TeaHelperHost.app"), { recursive: true });
           fs.mkdirSync(path.join(simProd, "TeaHelperUITests-Runner.app"), { recursive: true });
           fs.writeFileSync(path.join(cacheDir, "Build", "Products", "TeaHelper.xctestrun"), "plist");
         }
@@ -231,12 +229,10 @@ describe("Unified 3-platform helper setup engine (Scheme A)", () => {
 
     const res = await setupIosSimulatorHelper({ helperDir: helperRoot, log: () => {} }, deps);
     expect(res.device).toBe("SIM-1");
-    expect(streamingCalls.map((c) => c.cmd)).toEqual(["bash", "xcrun", "xcrun"]);
+    expect(streamingCalls.map((c) => c.cmd)).toEqual(["bash", "xcrun"]);
     expect(streamingCalls[0]!.args[0]).toMatch(/build-simulator\.sh$/);
     expect(streamingCalls[1]!.args.slice(0, 3)).toEqual(["simctl", "install", "SIM-1"]);
-    expect(streamingCalls[1]!.args[3]).toMatch(/TeaHelperHost\.app$/);
-    expect(streamingCalls[2]!.args.slice(0, 3)).toEqual(["simctl", "install", "SIM-1"]);
-    expect(streamingCalls[2]!.args[3]).toMatch(/TeaHelperUITests-Runner\.app$/);
+    expect(streamingCalls[1]!.args[3]).toMatch(/TeaHelperUITests-Runner\.app$/);
 
     // Cache hit without --force skips build-simulator.sh and still installs onto simulator
     streamingCalls.length = 0;
@@ -244,7 +240,7 @@ describe("Unified 3-platform helper setup engine (Scheme A)", () => {
       { log: () => {} },
       { ...deps, env: () => ({ TEA_IOS_HELPER_DIR: helperRoot }) },
     );
-    expect(streamingCalls.map((c) => c.cmd)).toEqual(["xcrun", "xcrun"]);
+    expect(streamingCalls.map((c) => c.cmd)).toEqual(["xcrun"]);
 
     // --force rebuilds via build-simulator.sh --force even when cache exists
     streamingCalls.length = 0;
@@ -263,7 +259,6 @@ describe("Unified 3-platform helper setup engine (Scheme A)", () => {
     const assetName = simulatorReleaseAssetName(version);
     const zipBytes = buildStoreZip({
       "Build/Products/TeaHelperUITests_iphonesimulator.xctestrun": "<plist>release</plist>\n",
-      "Build/Products/Release-iphonesimulator/TeaHelperHost.app/Info.plist": "<plist>host</plist>\n",
       "Build/Products/Release-iphonesimulator/TeaHelperUITests-Runner.app/Info.plist": "<plist>runner</plist>\n",
     });
     const zipSha = createHash("sha256").update(zipBytes).digest("hex");
@@ -328,11 +323,8 @@ describe("Unified 3-platform helper setup engine (Scheme A)", () => {
       );
       expect(res1.device).toBe("SIM-REL-1");
       expect(zipHits).toBe(1);
-      expect(streamingCalls.map((c) => c.cmd)).toEqual(["xcrun", "xcrun"]);
+      expect(streamingCalls.map((c) => c.cmd)).toEqual(["xcrun"]);
       expect(streamingCalls[0]!.args[3]).toContain(
-        path.join("Release-iphonesimulator", "TeaHelperHost.app"),
-      );
-      expect(streamingCalls[1]!.args[3]).toContain(
         path.join("Release-iphonesimulator", "TeaHelperUITests-Runner.app"),
       );
       expect(logs1.some((l) => l.includes("Downloading SHA256SUMS.txt"))).toBe(true);
@@ -345,7 +337,7 @@ describe("Unified 3-platform helper setup engine (Scheme A)", () => {
         { ...baseDeps, env: () => ({ TEA_RELEASE_BASE_URL: baseUrl }) },
       );
       expect(zipHits).toBe(1);
-      expect(streamingCalls.map((c) => c.cmd)).toEqual(["xcrun", "xcrun"]);
+      expect(streamingCalls.map((c) => c.cmd)).toEqual(["xcrun"]);
 
       // 3. --force with fromRelease re-downloads from Release
       streamingCalls.length = 0;
@@ -354,7 +346,7 @@ describe("Unified 3-platform helper setup engine (Scheme A)", () => {
         { ...baseDeps, env: () => ({ TEA_RELEASE_BASE_URL: baseUrl }) },
       );
       expect(zipHits).toBe(2);
-      expect(streamingCalls.map((c) => c.cmd)).toEqual(["xcrun", "xcrun"]);
+      expect(streamingCalls.map((c) => c.cmd)).toEqual(["xcrun"]);
 
       // 4. Zero-source user (no build-simulator.sh anywhere, no TEA_RELEASE_BASE_URL, no fromRelease):
       // automatically chooses Release download path (verified via mock downloadSimulatorRelease)
@@ -363,7 +355,6 @@ describe("Unified 3-platform helper setup engine (Scheme A)", () => {
       const mockDownload = vi.fn(async () => {
         const productsDir = path.join(releaseDir, "Build", "Products");
         const relSim = path.join(productsDir, "Release-iphonesimulator");
-        fs.mkdirSync(path.join(relSim, "TeaHelperHost.app"), { recursive: true });
         fs.mkdirSync(path.join(relSim, "TeaHelperUITests-Runner.app"), { recursive: true });
         const xctestrunPath = path.join(productsDir, "TeaHelper.xctestrun");
         fs.writeFileSync(xctestrunPath, "<plist/>");
@@ -395,7 +386,7 @@ describe("Unified 3-platform helper setup engine (Scheme A)", () => {
         },
       );
       expect(mockDownload).toHaveBeenCalledTimes(1);
-      expect(streamingCalls.map((c) => c.cmd)).toEqual(["xcrun", "xcrun"]);
+      expect(streamingCalls.map((c) => c.cmd)).toEqual(["xcrun"]);
 
       // 5. Explicit TEA_IOS_HELPER_CACHE_DIR with ready .xctestrun reuses it without downloading or building
       mockDownload.mockClear();
@@ -410,7 +401,7 @@ describe("Unified 3-platform helper setup engine (Scheme A)", () => {
         },
       );
       expect(mockDownload).not.toHaveBeenCalled();
-      expect(streamingCalls.map((c) => c.cmd)).toEqual(["xcrun", "xcrun"]);
+      expect(streamingCalls.map((c) => c.cmd)).toEqual(["xcrun"]);
     } finally {
       await new Promise<void>((resolve) => srv.close(() => resolve()));
     }
@@ -440,8 +431,6 @@ describe("Unified 3-platform helper setup engine (Scheme A)", () => {
       tunnelState: "connected",
       pairingState: "paired",
       developerModeStatus: "enabled",
-      ddiServicesAvailable: true,
-      transportType: "wired",
     };
 
     const makeResigned = (reusedCache: boolean): ResignedRunnerResult => ({
@@ -468,16 +457,6 @@ describe("Unified 3-platform helper setup engine (Scheme A)", () => {
       certSha1: "AA",
       certName: "Apple Development: Dev",
       discoverySource: "auto-scanned",
-      scannedDirectories: [],
-      totalCandidateFiles: 1,
-      skippedProfiles: {
-        expired: 0,
-        udidMismatch: 0,
-        noMatchingCert: 0,
-        appStoreOrNoDevices: 0,
-        parseFailed: 0,
-        duplicateUuid: 0,
-      },
       applicationIdentifier: "TEAM1.com.acme.tea-helper.xctrunner",
     });
 

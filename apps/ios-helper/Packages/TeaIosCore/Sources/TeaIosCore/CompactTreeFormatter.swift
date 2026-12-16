@@ -1,13 +1,9 @@
 import Foundation
 
-/// Identity key for identical-bounds ghost nodes within a single window.
-/// Two nodes collapse ONLY when they are in the same window, have the same non-window element type,
-/// carry at least one non-empty semantic attribute (`text`, `label`, `id`, or `value`), match on all
-/// semantic attributes, and share the exact same non-empty pixel bounds (`left, top, right, bottom`).
+/// Identity key for identical-bounds ghost nodes strictly within a single window (`windowIndex`).
+/// Never deduplicates across distinct window layers.
 internal struct GhostNodeKey: Hashable, Sendable {
-    private static let nonDeduplicatableTypes: Set<String> = [
-        "Application", "Window",
-    ]
+    private static let nonDeduplicatableTypes: Set<String> = ["Application", "Window"]
 
     let windowIndex: Int
     let normalizedType: String
@@ -29,8 +25,7 @@ internal struct GhostNodeKey: Hashable, Sendable {
         value: String?,
         bounds: PixelBounds
     ) -> GhostNodeKey? {
-        guard !bounds.isEmpty else { return nil }
-        guard !nonDeduplicatableTypes.contains(normalizedType) else { return nil }
+        guard !bounds.isEmpty, !nonDeduplicatableTypes.contains(normalizedType) else { return nil }
         let normText = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let normLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let normId = identifier?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -53,18 +48,18 @@ internal struct GhostNodeKey: Hashable, Sendable {
     }
 }
 
-/// Normalized semantic attributes derived from a raw `IosUiNode` for both formatting and matching.
+/// Normalized semantic attributes derived once per `IosUiNode`.
 internal struct SemanticNodeFields {
     let normalizedType: String
     let text: String?
     let label: String?
+    let normalizedIdentifier: String?
     let hint: String?
     let value: String?
     let checked: Bool
     let password: Bool
 }
 
-/// Resolved tree node carrying pixel bounds, clipping status, and hierarchical children.
 internal struct ResolvedTreeNode {
     let raw: IosUiNode
     let fields: SemanticNodeFields
@@ -90,66 +85,6 @@ internal struct ResolvedTreeNode {
     }
 }
 
-/// Snapshot of an emitted short ref (`@e1`, `@e2`, ...) captured during `GET /tree`.
-/// Carries the native WDA `fb_uid` and `normalizedType` for live ref resolution, plus optional display fields (`text`, `label`, `identifier`, `value`) for factual stale-element diagnostic summaries.
-public struct RefEntry: Equatable, Sendable {
-    public let ref: String
-    public let uid: String
-    public let normalizedType: String
-    public let text: String?
-    public let label: String?
-    public let identifier: String?
-    public let value: String?
-
-    public init(
-        ref: String,
-        uid: String,
-        normalizedType: String,
-        text: String? = nil,
-        label: String? = nil,
-        identifier: String? = nil,
-        value: String? = nil
-    ) {
-        self.ref = ref
-        self.uid = uid
-        self.normalizedType = normalizedType
-        self.text = text
-        self.label = label
-        self.identifier = identifier
-        self.value = value
-    }
-
-    /// Concise identity summary for factual stale-element diagnostics.
-    public var summary: String {
-        Self.formatIdentitySummary(
-            normalizedType: normalizedType,
-            text: text,
-            label: label,
-            identifier: identifier
-        )
-    }
-
-    public static func formatIdentitySummary(
-        normalizedType: String,
-        text: String?,
-        label: String?,
-        identifier: String?
-    ) -> String {
-        var bits: [String] = [normalizedType]
-        if let text, !text.isEmpty {
-            bits.append("text=\"\(CompactTreeFormatter.escapeQuoted(text))\"")
-        }
-        if let label, !label.isEmpty {
-            bits.append("label=\"\(CompactTreeFormatter.escapeQuoted(label))\"")
-        }
-        if let identifier, !identifier.isEmpty {
-            bits.append("id=\"\(CompactTreeFormatter.escapeQuoted(identifier))\"")
-        }
-        return bits.joined(separator: " ")
-    }
-}
-
-/// Combined compact tree text and sequential `@eN` ref table produced by `CompactTreeFormatter.formatWithRefs`.
 public struct FormattedTreeResult: Equatable, Sendable {
     public let tree: String
     public let refs: [String: RefEntry]
@@ -163,97 +98,48 @@ public struct FormattedTreeResult: Equatable, Sendable {
 /// Serializes merged iOS UI hierarchies into TEA's platform-neutral compact tree text grammar.
 public enum CompactTreeFormatter {
     private static let maxOffscreenSamples = 8
-    private static let inputTypes: Set<String> = [
-        "TextField", "SecureTextField", "SearchField", "TextView",
-    ]
+    private static let inputTypes: Set<String> = ["TextField", "SecureTextField", "SearchField", "TextView"]
     private static let imageTypes: Set<String> = ["Image", "Icon"]
-    internal static let scrollContainerTypes: Set<String> = [
-        "ScrollView", "Table", "CollectionView", "WebView",
-    ]
-    private static let hoistableWrapperTypes: Set<String> = [
-        "Other", "Group", "LayoutArea", "ScrollArea",
+    internal static let scrollContainerTypes: Set<String> = ["ScrollView", "Table", "CollectionView", "WebView"]
+    private static let hoistableWrapperTypes: Set<String> = ["Other", "Group", "LayoutArea", "ScrollArea"]
+    /// UIKit interactive `UIAccessibilityTraits` bitmask (`button | link | keyboardKey | searchField | adjustable`).
+    private static let interactiveTraitsMask: UInt64 = (1 << 0) | (1 << 1) | (1 << 5) | (1 << 10) | (1 << 12)
+
+    private static let hostFilesystemPrefixes: [String] = [
+        "/Users/", "/private/var/", "/var/", "/Library/",
+        "/System/", "/Applications/", "/Volumes/", "/private/tmp/", "/tmp/",
     ]
 
-    /// Filters inspectable windows (dropping unfocused `.system` windows unless `includeSystem` is true)
-    /// and orders them in descending Z-layer order.
     public static func selectWindows(
         _ windows: [IosWindowSnapshot],
         includeSystem: Bool
     ) -> [IosWindowSnapshot] {
         let filtered = windows.filter { win in
-            if includeSystem { return true }
-            if win.type == .system && !win.focused { return false }
-            return true
+            includeSystem || !(win.type == .system && !win.focused)
         }
         return sortWindowsDescending(filtered)
     }
 
-    private static let hostFilesystemPrefixes: [String] = [
-        "/Users/",
-        "/private/var/",
-        "/var/",
-        "/Library/",
-        "/System/",
-        "/Applications/",
-        "/Volumes/",
-        "/private/tmp/",
-        "/tmp/",
-    ]
-
-    /// Deterministically normalizes raw iOS accessibility identifiers by stripping host-local or
-    /// container-local absolute filesystem prefixes:
-    /// 1. Paths containing `".app/"` strip up to and including the last `".app/"` when a suffix follows.
-    /// 2. Other absolute Apple host/sandbox filesystem paths (`/Users/`, `/private/var/`, `/var/`,
-    ///    `/Library/`, `/System/`, `/Applications/`, `/Volumes/`, `/tmp/`, `/private/tmp/`) strip to
-    ///    their final non-empty path component so usernames, simulator UDIDs, and container UUIDs
-    ///    never leak into trees, selectors, or traces.
-    /// Non-path identifiers and relative/app-defined route strings are returned unchanged.
     public static func normalizeIdentifier(_ raw: String?) -> String? {
         guard let value = nonBlank(raw) else { return nil }
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.hasPrefix("/") {
             if let markerRange = trimmed.range(of: ".app/", options: .backwards) {
                 let suffix = String(trimmed[markerRange.upperBound...])
-                if !suffix.isEmpty {
-                    return suffix
-                }
+                if !suffix.isEmpty { return suffix }
             }
             if hostFilesystemPrefixes.contains(where: { trimmed.hasPrefix($0) }) {
                 let strippedTrailing = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
                 if let lastSlash = strippedTrailing.lastIndex(of: "/") {
                     let basename = String(strippedTrailing[strippedTrailing.index(after: lastSlash)...])
-                    if !basename.isEmpty {
-                        return basename
-                    }
+                    if !basename.isEmpty { return basename }
                 }
             }
         }
         return value
     }
 
-    /// Formats the given window snapshots into TEA compact tree text in physical pixel coordinates.
-    public static func format(
-        windows: [IosWindowSnapshot],
-        screenWidthPt: Double,
-        screenHeightPt: Double,
-        scale: Double,
-        rotation: Int?,
-        collapseOffscreen: Bool,
-        truncation: TreeTruncationInfo? = nil
-    ) -> String {
-        formatWithRefs(
-            windows: windows,
-            screenWidthPt: screenWidthPt,
-            screenHeightPt: screenHeightPt,
-            scale: scale,
-            rotation: rotation,
-            collapseOffscreen: collapseOffscreen,
-            truncation: truncation
-        ).tree
-    }
-
-    /// Formats the given window snapshots into TEA compact tree text and returns the sequential
-    /// `@e1`, `@e2`, ... ref table for visible emitted nodes with a non-empty `uid`.
+    /// Formats the given window snapshots into TEA compact tree text and sequential `@eN` refs.
     public static func formatWithRefs(
         windows: [IosWindowSnapshot],
         screenWidthPt: Double,
@@ -268,10 +154,9 @@ public enum CompactTreeFormatter {
         let screenBounds = PixelBounds(left: 0, top: 0, right: screenWidthPx, bottom: screenHeightPx)
         let sortedWindows = sortWindowsDescending(windows)
 
-        var lines: [String] = []
+        var lines: [String] = [formatHeader(widthPx: screenWidthPx, heightPx: screenHeightPx, rotation: rotation)]
         var refs: [String: RefEntry] = [:]
         var nextRefNumber = 1
-        lines.append(formatHeader(widthPx: screenWidthPx, heightPx: screenHeightPx, rotation: rotation))
 
         let emitWindowHeaders = sortedWindows.count > 1
         for (winIdx, win) in sortedWindows.enumerated() {
@@ -282,12 +167,10 @@ public enum CompactTreeFormatter {
                 header += "]"
                 lines.append(header)
             }
-            let hoistedRoots = hoistSemanticEmpty(
-                resolveWindowRoots(win, winClip: winBounds, scale: scale)
-            )
-            let resolvedRoots = deduplicateWindowNodes(hoistedRoots, windowIndex: winIdx)
+            let preparedRoots = prepareWindowTree(win, windowIndex: winIdx, winClip: winBounds, scale: scale)
             appendSiblingGroup(
-                resolvedRoots,
+                preparedRoots,
+                window: win,
                 depth: 0,
                 parentAppId: nil,
                 collapseOffscreen: collapseOffscreen,
@@ -304,21 +187,18 @@ public enum CompactTreeFormatter {
         return FormattedTreeResult(tree: lines.joined(separator: "\n"), refs: refs)
     }
 
-    /// Formats matched nodes (for `/find_elements`) using the exact same compact node line syntax,
-    /// keeping off-screen matches explicit (`collapseOffscreen = false`) and without emitting `@eN` refs.
+    /// Formats matched nodes (`/find_elements`) with explicit off-screen bounds and no `@eN` refs.
     public static func formatMatches(
         _ matches: [MatchedNode],
         screenWidthPx: Int,
         screenHeightPx: Int,
         rotation: Int?
     ) -> String {
-        var lines: [String] = []
-        lines.append(formatHeader(widthPx: screenWidthPx, heightPx: screenHeightPx, rotation: rotation))
+        var lines: [String] = [formatHeader(widthPx: screenWidthPx, heightPx: screenHeightPx, rotation: rotation)]
         for match in matches {
-            let fields = resolveSemanticFields(match.node)
             let resolved = ResolvedTreeNode(
                 raw: match.node,
-                fields: fields,
+                fields: resolveSemanticFields(match.node),
                 effectiveAppId: match.appId,
                 rawBoundsPx: match.rawBoundsPx,
                 boundsPx: match.boundsPx,
@@ -363,8 +243,7 @@ public enum CompactTreeFormatter {
         guard scale.isFinite, scale > 0, let rect = win.boundsPt, !rect.isEmpty else {
             return screenBounds
         }
-        let rawPx = PixelBounds.fromPt(rect, offsetPt: .zero, scale: scale)
-        let intersected = rawPx.intersected(with: screenBounds)
+        let intersected = PixelBounds.fromPt(rect, scale: scale).intersected(with: screenBounds)
         return intersected.isEmpty ? screenBounds : intersected
     }
 
@@ -373,33 +252,40 @@ public enum CompactTreeFormatter {
         winClip: PixelBounds,
         scale: Double
     ) -> [ResolvedTreeNode] {
-        win.roots.enumerated().compactMap { idx, root in
-            resolveNode(
-                root,
-                inheritedOffset: win.crossProcessWindowOffset,
-                inheritedAppId: win.appId,
-                clip: winClip,
-                scale: scale,
-                path: [idx]
-            )
+        if let resolved = resolveNode(
+            win.root,
+            inheritedAppId: win.appId,
+            clip: winClip,
+            scale: scale,
+            path: [0]
+        ) {
+            return [resolved]
         }
+        return []
+    }
+
+    internal static func prepareWindowTree(
+        _ win: IosWindowSnapshot,
+        windowIndex: Int,
+        winClip: PixelBounds,
+        scale: Double
+    ) -> [ResolvedTreeNode] {
+        let hoisted = hoistSemanticEmpty(resolveWindowRoots(win, winClip: winClip, scale: scale))
+        return deduplicateWindowNodes(hoisted, windowIndex: windowIndex)
     }
 
     internal static func resolveNode(
         _ node: IosUiNode,
-        inheritedOffset: IosPointPt,
         inheritedAppId: String?,
         clip: PixelBounds,
         scale: Double,
         path: [Int]
     ) -> ResolvedTreeNode? {
-        // Mirror Android's `forEachVisibleChild`: skip invisible nodes and their hidden subtrees.
         guard node.isVisible else { return nil }
 
-        let offset = node.crossProcessWindowOffset.map { inheritedOffset.adding($0) } ?? inheritedOffset
         let fields = resolveSemanticFields(node)
         let effectiveAppId = nonBlank(node.appId) ?? nonBlank(inheritedAppId)
-        let rawPx = PixelBounds.fromPt(node.frame, offsetPt: offset, scale: scale)
+        let rawPx = PixelBounds.fromPt(node.frame, scale: scale)
 
         let boundsPx: PixelBounds
         let clippedEdges: [String]
@@ -434,7 +320,6 @@ public enum CompactTreeFormatter {
         let resolvedChildren = node.children.enumerated().compactMap { idx, child in
             resolveNode(
                 child,
-                inheritedOffset: offset,
                 inheritedAppId: effectiveAppId,
                 clip: childClip,
                 scale: scale,
@@ -461,9 +346,7 @@ public enum CompactTreeFormatter {
         let stripped = trimmed.hasPrefix("XCUIElementType")
             ? String(trimmed.dropFirst("XCUIElementType".count))
             : trimmed
-        let collapsed = stripped
-            .split(whereSeparator: \.isWhitespace)
-            .joined(separator: "_")
+        let collapsed = stripped.split(whereSeparator: \.isWhitespace).joined(separator: "_")
         return collapsed.isEmpty ? "Other" : collapsed
     }
 
@@ -473,9 +356,9 @@ public enum CompactTreeFormatter {
         let rawTitle = nonBlank(node.title)
         let rawValue = nonBlank(node.value)
         let rawPlaceholder = nonBlank(node.placeholderValue)
+        let normId = normalizeIdentifier(node.identifier)
 
         if inputTypes.contains(type) {
-            // XCTest echoes placeholderValue into value on empty input fields; suppress that bogus text.
             let text: String? = (rawValue != nil && rawValue != rawPlaceholder) ? rawValue : nil
             let label: String?
             if let l = rawLabel, l != text {
@@ -489,6 +372,7 @@ public enum CompactTreeFormatter {
                 normalizedType: type,
                 text: text,
                 label: label,
+                normalizedIdentifier: normId,
                 hint: rawPlaceholder,
                 value: nil,
                 checked: false,
@@ -504,6 +388,7 @@ public enum CompactTreeFormatter {
                 normalizedType: type,
                 text: text,
                 label: label,
+                normalizedIdentifier: normId,
                 hint: nil,
                 value: value,
                 checked: false,
@@ -526,6 +411,7 @@ public enum CompactTreeFormatter {
             normalizedType: type,
             text: text,
             label: label,
+            normalizedIdentifier: normId,
             hint: nil,
             value: value,
             checked: type == "Switch" && rawValue == "1",
@@ -543,19 +429,11 @@ public enum CompactTreeFormatter {
         let r = min(raw.right, clip.right)
         let b = min(raw.bottom, clip.bottom)
         if l >= r || t >= b {
-            let side: String?
-            if raw.top >= clip.bottom {
-                side = "below"
-            } else if raw.bottom <= clip.top {
-                side = "above"
-            } else if raw.left >= clip.right {
-                side = "right"
-            } else if raw.right <= clip.left {
-                side = "left"
-            } else {
-                side = nil
-            }
-            return ([], side)
+            if raw.top >= clip.bottom { return ([], "below") }
+            if raw.bottom <= clip.top { return ([], "above") }
+            if raw.left >= clip.right { return ([], "right") }
+            if raw.right <= clip.left { return ([], "left") }
+            return ([], nil)
         }
         var edges: [String] = []
         if raw.top < clip.top { edges.append("top") }
@@ -565,15 +443,13 @@ public enum CompactTreeFormatter {
         return (edges, nil)
     }
 
-    internal static func nonBlank(_ value: String?) -> String? {
+    public static func nonBlank(_ value: String?) -> String? {
         guard let value else { return nil }
         return value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : value
     }
 
-    // MARK: - Pruning & Serialization
+    // MARK: - Single-Window Pruning & Serialization
 
-    /// Deduplicates identical-bounds ghost nodes within a single window while preserving
-    /// distinct-position nodes, nodes with empty bounds, and any non-duplicate descendants.
     internal static func deduplicateWindowNodes(
         _ nodes: [ResolvedTreeNode],
         windowIndex: Int
@@ -588,14 +464,13 @@ public enum CompactTreeFormatter {
                     normalizedType: node.fields.normalizedType,
                     text: node.fields.text,
                     label: node.fields.label,
-                    identifier: normalizeIdentifier(node.raw.identifier),
+                    identifier: node.fields.normalizedIdentifier,
                     value: node.fields.value,
                     bounds: node.boundsPx
                 )
                 if let key, !seen.insert(key).inserted {
                     kept.append(contentsOf: walk(node.children))
                 } else {
-                    let dedupChildren = walk(node.children)
                     kept.append(
                         ResolvedTreeNode(
                             raw: node.raw,
@@ -607,7 +482,7 @@ public enum CompactTreeFormatter {
                             clippedEdges: node.clippedEdges,
                             offscreenDirection: node.offscreenDirection,
                             path: node.path,
-                            children: dedupChildren
+                            children: walk(node.children)
                         )
                     )
                 }
@@ -645,14 +520,12 @@ public enum CompactTreeFormatter {
     }
 
     private static func shouldHoistEmptyWrapper(_ node: ResolvedTreeNode) -> Bool {
-        guard hoistableWrapperTypes.contains(node.fields.normalizedType) else {
+        guard hoistableWrapperTypes.contains(node.fields.normalizedType) else { return false }
+        if (node.raw.traits & interactiveTraitsMask) != 0 { return false }
+        if node.fields.normalizedIdentifier != nil { return false }
+        if node.fields.text != nil || node.fields.label != nil || node.fields.value != nil || node.fields.hint != nil {
             return false
         }
-        if normalizeIdentifier(node.raw.identifier) != nil { return false }
-        if node.fields.text != nil { return false }
-        if node.fields.label != nil { return false }
-        if node.fields.value != nil { return false }
-        if node.fields.hint != nil { return false }
         if node.fields.checked || node.fields.password { return false }
         if !node.raw.isEnabled || node.raw.hasFocus || node.raw.isSelected { return false }
         return true
@@ -660,6 +533,7 @@ public enum CompactTreeFormatter {
 
     private static func appendSiblingGroup(
         _ nodes: [ResolvedTreeNode],
+        window: IosWindowSnapshot,
         depth: Int,
         parentAppId: String?,
         collapseOffscreen: Bool,
@@ -679,11 +553,7 @@ public enum CompactTreeFormatter {
                     bucketMap[key] = (dir: dir, count: 0, samples: [], seen: [])
                 }
                 var bucket = bucketMap[key]!
-                bucket.count += collectOffscreenStats(
-                    node,
-                    samples: &bucket.samples,
-                    seen: &bucket.seen
-                )
+                bucket.count += collectOffscreenStats(node, samples: &bucket.samples, seen: &bucket.seen)
                 bucketMap[key] = bucket
             } else {
                 let assignedRef: String?
@@ -699,8 +569,11 @@ public enum CompactTreeFormatter {
                         normalizedType: node.fields.normalizedType,
                         text: node.fields.text,
                         label: node.fields.label,
-                        identifier: normalizeIdentifier(node.raw.identifier),
-                        value: node.fields.value
+                        identifier: node.fields.normalizedIdentifier,
+                        value: node.fields.value,
+                        ownerPid: node.raw.ownerPid ?? window.ownerPid,
+                        windowContextID: node.raw.windowContextID ?? window.windowContextID,
+                        appId: node.effectiveAppId
                     )
                     assignedRef = ref
                 } else {
@@ -710,6 +583,7 @@ public enum CompactTreeFormatter {
                 if !node.children.isEmpty {
                     appendSiblingGroup(
                         node.children,
+                        window: window,
                         depth: depth + 1,
                         parentAppId: node.effectiveAppId ?? parentAppId,
                         collapseOffscreen: collapseOffscreen,
@@ -725,9 +599,7 @@ public enum CompactTreeFormatter {
         for key in bucketOrder {
             guard let bucket = bucketMap[key], bucket.count > 0 else { continue }
             var line = "\(indent)... off-screen"
-            if let dir = bucket.dir {
-                line += " \(dir)"
-            }
+            if let dir = bucket.dir { line += " \(dir)" }
             line += " (\(bucket.count))"
             if !bucket.samples.isEmpty {
                 let quoted = bucket.samples.map { "\"\($0)\"" }.joined(separator: ", ")
@@ -743,14 +615,13 @@ public enum CompactTreeFormatter {
         seen: inout Set<String>
     ) -> Int {
         var count = 1
-        let caption = node.fields.text?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-            ?? node.fields.label?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-            ?? nonBlank(node.raw.label)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let caption = nonBlank(node.fields.text)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            ?? nonBlank(node.fields.label)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            ?? nonBlank(node.raw.label)?.trimmingCharacters(in: .whitespacesAndNewlines)
 
         if let caption, samples.count < maxOffscreenSamples {
             let escaped = escapeQuoted(caption)
-            if !seen.contains(escaped) {
-                seen.insert(escaped)
+            if seen.insert(escaped).inserted {
                 samples.append(escaped)
             }
         }
@@ -769,11 +640,7 @@ public enum CompactTreeFormatter {
     ) -> String {
         var parts: [String] = []
         let indent = String(repeating: "  ", count: depth)
-        if let ref {
-            parts.append("\(indent)- \(ref) \(node.fields.normalizedType)")
-        } else {
-            parts.append("\(indent)- \(node.fields.normalizedType)")
-        }
+        parts.append(ref.map { "\(indent)- \($0) \(node.fields.normalizedType)" } ?? "\(indent)- \(node.fields.normalizedType)")
 
         if let appId = node.effectiveAppId, !appId.isEmpty, appId != parentAppId {
             parts.append("app-id=\"\(escapeQuoted(appId))\"")
@@ -784,7 +651,7 @@ public enum CompactTreeFormatter {
         if let label = node.fields.label, !label.isEmpty {
             parts.append("label=\"\(escapeQuoted(label))\"")
         }
-        if let id = normalizeIdentifier(node.raw.identifier) {
+        if let id = node.fields.normalizedIdentifier {
             parts.append("id=\"\(escapeQuoted(id))\"")
         }
         if let hint = node.fields.hint, !hint.isEmpty {
@@ -826,11 +693,5 @@ public enum CompactTreeFormatter {
             }
         }
         return out
-    }
-}
-
-private extension String {
-    var nilIfEmpty: String? {
-        isEmpty ? nil : self
     }
 }

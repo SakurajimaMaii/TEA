@@ -21,70 +21,48 @@ export const MapEdgeTypeSchema = z.enum([
   "lateral",
   "back",
   "feature",
-  "note",
+  "domain",
   "embed",
   "index",
 ]);
 export type MapEdgeType = z.infer<typeof MapEdgeTypeSchema>;
 
-export const MapOverviewOptionsSchema = z.object({
-  workspaceRoot: z.string().optional(),
-  project: z.string().optional(),
-  root: z.string().optional(),
-  maxDepth: z.number().int().min(1).max(8).optional(),
-  includeAudit: z.boolean().optional(),
-});
+export const MapOverviewOptionsSchema = z
+  .object({
+    workspaceRoot: z.string().optional(),
+    project: z.string().optional(),
+    root: z.string().optional(),
+    maxDepth: z.number().int().min(1).max(8).optional(),
+    includeAudit: z.boolean().optional(),
+  })
+  .strict();
+export type MapOverviewOptions = z.infer<typeof MapOverviewOptionsSchema>;
 
-export interface MapOverviewParams {
-  project?: string;
-  root?: string;
-  max_depth?: number;
-  include_audit?: boolean;
-  workspace_root?: string;
-}
+export const MapInspectOptionsSchema = z
+  .object({
+    workspaceRoot: z.string().optional(),
+    project: z.string().optional(),
+    node: z.string().optional(),
+    query: z.string().optional(),
+    route: RouteKindSchema.optional(),
+    kind: FeatureKindSchema.optional(),
+    depth: z.number().int().min(0).max(3).optional(),
+    direction: MapDirectionSchema.optional(),
+    edgeTypes: z.array(MapEdgeTypeSchema).optional(),
+    limit: z.number().int().min(1).max(50).optional(),
+  })
+  .strict();
+export type MapInspectOptions = z.infer<typeof MapInspectOptionsSchema>;
 
-export const MapInspectOptionsSchema = z.object({
-  workspaceRoot: z.string().optional(),
-  project: z.string().optional(),
-  node: z.string().optional(),
-  query: z.string().optional(),
-  route: RouteKindSchema.optional(),
-  kind: FeatureKindSchema.optional(),
-  depth: z.number().int().min(0).max(3).optional(),
-  direction: MapDirectionSchema.optional(),
-  edgeTypes: z.array(MapEdgeTypeSchema).optional(),
-  limit: z.number().int().min(1).max(50).optional(),
-});
-
-export interface MapInspectParams {
-  node?: string;
-  query?: string;
-  route?: RouteKind;
-  kind?: FeatureKind;
-  depth?: number;
-  direction?: MapDirection;
-  edge_types?: MapEdgeType[];
-  limit?: number;
-  project?: string;
-  workspace_root?: string;
-}
-
-export const MapRouteOptionsSchema = z.object({
-  workspaceRoot: z.string().optional(),
-  project: z.string().optional(),
-  from: z.string().min(1),
-  to: z.string().min(1),
-  maxHops: z.number().int().min(1).max(12).optional(),
-  alternatives: z.number().int().min(1).max(3).optional(),
-  exclude: z.array(z.string()).optional(),
-});
-
-export interface MapRouteParams {
-  to: string;
-  from: string;
-  max_hops?: number;
-  alternatives?: number;
-  exclude?: string[];
-  project?: string;
-  workspace_root?: string;
-}
+export const MapRouteOptionsSchema = z
+  .object({
+    workspaceRoot: z.string().optional(),
+    project: z.string().optional(),
+    from: z.string().min(1),
+    to: z.string().min(1),
+    maxHops: z.number().int().min(1).max(12).optional(),
+    alternatives: z.number().int().min(1).max(3).optional(),
+    exclude: z.array(z.string()).optional(),
+  })
+  .strict();
+export type MapRouteOptions = z.infer<typeof MapRouteOptionsSchema>;

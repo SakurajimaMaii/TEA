@@ -77,11 +77,11 @@ class HelperApiTest {
 
     @Test
     fun `ping is open and reports token state`() = testApplication {
-        application { helperApi(okExecutor) }
+        application { helperApi(okExecutor, nowEpochMs = { 1_700_000_000_000L }) }
         val response = client.get("/ping")
         assertEquals(HttpStatusCode.OK, response.status)
         assertEquals(
-            """{"ok":true,"service":"tea-helper","tokenSet":false,"sdk_int":${Build.VERSION.SDK_INT}}""",
+            """{"ok":true,"service":"tea-helper","tokenSet":false,"sdk_int":${Build.VERSION.SDK_INT},"now_epoch_ms":1700000000000}""",
             response.bodyAsText(),
         )
     }
@@ -91,12 +91,18 @@ class HelperApiTest {
         var geometryProvider: () -> DisplayGeometry? = {
             DisplayGeometry(width = 2400, height = 1080, rotation = 90)
         }
-        application { helperApi(okExecutor, readDisplayGeometry = { geometryProvider() }) }
+        application {
+            helperApi(
+                okExecutor,
+                readDisplayGeometry = { geometryProvider() },
+                nowEpochMs = { 1_700_000_000_000L },
+            )
+        }
 
         val populated = client.get("/ping")
         assertEquals(HttpStatusCode.OK, populated.status)
         assertEquals(
-            """{"ok":true,"service":"tea-helper","tokenSet":false,"sdk_int":${Build.VERSION.SDK_INT},"width":2400,"height":1080,"rotation":90}""",
+            """{"ok":true,"service":"tea-helper","tokenSet":false,"sdk_int":${Build.VERSION.SDK_INT},"now_epoch_ms":1700000000000,"width":2400,"height":1080,"rotation":90}""",
             populated.bodyAsText(),
         )
 
@@ -104,7 +110,7 @@ class HelperApiTest {
         val failed = client.get("/ping")
         assertEquals(HttpStatusCode.OK, failed.status)
         assertEquals(
-            """{"ok":true,"service":"tea-helper","tokenSet":false,"sdk_int":${Build.VERSION.SDK_INT}}""",
+            """{"ok":true,"service":"tea-helper","tokenSet":false,"sdk_int":${Build.VERSION.SDK_INT},"now_epoch_ms":1700000000000}""",
             failed.bodyAsText(),
         )
 
@@ -112,7 +118,7 @@ class HelperApiTest {
         val nonPositive = client.get("/ping")
         assertEquals(HttpStatusCode.OK, nonPositive.status)
         assertEquals(
-            """{"ok":true,"service":"tea-helper","tokenSet":false,"sdk_int":${Build.VERSION.SDK_INT}}""",
+            """{"ok":true,"service":"tea-helper","tokenSet":false,"sdk_int":${Build.VERSION.SDK_INT},"now_epoch_ms":1700000000000}""",
             nonPositive.bodyAsText(),
         )
     }
@@ -257,6 +263,21 @@ class HelperApiTest {
     }
 
     @Test
+    fun `query token parameter without X-Tea-Token header is rejected`() = testApplication {
+        TokenStore.set("t0")
+        application { helperApi(okExecutor) }
+        val response = client.post("/click_screen?token=t0") {
+            contentType(ContentType.Application.Json)
+            setBody("""{"x":1,"y":2,"description":"Save"}""")
+        }
+        assertEquals(HttpStatusCode.Unauthorized, response.status)
+        assertEquals(
+            """{"ok":false,"error":{"code":"unauthorized","message":"token mismatch (caller stale or cleared)"}}""",
+            response.bodyAsText(),
+        )
+    }
+
+    @Test
     fun `malformed json is a 400`() = testApplication {
         TokenStore.set("t0")
         application { helperApi(okExecutor) }
@@ -284,17 +305,17 @@ class HelperApiTest {
     fun `HelperCommandException with BAD_REQUEST returns HTTP 400`() = testApplication {
         TokenStore.set("t0")
         val executor = FakeExecutor {
-            throw HelperCommandException(ErrorCode.BAD_REQUEST, "scale must be in (0, 8].")
+            throw HelperCommandException(ErrorCode.BAD_REQUEST, "timeout_ms must be between 100 and 5000.")
         }
         application { helperApi(executor) }
-        val response = client.post("/pinch") {
+        val response = client.post("/wait_transient") {
             header("X-Tea-Token", "t0")
             contentType(ContentType.Application.Json)
-            setBody("""{"scale":0}""")
+            setBody("""{"text":"Saved","timeout_ms":50}""")
         }
         assertEquals(HttpStatusCode.BadRequest, response.status)
         assertEquals(
-            """{"ok":false,"error":{"code":"bad_request","message":"scale must be in (0, 8]."}}""",
+            """{"ok":false,"error":{"code":"bad_request","message":"timeout_ms must be between 100 and 5000."}}""",
             response.bodyAsText(),
         )
     }
@@ -657,10 +678,7 @@ class HelperApiTest {
             "/find_elements" to """{"selector":{"text":"Save"}}""",
             "/swipe" to """{"x1":1,"y1":2,"x2":3,"y2":4}""",
             "/text" to """{"text":"hi"}""",
-            "/key" to """{"key":"back"}""",
-            "/double_tap" to """{"x":1,"y":2}""",
-            "/drag" to """{"x1":1,"y1":2,"x2":3,"y2":4}""",
-            "/pinch" to """{"scale":2.0}""",
+            "/key" to """{"key":"back","count":2}""",
             "/clipboard" to """{"text":"abc"}""",
             "/wait_transient" to """{"text":"Saved"}""",
         )

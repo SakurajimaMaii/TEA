@@ -16,7 +16,7 @@ export const SERVER_INFO = {
 } as const;
 
 /**
- * Legacy (2025-era) roots fallback for offline `tea.map.*` workspace discovery
+ * Legacy (2025-era) roots fallback for `tea.map.*` workspace discovery
  * scoped exclusively to `tea_run_code`. Modern 2026-07-28 requests carry
  * `ctx.mcpReq.envelope` and short-circuit immediately across both stdio and
  * HTTP transports, while explicit `workspace_root` / `workspaceRoot` tool

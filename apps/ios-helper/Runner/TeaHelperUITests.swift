@@ -33,44 +33,8 @@ final class TeaHelperUITests: FBFailureProofTestCase {
         )
     }
 
-    override func record(_ issue: XCTIssue) {
-        let summary = issue.compactDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-        let fallback = issue.detailedDescription?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        var message = summary.isEmpty ? fallback : summary
-        if let associated = issue.associatedError {
-            let errorDetail = associated.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !errorDetail.isEmpty && !message.contains(errorDetail) {
-                message = message.isEmpty ? errorDetail : "\(message) (\(errorDetail))"
-            }
-        }
-        recordCapturedFailureMessage(message)
-        // Intentionally do not forward to `super.record(issue)` so the long-lived runner stays alive;
-        // per-request `XCTIssueCollector` scopes convert captured issues into structured HTTP errors.
-    }
-
-    /// Intercepts XCTest private `_recordIssue:` (and `_recordIssue:forCaughtError:`, which
-    /// `FBFailureProofTestCase` routes to `_recordIssue:`) so issues never bypass `issueCollector`.
-    @objc(_recordIssue:)
-    override func _record(_ issue: XCTIssue!) {
-        guard let issue else { return }
-        record(issue)
-    }
-
-    /// Intercepts legacy `recordFailureWithDescription:` so failures routed there reach `issueCollector`
-    /// instead of being swallowed by `FBFailureProofTestCase`.
-    @available(*, deprecated)
-    override func recordFailure(
-        withDescription description: String,
-        inFile filePath: String,
-        atLine lineNumber: Int,
-        expected: Bool
-    ) {
-        recordCapturedFailureMessage(description)
-    }
-
-    /// Intercepts direct `_enqueueFailureWithDescription:` calls on `FBFailureProofTestCase`.
-    /// Because `record(_:)`, `_recordIssue(_:)`, and `recordFailure(withDescription:...)` do not
-    /// forward to `super`, this never double-records.
+    /// Parent `FBFailureProofTestCase` funnels `recordIssue:`, `_recordIssue:`,
+    /// `_recordIssue:forCaughtError:`, and `recordFailureWithDescription:` into this single hook.
     @objc(_enqueueFailureWithDescription:inFile:atLine:expected:)
     private func _enqueueFailure(
         withDescription description: String?,
@@ -78,13 +42,16 @@ final class TeaHelperUITests: FBFailureProofTestCase {
         atLine lineNumber: UInt,
         expected: Bool
     ) {
-        if let description {
-            recordCapturedFailureMessage(description)
+        guard var message = description?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !message.isEmpty
+        else {
+            return
         }
-    }
-
-    private func recordCapturedFailureMessage(_ rawMessage: String) {
-        let message = rawMessage.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Clean WDA's `FBFailureProofTestCase.m:29` `" ((null))"` suffix when associatedError is nil.
+        if message.hasSuffix(" ((null))") {
+            message.removeLast(" ((null))".count)
+            message = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         guard !message.isEmpty else { return }
         issueCollector.record(summary: message)
         NSLog("[TeaHelper] Captured XCTIssue: %@", message)
@@ -101,7 +68,6 @@ final class TeaHelperUITests: FBFailureProofTestCase {
         }
         let exitSignal = ExitSignal()
         let driver = XCTestDriver(issueCollector: issueCollector) {
-            // Allow the HTTP /landing response write to flush before shutting down the runner loop.
             DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.05) {
                 exitSignal.signal()
                 DispatchQueue.main.async {

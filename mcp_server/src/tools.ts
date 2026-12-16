@@ -2,8 +2,13 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import type { McpServer, ServerContext } from "@modelcontextprotocol/server";
 import { raceWithAbort, runWithAbortSignal } from "./abort.js";
-import { DeviceError, TargetPlatform, platformOsFamily } from "./device/types.js";
-import { foregroundField, foregroundHeader } from "./execution.js";
+import {
+  DeviceError,
+  TargetPlatform,
+  foregroundField,
+  foregroundHeader,
+  platformOsFamily,
+} from "./device/types.js";
 import { errorDetail } from "./failure.js";
 import { buildApiReference } from "./guidance.js";
 import {
@@ -33,29 +38,27 @@ export async function executePreflight(
   params: PreflightParams,
   signal?: AbortSignal,
 ): Promise<ToolCallResult> {
-  if (signal?.aborted) {
+  const abortPreflight = async (session?: unknown): Promise<ToolCallResult> => {
+    if (session && server.sessions.getActive() === session) {
+      await server.sessions.stopAsync();
+    }
     return errorReply(errorDetail(DeviceError.timeout("preflight cancelled."), "preflight"));
+  };
+  if (signal?.aborted) {
+    return abortPreflight();
   }
   try {
+    let didResetRepl = false;
     const { session, replacedRunDir } = await server.sessions.start(params, signal, {
       onReplaced: async (_replacedRunDir, sig) => {
+        didResetRepl = true;
         await server.repl.reset(sig);
       },
     });
-    if (signal?.aborted) {
-      if (server.sessions.getActive() === session) {
-        await server.sessions.stopAsync();
-      }
-      return errorReply(errorDetail(DeviceError.timeout("preflight cancelled."), "preflight"));
-    }
-    if (replacedRunDir !== null) {
+    if (signal?.aborted) return abortPreflight(session);
+    if (replacedRunDir !== null && !didResetRepl) {
       await server.repl.reset(signal);
-      if (signal?.aborted) {
-        if (server.sessions.getActive() === session) {
-          await server.sessions.stopAsync();
-        }
-        return errorReply(errorDetail(DeviceError.timeout("preflight cancelled."), "preflight"));
-      }
+      if (signal?.aborted) return abortPreflight(session);
     }
 
     const runtimeInfo = session.provider.runtimeInfo
@@ -65,12 +68,7 @@ export async function executePreflight(
           () => DeviceError.timeout("preflight cancelled."),
         ).catch(() => null)
       : null;
-    if (signal?.aborted) {
-      if (server.sessions.getActive() === session) {
-        await server.sessions.stopAsync();
-      }
-      return errorReply(errorDetail(DeviceError.timeout("preflight cancelled."), "preflight"));
-    }
+    if (signal?.aborted) return abortPreflight(session);
 
     const visionConfigStatus = server.getJevConfigStatus();
     const preflightWarnings = [...session.warnings];
@@ -261,7 +259,7 @@ export async function executeGetApiReference(
       errorDetail(
         DeviceError.failure(
           "invalid_argument",
-          "tea_get_api_reference requires `platform` when no device session is active (call `preflight` first, then call `tea_get_api_reference({})`; offline `tea.map.*` queries do not require `tea_get_api_reference`).",
+          "tea_get_api_reference requires `platform` when no device session is active (call `preflight` first, then call `tea_get_api_reference({})`; `tea.map.*` queries do not require `tea_get_api_reference`).",
         ),
         "tea_get_api_reference",
       ),
@@ -366,7 +364,7 @@ export function registerTeaTools(
     {
       title: "Get TEA Runtime API Reference",
       description:
-        "Return the complete `tea.*` runtime API reference for `tea_run_code`: signatures, return types, parameter bounds, runtime invariants (timing and wait rules, `waitTransient`, `parseTree`, visual localization, `inspect`), idiomatic orchestration patterns, and error-code recovery rules for the active session's platform (or the requested `platform` when offline). Offline `tea.map.*` queries do not require calling this first; call `tea_get_api_reference({})` after `preflight` before your first device-driving `tea_run_code` program, after switching platforms, and whenever it is no longer in context.",
+        "Return the complete `tea.*` runtime API reference for `tea_run_code`: signatures, return types, parameter bounds, runtime invariants (timing and wait rules, `waitTransient`, `parseTree`, visual localization, `inspect`), idiomatic orchestration patterns, and error-code recovery rules for the active session's platform (or the requested `platform`). `tea.map.*` queries do not require calling this first; call `tea_get_api_reference({})` after `preflight` before your first device-driving `tea_run_code` program, after switching platforms, and whenever it is no longer in context.",
       inputSchema: toPortableMcpSchema(TeaGetApiReferenceParamsSchema),
       annotations: {
         title: "Get TEA Runtime API Reference",
@@ -384,7 +382,7 @@ export function registerTeaTools(
     {
       title: "Run TEA Orchestration Code",
       description:
-        "Execute persistent async TS/JS using pre-injected `tea.*`, sync `parseTree(...)`, `setTimeout`, and `inspect(...values)` (for selected text/images). Top-level bindings persist across calls. Offline `tea.map.*` and `tea.getCapabilities()` work before `preflight` without calling `tea_get_api_reference` first; call `tea_get_api_reference({})` after `preflight` (and on platform switch) before device-driving code for exact signatures, return types, and runtime rules.",
+        "Execute persistent async TS/JS using pre-injected `tea.*`, sync `parseTree(...)`, `setTimeout`, and `inspect(...values)` (for selected text/images). Top-level bindings persist across calls. `tea.map.*` and `tea.getCapabilities()` work before `preflight` without calling `tea_get_api_reference` first; call `tea_get_api_reference({})` after `preflight` (and on platform switch) before device-driving code for exact signatures, return types, and runtime rules.",
       inputSchema: toPortableMcpSchema(TeaRunCodeParamsSchema),
       annotations: {
         title: "Run TEA Orchestration Code",

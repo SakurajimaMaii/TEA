@@ -1,37 +1,6 @@
-import {
-  CreateJevConfigInput,
-  DEFAULT_REQUEST_TIMEOUT_MS,
-  JEV_PROVIDERS,
-  JevProvider,
-  isValidApiKey,
-  isValidBaseUrl,
-  resolveAdapterConfig,
-} from "./adapter/index.js";
-import { redactSensitiveText } from "./error.js";
-
-export function parseProviderValue(raw: string, source: string): JevProvider {
-  const normalized = raw.trim().toLowerCase();
-  if ((JEV_PROVIDERS as readonly string[]).includes(normalized)) {
-    return normalized as JevProvider;
-  }
-  throw new Error(
-    `Invalid ${source} value "${raw}". Expected one of: ${JEV_PROVIDERS.join(", ")}.`,
-  );
-}
-
-export interface McpJevConfig extends CreateJevConfigInput {
-  provider: JevProvider;
-  apiKey: string;
-  baseUrl: string;
-  model: string;
-  timeoutMs: number;
-  longContext: boolean;
-}
-
-export type JevConfigStatus =
-  | { status: "configured"; config: McpJevConfig }
-  | { status: "unconfigured"; missing: string[]; reason: string }
-  | { status: "incomplete"; missing: string[]; invalid: string[]; reason: string };
+export const JEV_PROVIDERS = ["typesafe", "openrouter"] as const;
+export type JevProvider = (typeof JEV_PROVIDERS)[number];
+export const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
 
 const REQUIRED_ENV_KEYS = [
   "JEV_PROVIDER",
@@ -39,6 +8,92 @@ const REQUIRED_ENV_KEYS = [
   "JEV_BASE_URL",
   "JEV_MODEL",
 ] as const;
+
+const MAX_DIAGNOSTIC_CHARS = 320;
+
+export interface McpJevConfig {
+  provider: JevProvider;
+  apiKey: string;
+  baseUrl: string;
+  model: string;
+  timeoutMs: number;
+  longContext: boolean;
+  fetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
+}
+
+export type JevConfigStatus =
+  | { status: "configured"; config: McpJevConfig }
+  | { status: "unconfigured"; missing: string[]; reason: string }
+  | { status: "incomplete"; missing: string[]; invalid: string[]; reason: string };
+
+export function redactSensitiveText(
+  text: string,
+  extraSecrets?: readonly string[],
+): string {
+  let cleaned = text.replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim();
+  if (extraSecrets) {
+    for (const secret of extraSecrets) {
+      if (typeof secret !== "string") continue;
+      const trimmed = secret.trim();
+      if (trimmed.length >= 4) cleaned = cleaned.split(trimmed).join("[REDACTED]");
+    }
+  }
+  cleaned = cleaned
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{6,}/gi, "Bearer [REDACTED]")
+    .replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^@\s/]+)@/g, "$1[REDACTED]@")
+    .replace(/\b(?:sk|ts|or)[_-][A-Za-z0-9_-]{8,}\b/g, "[REDACTED]")
+    .replace(/\b(api[_-]?key|token|secret)\s*([:=])\s*[^\s,;'"&)]+/gi, "$1$2[REDACTED]");
+
+  return cleaned.length > MAX_DIAGNOSTIC_CHARS
+    ? `${cleaned.slice(0, MAX_DIAGNOSTIC_CHARS)}…`
+    : cleaned;
+}
+
+export function isValidBaseUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!/^https?:\/\/[^/\s]/i.test(trimmed) || /\s/.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return (
+      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      parsed.hostname.length > 0
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function isValidApiKey(raw: string): boolean {
+  return /^[\x21-\x7e]+$/.test(raw);
+}
+
+export function normalizeTypeSafeBaseUrl(baseUrl: string): string {
+  let trimmed = baseUrl.trim().replace(/\/+$/, "");
+  for (const suffix of ["/v1/systemone", "/v1/models", "/v1"]) {
+    if (trimmed.endsWith(suffix)) {
+      trimmed = trimmed.slice(0, trimmed.length - suffix.length);
+      break;
+    }
+  }
+  return trimmed;
+}
+
+export function normalizeOpenRouterServerUrl(baseUrl: string): string {
+  let trimmed = baseUrl.trim().replace(/\/+$/, "");
+  for (const suffix of [
+    "/api/alpha/decisions",
+    "/api/v1/systemone",
+    "/api/v1",
+    "/api",
+    "/v1",
+  ]) {
+    if (trimmed.endsWith(suffix)) {
+      trimmed = trimmed.slice(0, trimmed.length - suffix.length);
+      break;
+    }
+  }
+  return trimmed;
+}
 
 export function inspectJevConfig(
   env: NodeJS.ProcessEnv = process.env,
@@ -57,14 +112,11 @@ export function inspectJevConfig(
   if (!rawBaseUrl) missing.push("JEV_BASE_URL");
   if (!rawModel) missing.push("JEV_MODEL");
 
-  const anyConfigured = Boolean(
-    rawProvider || rawApiKey || rawBaseUrl || rawModel || rawTimeout || rawLongCtx,
-  );
-  if (!anyConfigured) {
+  if (!(rawProvider || rawApiKey || rawBaseUrl || rawModel || rawTimeout || rawLongCtx)) {
     return {
       status: "unconfigured",
       missing: [...REQUIRED_ENV_KEYS],
-      reason: `缺少必填环境变量：${REQUIRED_ENV_KEYS.join(", ")}。`,
+      reason: `Missing required environment variables: ${REQUIRED_ENV_KEYS.join(", ")}.`,
     };
   }
 
@@ -73,11 +125,14 @@ export function inspectJevConfig(
 
   let provider: JevProvider | undefined;
   if (rawProvider) {
-    try {
-      provider = parseProviderValue(rawProvider, "JEV_PROVIDER");
-    } catch (err) {
+    const normalized = rawProvider.toLowerCase();
+    if ((JEV_PROVIDERS as readonly string[]).includes(normalized)) {
+      provider = normalized as JevProvider;
+    } else {
       invalid.push("JEV_PROVIDER");
-      invalidReasons.push(err instanceof Error ? err.message : "Invalid JEV_PROVIDER.");
+      invalidReasons.push(
+        `Invalid JEV_PROVIDER value "${rawProvider}". Expected one of: ${JEV_PROVIDERS.join(", ")}.`,
+      );
     }
   }
 
@@ -111,11 +166,9 @@ export function inspectJevConfig(
   if (missing.length > 0 || invalid.length > 0) {
     const parts: string[] = [];
     if (missing.length > 0) {
-      parts.push(`缺少必填环境变量：${missing.join(", ")}。`);
+      parts.push(`Missing required environment variables: ${missing.join(", ")}.`);
     }
-    if (invalidReasons.length > 0) {
-      parts.push(invalidReasons.join(" "));
-    }
+    if (invalidReasons.length > 0) parts.push(invalidReasons.join(" "));
     return {
       status: "incomplete",
       missing,
@@ -126,46 +179,23 @@ export function inspectJevConfig(
 
   const normalizedLongCtx = rawLongCtx?.toLowerCase();
   const longContext =
-    normalizedLongCtx === undefined || normalizedLongCtx === ""
-      ? true
-      : normalizedLongCtx !== "false" && normalizedLongCtx !== "0";
-
-  const config: McpJevConfig = {
-    provider: provider!,
-    apiKey: rawApiKey!,
-    baseUrl: rawBaseUrl!,
-    model: rawModel!,
-    timeoutMs,
-    longContext,
-  };
-
-  try {
-    resolveAdapterConfig(config);
-  } catch (err) {
-    const detail = redactSensitiveText(
-      err instanceof Error ? err.message : String(err),
-      [config.apiKey],
-    );
-    return {
-      status: "incomplete",
-      missing: [],
-      invalid: [],
-      reason: detail || "Invalid JEV configuration.",
-    };
-  }
+    !normalizedLongCtx || (normalizedLongCtx !== "false" && normalizedLongCtx !== "0");
 
   return {
     status: "configured",
-    config,
+    config: {
+      provider: provider!,
+      apiKey: rawApiKey!,
+      baseUrl: rawBaseUrl!,
+      model: rawModel!,
+      timeoutMs,
+      longContext,
+    },
   };
 }
 
-export function resolveJevConfig(
-  env: NodeJS.ProcessEnv = process.env,
-): McpJevConfig {
+export function resolveJevConfig(env: NodeJS.ProcessEnv = process.env): McpJevConfig {
   const inspected = inspectJevConfig(env);
-  if (inspected.status === "configured") {
-    return inspected.config;
-  }
+  if (inspected.status === "configured") return inspected.config;
   throw new Error(inspected.reason);
 }

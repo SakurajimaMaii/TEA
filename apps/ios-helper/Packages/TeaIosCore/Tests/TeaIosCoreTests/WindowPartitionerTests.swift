@@ -4,7 +4,7 @@ import XCTest
 final class WindowPartitionerTests: XCTestCase {
     private let screenRectPt = IosRectPt(x: 0, y: 0, width: 393, height: 852)
 
-    func testPartitionSpringBoardSplitsAlertBannerAndChromeWithOffsetPropagation() {
+    func testPartitionSpringBoardSplitsAlertAndChrome() {
         let alert = IosUiNode(
             elementType: "Alert",
             label: "Allow Notifications",
@@ -15,6 +15,25 @@ final class WindowPartitionerTests: XCTestCase {
             frame: screenRectPt,
             children: [alert]
         )
+        let statusBar = IosUiNode(
+            elementType: "StatusBar",
+            frame: IosRectPt(x: 0, y: 0, width: 393, height: 54)
+        )
+        let root = IosUiNode(
+            elementType: "Application",
+            frame: screenRectPt,
+            children: [alertWindow, statusBar]
+        )
+
+        let partition = WindowPartitioner.partitionSpringBoardNode(root)
+
+        XCTAssertEqual(partition.blockingOverlays.count, 1)
+        XCTAssertEqual(partition.blockingOverlays[0].node.elementType, "Alert")
+        XCTAssertEqual(partition.blockingOverlays[0].screenFramePt, IosRectPt(x: 60, y: 300, width: 273, height: 180))
+
+        // Emptied alert Window wrapper must be pruned; StatusBar remains in chromeRoot.
+        XCTAssertEqual(partition.chromeRoot?.children.map { $0.elementType }, ["StatusBar"])
+
         let banner = IosUiNode(
             elementType: "Other",
             label: "Messages",
@@ -24,32 +43,7 @@ final class WindowPartitionerTests: XCTestCase {
                 IosUiNode(elementType: "StaticText", label: "Code 123456", frame: IosRectPt(x: 20, y: 70, width: 200, height: 20)),
             ]
         )
-        let statusBar = IosUiNode(
-            elementType: "StatusBar",
-            frame: IosRectPt(x: 0, y: 0, width: 393, height: 54)
-        )
-        let root = IosUiNode(
-            elementType: "Application",
-            frame: screenRectPt,
-            children: [alertWindow, banner, statusBar]
-        )
-
-        let partition = WindowPartitioner.partitionSpringBoardNode(
-            root,
-            screenWidthPt: 393,
-            screenHeightPt: 852,
-            rootOffsetPt: IosPointPt(x: 2, y: 3)
-        )
-
-        XCTAssertEqual(partition.blockingOverlays.count, 1)
-        XCTAssertEqual(partition.blockingOverlays[0].node.elementType, "Alert")
-        XCTAssertEqual(partition.blockingOverlays[0].screenFramePt, IosRectPt(x: 62, y: 303, width: 273, height: 180))
-
-        XCTAssertEqual(partition.banners.count, 1)
-        XCTAssertEqual(WindowPartitioner.extractReadableText(from: partition.banners[0].node), "Messages Code 123456")
-
-        // Emptied alert Window wrapper must be pruned; StatusBar remains in chromeRoot.
-        XCTAssertEqual(partition.chromeRoot?.children.map(\.elementType), ["StatusBar"])
+        XCTAssertEqual(WindowPartitioner.extractReadableText(from: banner), "Messages Code 123456")
     }
 
     func testSplitApplicationWindowsOrdersMultiWindowTopToBottomAndPrunesEmptyHudShell() {
@@ -125,14 +119,14 @@ final class WindowPartitionerTests: XCTestCase {
         XCTAssertTrue(windows[1].focused)
 
         // CompactTreeFormatter emits layer=2 (Voice Room) ABOVE layer=1 (Home).
-        let tree = CompactTreeFormatter.format(
+        let tree = CompactTreeFormatter.formatWithRefs(
             windows: windows,
             screenWidthPt: 393,
             screenHeightPt: 852,
             scale: 3,
             rotation: 0,
             collapseOffscreen: true
-        )
+        ).tree
         let voiceIdx = tree.range(of: "[window type=app layer=2")?.lowerBound
         let homeIdx = tree.range(of: "[window type=app layer=1")?.lowerBound
         XCTAssertNotNil(voiceIdx)
@@ -148,7 +142,7 @@ final class WindowPartitionerTests: XCTestCase {
             screenWidthPx: 1179,
             screenHeightPx: 2556
         )
-        guard case .ambiguous(let matches, _) = outcome else {
+        guard case .ambiguous(let matches) = outcome else {
             return XCTFail("Expected ambiguous matches across 2 windows, got \(outcome)")
         }
         XCTAssertEqual(matches.count, 2)
@@ -204,14 +198,14 @@ final class WindowPartitionerTests: XCTestCase {
         // Off-screen hardware keyboard window is pruned -> single window -> no extra [window] header.
         XCTAssertEqual(windows.count, 1)
         XCTAssertEqual(windows[0].windowContextID, 2001)
-        let tree = CompactTreeFormatter.format(
+        let tree = CompactTreeFormatter.formatWithRefs(
             windows: windows,
             screenWidthPt: 393,
             screenHeightPt: 852,
             scale: 3,
             rotation: 0,
             collapseOffscreen: true
-        )
+        ).tree
         XCTAssertFalse(tree.contains("[window "))
         XCTAssertFalse(WindowPartitioner.hasVisibleKeyboard(in: windows, screenWidthPt: 393, screenHeightPt: 852))
     }
@@ -264,14 +258,14 @@ final class WindowPartitionerTests: XCTestCase {
         XCTAssertEqual(windows[1].boundsPt, screenRectPt)
         XCTAssertTrue(WindowPartitioner.hasVisibleKeyboard(in: windows, screenWidthPt: 393, screenHeightPt: 852))
 
-        let tree = CompactTreeFormatter.format(
+        let tree = CompactTreeFormatter.formatWithRefs(
             windows: windows,
             screenWidthPt: 393,
             screenHeightPt: 852,
             scale: 3,
             rotation: 0,
             collapseOffscreen: true
-        )
+        ).tree
         // Real full-screen UIRemoteKeyboardWindow frame must NEVER produce artificial clipped=top!
         XCTAssertFalse(tree.contains("clipped=top"), "UIRemoteKeyboardWindow must not be artificially clipped: \(tree)")
         XCTAssertFalse(tree.contains("type=ime"))
@@ -280,6 +274,9 @@ final class WindowPartitionerTests: XCTestCase {
     }
 
     func testHasVisibleKeyboardMirrorsWdaOnScreenKeyCheck() {
+        func wrap(_ node: IosUiNode) -> [IosWindowSnapshot] {
+            [IosWindowSnapshot(appId: "com.demo.chat", type: .app, layer: 1, boundsPt: screenRectPt, focused: true, root: node)]
+        }
         let offscreenKb = IosUiNode(
             elementType: "Keyboard",
             frame: IosRectPt(x: 0, y: 852, width: 393, height: 292),
@@ -287,7 +284,7 @@ final class WindowPartitionerTests: XCTestCase {
                 IosUiNode(elementType: "Key", label: "a", frame: IosRectPt(x: 10, y: 860, width: 36, height: 42)),
             ]
         )
-        XCTAssertFalse(WindowPartitioner.hasVisibleKeyboard(in: offscreenKb, screenWidthPt: 393, screenHeightPt: 852))
+        XCTAssertFalse(WindowPartitioner.hasVisibleKeyboard(in: wrap(offscreenKb), screenWidthPt: 393, screenHeightPt: 852))
 
         let blankLabelKeyKb = IosUiNode(
             elementType: "Keyboard",
@@ -296,7 +293,7 @@ final class WindowPartitionerTests: XCTestCase {
                 IosUiNode(elementType: "Key", label: "   ", frame: IosRectPt(x: 10, y: 570, width: 36, height: 42)),
             ]
         )
-        XCTAssertFalse(WindowPartitioner.hasVisibleKeyboard(in: blankLabelKeyKb, screenWidthPt: 393, screenHeightPt: 852))
+        XCTAssertFalse(WindowPartitioner.hasVisibleKeyboard(in: wrap(blankLabelKeyKb), screenWidthPt: 393, screenHeightPt: 852))
 
         let visibleKb = IosUiNode(
             elementType: "Keyboard",
@@ -305,96 +302,11 @@ final class WindowPartitionerTests: XCTestCase {
                 IosUiNode(elementType: "Key", label: "q", frame: IosRectPt(x: 10, y: 570, width: 36, height: 42)),
             ]
         )
-        XCTAssertTrue(WindowPartitioner.hasVisibleKeyboard(in: visibleKb, screenWidthPt: 393, screenHeightPt: 852))
-    }
-
-    func testContainsLockScreenMarkerDetectsCoverSheetAndDateViewAndIgnoresHiddenOrHome() {
-        let lockedWithDateView = IosUiNode(
-            elementType: "Application",
-            frame: screenRectPt,
-            children: [
-                IosUiNode(
-                    elementType: "Other",
-                    identifier: "lockscreen-date-view",
-                    frame: IosRectPt(x: 20, y: 80, width: 353, height: 120)
-                ),
-            ]
-        )
-        XCTAssertTrue(WindowPartitioner.containsLockScreenMarker(in: lockedWithDateView))
-
-        let lockedWithCoverSheet = IosUiNode(
-            elementType: "Application",
-            frame: screenRectPt,
-            children: [
-                IosUiNode(
-                    elementType: "Window",
-                    identifier: "CSCoverSheetView",
-                    frame: screenRectPt
-                ),
-            ]
-        )
-        XCTAssertTrue(WindowPartitioner.containsLockScreenMarker(in: lockedWithCoverSheet))
-
-        let hiddenCoverSheet = IosUiNode(
-            elementType: "Application",
-            frame: screenRectPt,
-            children: [
-                IosUiNode(
-                    elementType: "Other",
-                    identifier: "lockscreen-date-view",
-                    frame: IosRectPt(x: 20, y: 80, width: 353, height: 120),
-                    isVisible: false
-                ),
-            ]
-        )
-        XCTAssertFalse(WindowPartitioner.containsLockScreenMarker(in: hiddenCoverSheet))
-
-        let unlockedHome = IosUiNode(
-            elementType: "Application",
-            frame: screenRectPt,
-            children: [
-                IosUiNode(elementType: "Icon", label: "Settings", frame: IosRectPt(x: 30, y: 120, width: 60, height: 60)),
-            ]
-        )
-        XCTAssertFalse(WindowPartitioner.containsLockScreenMarker(in: unlockedHome))
-
-        let collapsedCoverSheet = IosUiNode(
-            elementType: "Application",
-            frame: screenRectPt,
-            children: [
-                IosUiNode(
-                    elementType: "Other",
-                    identifier: "CSCoverSheetView",
-                    frame: .zero,
-                    isVisible: true,
-                    children: [
-                        IosUiNode(elementType: "StaticText", label: "09:41", frame: .zero, isVisible: false),
-                    ]
-                ),
-            ]
-        )
-        XCTAssertFalse(WindowPartitioner.containsLockScreenMarker(in: collapsedCoverSheet))
-
-        // Banner geometry/text rejection: bottom-half, narrow, or empty-text banner nodes are ignored.
-        let rejectedBannersRoot = IosUiNode(
-            elementType: "Application",
-            frame: screenRectPt,
-            children: [
-                IosUiNode(elementType: "Other", label: "Too low", identifier: "NCNotificationShortLookView", frame: IosRectPt(x: 10, y: 500, width: 373, height: 80)),
-                IosUiNode(elementType: "Other", label: "Too narrow", identifier: "NCNotificationShortLookView", frame: IosRectPt(x: 10, y: 50, width: 100, height: 80)),
-                IosUiNode(elementType: "Other", identifier: "NCNotificationShortLookView", frame: IosRectPt(x: 10, y: 50, width: 373, height: 80)),
-            ]
-        )
-        let part = WindowPartitioner.partitionSpringBoardNode(
-            rejectedBannersRoot,
-            screenWidthPt: 393,
-            screenHeightPt: 852
-        )
-        XCTAssertTrue(part.banners.isEmpty)
+        XCTAssertTrue(WindowPartitioner.hasVisibleKeyboard(in: wrap(visibleKb), screenWidthPt: 393, screenHeightPt: 852))
     }
 
     func testClampedCenterAndHasMeaningfulContent() {
-        let center = WindowPartitioner.clampedCenterPx(of: PixelBounds(left: 10, top: 20, right: 11, bottom: 21))
+        let center = PixelBounds(left: 10, top: 20, right: 11, bottom: 21).clampedCenterPx
         XCTAssertEqual(center.0, 10)
         XCTAssertEqual(center.1, 20)
 

@@ -318,17 +318,26 @@ export type TeaRunCodeParams = z.infer<typeof TeaRunCodeParamsSchema>;
 
 export const SetClipboardParamsSchema = z.object({
   text: z.string().min(1),
-});
+}).strict();
 
 export const PressKeyParamsSchema = z.object({
   key: PressKeySchema,
   count: z.number().int().min(1).max(200).optional(),
-});
+}).strict();
 
 export const CloseAppParamsSchema = z.object({
   appId: z.string().min(1),
-});
+}).strict();
 
 export const OpenUrlParamsSchema = z.object({
   url: z.string().min(1),
-});
+}).strict();
+
+export const ListAppsOptionsSchema = z.object({
+  includeSystemApps: z.boolean().optional(),
+  query: z.string().optional(),
+}).strict();
+
+export const UiTreeOptionsSchema = z.object({
+  includeSystemUi: z.boolean().optional(),
+}).strict();

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for skills/tea-archive/scripts/check_notes.py (Python stdlib only)."""
+"""Unit tests for skills/tea-archive/scripts/check_archive.py (Python stdlib only)."""
 
 import contextlib
 import importlib.util
@@ -16,11 +16,11 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-SCRIPT_PATH = REPO_ROOT / "skills" / "tea-archive" / "scripts" / "check_notes.py"
+SCRIPT_PATH = REPO_ROOT / "skills" / "tea-archive" / "scripts" / "check_archive.py"
 
 
 def load_module():
-    spec = importlib.util.spec_from_file_location("check_notes", SCRIPT_PATH)
+    spec = importlib.util.spec_from_file_location("check_archive", SCRIPT_PATH)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -29,21 +29,21 @@ def load_module():
 
 CN = load_module()
 
-STANDARD_SECTIONS = """## 参考截图
+STANDARD_SECTIONS = """## Reference Screenshots
 
 ![[screenshots/{shot}]]
 
-## UI 示意
+## UI Layout
 
 <div style="padding:8px;">
   <span>{title}</span>
 </div>
 
-## 页面功能
+## Capabilities
 
 - {feature}
 
-## 页面跳转
+## Navigation
 
 - {jump}
 """
@@ -51,14 +51,13 @@ STANDARD_SECTIONS = """## 参考截图
 
 def run_validate(
     project: Path,
-    limit: int = 3000,
     credentials: Path | None = None,
     run_dir: Path | None = None,
 ) -> tuple[int, str, str]:
     stdout = io.StringIO()
     stderr = io.StringIO()
     with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-        rc = CN.validate_project(project, limit, credentials, run_dir)
+        rc = CN.validate_project(project, credentials, run_dir)
     return rc, stdout.getvalue(), stderr.getvalue()
 
 
@@ -186,7 +185,7 @@ def build_valid_model2_project(root: Path) -> Path:
     write_text(
         proj / "index.md",
         "---\nname: 示例应用\napp_id: com.example.app\n---\n\n"
-        "# 示例应用\n\n用于浏览内容。\n\n## 入口页\n\n- [[pages/启动与登录]]\n- [[pages/主页]]\n",
+        "# 示例应用\n\n用于浏览内容。\n\n## Entry Pages\n\n- [[pages/启动与登录]]\n- [[pages/主页]]\n",
     )
     write_text(
         proj / "pages/启动与登录.md",
@@ -317,8 +316,8 @@ def build_valid_model2_project(root: Path) -> Path:
             extra_yaml="kind: panel\ntrigger: 点击发现页筛选按钮\ndismiss: 点击遮罩关闭",
             body=(
                 "从发现页顶部展开。\n\n"
-                "## 参考截图\n\n![[screenshots/filter.png]]\n\n"
-                "## UI 示意\n\n<div>\n  <span>筛选</span>\n</div>"
+                "## Reference Screenshots\n\n![[screenshots/filter.png]]\n\n"
+                "## UI Layout\n\n<div>\n  <span>筛选</span>\n</div>"
             ),
         ),
     )
@@ -327,8 +326,15 @@ def build_valid_model2_project(root: Path) -> Path:
         make_feature("换头像", tags="flow", extra_yaml="kind: section", body="在设置页点击头像更换。"),
     )
     write_text(
-        proj / "notes/general.md",
-        "# 操作笔记\n\n操作提示：见 [[pages/主页/我的/设置#页面功能]]。\n",
+        proj / "domain/glossary.md",
+        "# 示例应用\n\n示例应用的通用业务术语。\n\n## Language\n\n"
+        "**Order**:\nA confirmed purchase request placed by a **Customer**.\n"
+        "_UI_: Order, My Orders\n_Avoid_: Purchase, Transaction\n",
+    )
+    write_text(
+        proj / "domain/rules.md",
+        "# 领域规则与红线\n\n## Invariants\n\n"
+        "- 订单管理入口见 [[pages/主页/我的/设置#Capabilities]]。\n",
     )
     return proj
 
@@ -370,13 +376,13 @@ class FrontmatterTests(unittest.TestCase):
 
     def test_invalid_frontmatter_reports_line_numbers(self):
         cases = [
-            (["---", "status: stub", "# 未闭合"], "缺少结束行"),
-            (["---", "\tstatus: stub", "---"], "不能使用 Tab"),
-            (["---", "- orphan", "---"], "缺少所属的键"),
-            (["---", "aliases: scalar", "  - item", "---"], "既写了标量又写了列表项"),
-            (["---", "aliases: [a, b", "---"], "缺少闭合方括号"),
-            (["---", 'aliases: ["unclosed]', "---"], "引号未闭合"),
-            (["---", "not a pair", "---"], "无效的 YAML 键值对"),
+            (["---", "status: stub", "# 未闭合"], "YAML frontmatter is missing closing delimiter ---"),
+            (["---", "\tstatus: stub", "---"], "cannot use Tab"),
+            (["---", "- orphan", "---"], "has no parent key"),
+            (["---", "aliases: scalar", "  - item", "---"], "has both a scalar value and list items"),
+            (["---", "aliases: [a, b", "---"], "missing closing bracket ]"),
+            (["---", 'aliases: ["unclosed]', "---"], "unclosed quote"),
+            (["---", "not a pair", "---"], "invalid YAML key-value pair"),
         ]
         for lines, expected in cases:
             with self.subTest(expected=expected):
@@ -433,16 +439,17 @@ class InitAndBaselineProjectTests(unittest.TestCase):
             proj = Path(tmp) / "projects" / "demo-android"
             res = run_cli("--init", str(proj), "--name", "DemoApp", "--app-id", "com.demo.app")
             self.assertEqual(res.returncode, 0, res.stderr)
-            for sub in ("pages", "features", "screenshots", "notes", ".obsidian"):
+            for sub in ("pages", "features", "screenshots", ".obsidian"):
                 self.assertTrue((proj / sub).is_dir())
+            self.assertFalse((proj / "notes").exists())
+            self.assertFalse((proj / "domain").exists())
             idx_text = (proj / "index.md").read_text(encoding="utf-8")
             self.assertIn("name: DemoApp", idx_text)
             self.assertIn("app_id: com.demo.app", idx_text)
-            self.assertIn("## 入口页", idx_text)
-            self.assertTrue((proj / "notes" / "general.md").is_file())
+            self.assertIn("## Entry Pages", idx_text)
 
             graph = json.loads((proj / ".obsidian" / "graph.json").read_text(encoding="utf-8"))
-            self.assertEqual(graph["search"], r"-path:/^notes\//")
+            self.assertEqual(graph["search"], r"-path:/^domain\//")
             self.assertTrue(graph["showArrow"])
             expected_groups = [
                 {"query": "[status:broken]", "color": {"a": 1, "rgb": 15680580}},
@@ -478,7 +485,7 @@ class InitAndBaselineProjectTests(unittest.TestCase):
         bad_proj = skill_dir / "projects" / "__should_not_exist__"
         res = run_cli("--init", str(bad_proj), "--name", "Demo", "--app-id", "com.demo")
         self.assertEqual(res.returncode, 2)
-        self.assertIn("禁止在 Skill 目录内初始化项目", res.stderr)
+        self.assertIn("cannot initialize project inside skill directory", res.stderr)
         self.assertFalse((skill_dir / "projects").exists())
 
     def test_init_escapes_yaml_special_characters_in_name(self):
@@ -498,7 +505,7 @@ class InitAndBaselineProjectTests(unittest.TestCase):
             proj = build_valid_model2_project(Path(tmp))
             res = run_cli(str(proj))
             self.assertEqual(res.returncode, 0, res.stderr)
-            self.assertIn("0 个错误，0 个警告", res.stdout)
+            self.assertIn("0 errors, 0 warnings", res.stdout)
 
     def test_skill_directory_guard_skips_app_rules_but_validates_yaml(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -510,12 +517,12 @@ class InitAndBaselineProjectTests(unittest.TestCase):
             )
             rc, out, err = run_validate(skill_dir)
             self.assertEqual(rc, 0, err)
-            self.assertIn("0 个错误，0 个警告", out)
+            self.assertIn("0 errors, 0 warnings", out)
 
             write_text(skill_dir / "SKILL.md", "---\n\tname: tea\n---\n")
             rc, _, err = run_validate(skill_dir)
             self.assertEqual(rc, 1)
-            self.assertIn("不能使用 Tab", err)
+            self.assertIn("cannot use Tab", err)
 
 
 class ValidationRulesTests(unittest.TestCase):
@@ -525,27 +532,27 @@ class ValidationRulesTests(unittest.TestCase):
             (proj / "index.md").unlink()
             rc, _, err = run_validate(proj)
             self.assertEqual(rc, 1)
-            self.assertIn("缺少项目入口文件 index.md", err)
+            self.assertIn("missing project entry file index.md", err)
 
             write_text(proj / "index.md", "# 无头示例\n")
             rc, _, err = run_validate(proj)
             self.assertEqual(rc, 1)
-            self.assertIn("index.md 必须包含 YAML 头部（至少包含 name 与 app_id）", err)
+            self.assertIn("index.md must include YAML frontmatter (required: name, app_id)", err)
 
             write_text(proj / "index.md", "---\nname: 示例\napp_id: ''\n---\n# 示例\n")
             rc, _, err = run_validate(proj)
             self.assertEqual(rc, 1)
-            self.assertIn("name 与 app_id 均不能为空", err)
+            self.assertIn("index.md name and app_id cannot be empty", err)
 
             write_text(proj / "index.md", "---\nname: [Demo]\napp_id: com.example.app\n---\n# 示例\n")
             rc, _, err = run_validate(proj)
             self.assertEqual(rc, 1)
-            self.assertIn("标量字符串", err)
+            self.assertIn("scalar strings", err)
 
             write_text(proj / "index.md", "---\nname: 示例\napp_id: [com.demo]\n---\n# 示例\n")
             rc, _, err = run_validate(proj)
             self.assertEqual(rc, 1)
-            self.assertIn("标量字符串", err)
+            self.assertIn("scalar strings", err)
 
     def test_directory_invariants_and_dot_entry_skipping(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -614,7 +621,7 @@ class ValidationRulesTests(unittest.TestCase):
             write_text(proj / "features/.hidden/ignored.md", "# ignored\n")
             rc, out, err = run_validate(proj)
             self.assertEqual(rc, 0, err)
-            self.assertIn("0 个错误，0 个警告", out)
+            self.assertIn("0 errors, 0 warnings", out)
 
         with tempfile.TemporaryDirectory() as tmp:
             proj = build_valid_model2_project(Path(tmp))
@@ -642,7 +649,7 @@ class ValidationRulesTests(unittest.TestCase):
             )
             rc, out, err = run_validate(proj)
             self.assertEqual(rc, 0, err)
-            self.assertIn("0 个错误，0 个警告", out)
+            self.assertIn("0 errors, 0 warnings", out)
 
         for bad_route in ["page", "Layout", "unknown", "[layout]"]:
             with self.subTest(bad_route=bad_route):
@@ -655,10 +662,10 @@ class ValidationRulesTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             proj = build_valid_model2_project(Path(tmp))
-            # route: forbidden outside pages/, back_action: forbidden in features/
+            # route: forbidden outside pages/, back_action: forbidden in features/ & domain/
             write_text(proj / "features/换头像.md", make_feature("换头像", extra_yaml="route: modal"))
             write_text(proj / "features/筛选面板.md", make_feature("筛选面板", extra_yaml="back_action:"))
-            write_text(proj / "notes/general.md", "---\nroute: page\n---\n# 操作笔记\n")
+            write_text(proj / "domain/glossary.md", "---\nroute: page\nback_action: 返回\n---\n# 领域词表\n")
             write_text(
                 proj / "index.md",
                 "---\nname: 示例\napp_id: com.example.app\nroute: layout\n---\n# 示例\n",
@@ -667,7 +674,8 @@ class ValidationRulesTests(unittest.TestCase):
             self.assertEqual(rc, 1)
             self.assertIn("features/换头像.md", err)
             self.assertIn("features/筛选面板.md", err)
-            self.assertIn("notes/general.md", err)
+            self.assertIn("domain/glossary.md", err)
+            self.assertIn("back_action field is forbidden in domain/ documents", err)
             self.assertIn("index.md", err)
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -695,15 +703,15 @@ class ValidationRulesTests(unittest.TestCase):
             )
             rc, out, err = run_validate(proj)
             self.assertEqual(rc, 1)
-            self.assertIn("kind 字段仅允许写在 features/ 文档中", err)
-            self.assertIn("trigger 字段仅允许写在 features/ 文档中", err)
-            self.assertIn("dismiss 字段仅允许写在 features/ 文档中", err)
-            self.assertIn("kind 不能为空字符串", err)
-            self.assertIn("trigger 字段必须为标量字符串", err)
-            self.assertIn("dismiss 不能为空字符串", err)
-            self.assertIn("不支持的 feature kind `flow`", err)
-            self.assertIn("features/ 不允许反向链接到 pages/", err)
-            self.assertIn("孤儿功能", out)
+            self.assertIn("kind field is only allowed in features/ documents", err)
+            self.assertIn("trigger field is only allowed in features/ documents", err)
+            self.assertIn("dismiss field is only allowed in features/ documents", err)
+            self.assertIn("kind cannot be an empty string", err)
+            self.assertIn("trigger must be a scalar string", err)
+            self.assertIn("dismiss cannot be an empty string", err)
+            self.assertIn("unsupported feature kind `flow`", err)
+            self.assertIn("features/ cannot link back to pages/", err)
+            self.assertIn("orphan feature", out)
 
         with tempfile.TemporaryDirectory() as tmp:
             proj = build_valid_model2_project(Path(tmp))
@@ -713,12 +721,12 @@ class ValidationRulesTests(unittest.TestCase):
                 make_feature(
                     "筛选面板",
                     extra_yaml="kind:\ntrigger:\ndismiss:",
-                    body="简化筛选。\n\n## 参考截图\n\n![[screenshots/filter.png]]\n\n## UI 示意\n\n<div>ok</div>",
+                    body="简化筛选。\n\n## Reference Screenshots\n\n![[screenshots/filter.png]]\n\n## UI Layout\n\n<div>ok</div>",
                 ),
             )
             rc, out, err = run_validate(proj)
             self.assertEqual(rc, 0, err)
-            self.assertIn("0 个错误，0 个警告", out)
+            self.assertIn("0 errors, 0 warnings", out)
 
         with tempfile.TemporaryDirectory() as tmp:
             proj = build_valid_model2_project(Path(tmp))
@@ -726,11 +734,11 @@ class ValidationRulesTests(unittest.TestCase):
             write_text(proj / "pages/A.md", make_page("A", extra_yaml='parent: "[[pages/B]]"', shot="search.png"))
             write_text(proj / "pages/B.md", make_page("B", extra_yaml='parent: "[[pages/A]]"', shot="search.png"))
             write_text(proj / "features/换头像.md", make_feature("换头像", extra_yaml='parent: "[[pages/主页]]"'))
-            write_text(proj / "notes/general.md", '---\nparent: "[[pages/主页]]"\n---\n# 操作笔记\n')
+            write_text(proj / "domain/rules.md", '---\nparent: "[[pages/主页]]"\n---\n# 领域规则\n')
             rc, _, err = run_validate(proj)
             self.assertEqual(rc, 1)
             self.assertIn("parent", err)
-            self.assertNotIn("环形归属", err)
+            self.assertNotIn("cycle", err)
 
         # branch parent checks
         with tempfile.TemporaryDirectory() as tmp:
@@ -773,7 +781,7 @@ class ValidationRulesTests(unittest.TestCase):
             )
             rc, out, err = run_validate(proj)
             self.assertEqual(rc, 0, err)
-            self.assertIn("0 个错误，0 个警告", out)
+            self.assertIn("0 errors, 0 warnings", out)
 
         # Top-level back_action checks
         with tempfile.TemporaryDirectory() as tmp:
@@ -798,8 +806,8 @@ class ValidationRulesTests(unittest.TestCase):
             )
             rc, _, err = run_validate(proj)
             self.assertEqual(rc, 1)
-            self.assertIn("不支持的 status", err)
-            self.assertIn("status 不能是列表", err)
+            self.assertIn("unsupported status", err)
+            self.assertIn("status must be a scalar string, not a list", err)
             self.assertIn("`#bad`", err)
             self.assertIn("`has space`", err)
 
@@ -811,13 +819,13 @@ class ValidationRulesTests(unittest.TestCase):
                 "---\nupdated_at: 2026-11-30\nsource_run: runs/2026-11-30-a3f27c91bd\n---\n\n# 搜索页\n\n"
                 "| 入口 | 目标 |\n|---|---|\n| 首页 | [[pages/主页\\|首页]] |\n\n"
                 "参考 `[[不存在/忽略行内代码]]`、``[[不存在/双反引号 ` 内]]`` "
-                "和同页 [[#页面功能]]、跨页 [[pages/主页#页面跳转]]。\n\n"
+                "和同页 [[#Capabilities]]、跨页 [[pages/主页#Navigation]]。\n\n"
                 "```markdown\n[[不存在/忽略围栏]]\n```\n\n"
                 + STANDARD_SECTIONS.format(shot="search.png", title="搜索页", feature="f", jump="[[pages/主页]]：点击进入首页。"),
             )
             rc, out, err = run_validate(proj)
             self.assertEqual(rc, 0, err)
-            self.assertIn("0 个错误，0 个警告", out)
+            self.assertIn("0 errors, 0 warnings", out)
 
             write_text(proj / "pages/无宿主/无宿主.md", make_page("无宿主", shot="search.png"))
             write_text(
@@ -836,29 +844,29 @@ class ValidationRulesTests(unittest.TestCase):
             rc, _, err = run_validate(proj)
             self.assertEqual(rc, 1)
             for needle in [
-                "空的 Wikilink",
-                "不能简写为 [[设置]]",
-                "断链 [[pages/无宿主]]：目标文件 pages/无宿主.md 不存在",
-                "断链 [[pages/不存在]]",
-                "本页不存在标题 #不存在的标题",
-                "指向的标题 #假标题",
-                "图片嵌入必须使用项目内完整路径",
-                "找不到嵌入的图片文件：screenshots/missing.png",
+                "empty Wikilink",
+                "shorthand [[设置]] is not allowed",
+                "broken link [[pages/无宿主]]: target file pages/无宿主.md does not exist",
+                "broken link [[pages/不存在]]",
+                "heading #不存在的标题 does not exist in this document",
+                "references missing heading #假标题",
+                "image embeds must use full project path",
+                "embedded image file not found: screenshots/missing.png",
             ]:
                 self.assertIn(needle, err)
 
-    def test_body_html_external_exemption_screenshots_and_note_limit(self):
+    def test_body_html_external_exemption_screenshots_and_domain_rules(self):
         with tempfile.TemporaryDirectory() as tmp:
             proj = build_valid_model2_project(Path(tmp))
 
-            # external with ## UI 示意 plain text (no <div>), no 4 sections, 0 screenshots -> 0 errors 0 warnings
+            # external with ## UI Layout plain text (no <div>), no 4 sections, 0 screenshots -> 0 errors 0 warnings
             write_text(
                 proj / "pages/授权登录页.md",
-                "---\nroute: external\nupdated_at: 2026-11-30\nsource_run: runs/2026-11-30-a3f27c91bd\nback_action: 点击系统返回\n---\n\n# 授权登录页\n\n## UI 示意\n\n仅文字描述。\n",
+                "---\nroute: external\nupdated_at: 2026-11-30\nsource_run: runs/2026-11-30-a3f27c91bd\nback_action: 点击系统返回\n---\n\n# 授权登录页\n\n## UI Layout\n\n仅文字描述。\n",
             )
             rc, out, err = run_validate(proj)
             self.assertEqual(rc, 0, err)
-            self.assertIn("0 个错误，0 个警告", out)
+            self.assertIn("0 errors, 0 warnings", out)
 
             # external with 4 screenshots -> Warning
             write_text(
@@ -882,12 +890,12 @@ class ValidationRulesTests(unittest.TestCase):
             rc, _, err = run_validate(proj)
             self.assertEqual(rc, 1)
             for needle in [
-                "断链 [[pages/不存在]]",
-                "找不到嵌入的图片文件：screenshots/missing.png",
-                "严禁使用代码围栏",
-                "内部严禁留空行",
-                "HTML 块内部不会渲染 Wikilink",
-                "HTML 示意图 <div> 标签未闭合",
+                "broken link [[pages/不存在]]",
+                "embedded image file not found: screenshots/missing.png",
+                "do not wrap UI layout HTML in code fences",
+                "blank lines are forbidden inside HTML layout",
+                "Wikilinks do not render inside HTML blocks",
+                "unclosed HTML layout <div> tag",
             ]:
                 self.assertIn(needle, err)
 
@@ -898,27 +906,27 @@ class ValidationRulesTests(unittest.TestCase):
             write_text(
                 proj / "pages/主页/发现/推荐.md",
                 "---\ntags: gallery\nupdated_at: 2026-11-30\nsource_run: runs/2026-11-30-a3f27c91bd\n---\n# 推荐\n\n"
-                "## 参考截图\n\n"
+                "## Reference Screenshots\n\n"
                 "![[screenshots/rec.png]]\n![[screenshots/home.png]]\n"
                 "![[screenshots/me.png]]\n![[screenshots/modal.png]]\n\n"
-                "## UI 示意\n\n<div>ok</div>\n\n## 页面功能\n\n- f\n\n## 页面跳转\n\n- [[pages/主页/发现/推荐/详情]]\n",
+                "## UI Layout\n\n<div>ok</div>\n\n## Capabilities\n\n- f\n\n## Navigation\n\n- [[pages/主页/发现/推荐/详情]]\n",
             )
             write_text(
                 proj / "features/多图功能.md",
                 "---\nupdated_at: 2026-11-30\nsource_run: runs/2026-11-30-a3f27c91bd\n---\n# 多图功能\n\n"
                 "![[screenshots/search.png]]\n![[screenshots/home.png]]\n"
                 "![[screenshots/me.png]]\n![[screenshots/modal.png]]\n\n"
-                "## UI 示意\n\n<div>f</div>\n",
+                "## UI Layout\n\n<div>f</div>\n",
             )
             write_png(proj / "screenshots/unused_orphan.png")
             write_text(proj / "screenshots/.DS_Store", "junk")
 
             rc, out, err = run_validate(proj)
             self.assertEqual(rc, 0, err)
-            self.assertIn("pages/主页/发现/推荐/ 或 features/", out)
+            self.assertIn("pages/主页/发现/推荐/ or features/", out)
             self.assertNotIn("subPages", out)
-            self.assertIn("当前嵌入了 4 张参考截图（建议 ≤ 3 张）；建议按独立功能拆分或精简截图数量", out)
-            self.assertIn("screenshots/unused_orphan.png：未被引用的孤儿截图", out)
+            self.assertIn("embeds 4 reference screenshots (recommended <= 3); consider splitting or trimming screenshots", out)
+            self.assertIn("screenshots/unused_orphan.png: unreferenced orphan screenshot", out)
             self.assertNotIn(".DS_Store", out)
 
             (proj / "screenshots/unused_orphan.png").unlink()
@@ -927,37 +935,71 @@ class ValidationRulesTests(unittest.TestCase):
             # Missing sections / missing <div> / 0 screenshots on normal page & feature
             write_text(
                 proj / "pages/坏页.md",
-                "---\nupdated_at: 2026-11-30\nsource_run: runs/2026-11-30-a3f27c91bd\n---\n# 坏页\n\n## 参考截图\n无\n\n## UI 示意\n纯文本\n",
+                "---\nupdated_at: 2026-11-30\nsource_run: runs/2026-11-30-a3f27c91bd\n---\n# 坏页\n\n## Reference Screenshots\n无\n\n## UI Layout\n纯文本\n",
             )
             write_text(
                 proj / "features/坏功能.md",
-                "---\nupdated_at: 2026-11-30\nsource_run: runs/2026-11-30-a3f27c91bd\n---\n# 坏功能\n\n## UI 示意\n纯文本\n",
+                "---\nupdated_at: 2026-11-30\nsource_run: runs/2026-11-30-a3f27c91bd\n---\n# 坏功能\n\n## UI Layout\n纯文本\n",
             )
             rc, _, err = run_validate(proj)
             self.assertEqual(rc, 1)
             for needle in [
-                "缺少必含小节「## 页面功能」",
-                "缺少必含小节「## 页面跳转」",
-                "至少需要嵌入 1 张参考截图",
-                "pages/坏页.md：「## UI 示意」小节缺少裸写的 <div",
-                "features/坏功能.md：「## UI 示意」小节缺少裸写的 <div",
+                "missing required section `## Capabilities`",
+                "missing required section `## Navigation`",
+                "must embed at least 1 reference screenshot",
+                "pages/坏页.md: `## UI Layout` section is missing a bare <div",
+                "features/坏功能.md: `## UI Layout` section is missing a bare <div",
             ]:
                 self.assertIn(needle, err)
 
         with tempfile.TemporaryDirectory() as tmp:
             proj = build_valid_model2_project(Path(tmp))
-            write_text(proj / "notes/general.md", "# 操作笔记\n\n" + ("字" * 60))
-            rc, out, _ = run_validate(proj, limit=20)
-            self.assertEqual(rc, 0)
-            self.assertIn("超出", out)
-            self.assertIn("## 测试注意", out)
+            # domain/ allows only glossary.md and rules.md, flat, and forbids legacy notes/
+            write_text(proj / "domain/extra.md", "# 杂项专题\n")
+            write_text(proj / "domain/sub/nested.md", "# 嵌套\n")
+            write_text(proj / "notes/general.md", "# 旧笔记\n")
+            write_text(
+                proj / "pages/搜索页.md",
+                make_page(
+                    "搜索页",
+                    shot="search.png",
+                    feature="术语定义见 [[domain/glossary#Language]]。",
+                    jump="[[domain/rules]]：错误挂入页面跳转。",
+                ),
+            )
+            rc, _, err = run_validate(proj)
+            self.assertEqual(rc, 1)
+            self.assertIn("domain/ only allows glossary.md and rules.md", err)
+            self.assertIn("domain/ must be flat; nested subdirectories are not allowed", err)
+            self.assertIn("deprecated notes/ directory", err)
+            self.assertIn("do not link domain doc [[domain/rules]]", err)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = build_valid_model2_project(Path(tmp))
+            # Valid reference from pages/ (## Capabilities) and features/ to domain/
+            write_text(
+                proj / "pages/搜索页.md",
+                make_page(
+                    "搜索页",
+                    shot="search.png",
+                    feature="按 [[domain/glossary#Language]] 与 [[domain/rules#Invariants]] 执行搜索。",
+                    jump="[[pages/主页]]：返回主页。",
+                ),
+            )
+            write_text(
+                proj / "features/换头像.md",
+                make_feature("换头像", tags="flow", extra_yaml="kind: section", body="遵循 [[domain/rules]]。"),
+            )
+            rc, out, err = run_validate(proj)
+            self.assertEqual(rc, 0, err)
+            self.assertIn("0 errors, 0 warnings", out)
 
         with tempfile.TemporaryDirectory() as tmp:
             proj = build_valid_model2_project(Path(tmp))
             write_text(proj / "screenshots/unused.jpg", "fake")
             rc, out, _ = run_validate(proj)
             self.assertEqual(rc, 0)
-            self.assertIn("未被引用的孤儿截图", out)
+            self.assertIn("unreferenced orphan screenshot", out)
             self.assertIn("runs/<run_id>/shots/", out)
 
     def test_dotted_page_names_and_mcp_parity_validation(self):
@@ -971,7 +1013,7 @@ class ValidationRulesTests(unittest.TestCase):
             )
             rc, out, err = run_validate(proj)
             self.assertEqual(rc, 0, err)
-            self.assertIn("0 个错误，0 个警告", out)
+            self.assertIn("0 errors, 0 warnings", out)
 
             # Shorthand [[v1.0]] preserves dotted stem and suggests [[pages/v1.0]]
             write_text(
@@ -1011,10 +1053,10 @@ class ValidationRulesTests(unittest.TestCase):
             write_text(
                 proj / "pages/含块标题.md",
                 "---\nstatus: null\nupdated_at: 2026-11-30\nsource_run: runs/2026-11-30-a3f27c91bd\n---\n\n# 含块标题\n\n"
-                "## 参考截图\n\n![[screenshots/search.png]]\n\n"
-                "## UI 示意\n\n<div>\n# InsideDiv\n</div>\n\n"
-                "## 页面功能\n\n- ok\n\n"
-                "## 页面跳转\n\n- [[pages/搜索页]]\n",
+                "## Reference Screenshots\n\n![[screenshots/search.png]]\n\n"
+                "## UI Layout\n\n<div>\n# InsideDiv\n</div>\n\n"
+                "## Capabilities\n\n- ok\n\n"
+                "## Navigation\n\n- [[pages/搜索页]]\n",
             )
             write_text(
                 proj / "pages/搜索页.md",
@@ -1022,7 +1064,7 @@ class ValidationRulesTests(unittest.TestCase):
                     "搜索页",
                     status="~",
                     shot="search.png",
-                    jump="[[pages/含块标题#InsideDiv]]\n- [[pages/主页.MD#页面功能]]",
+                    jump="[[pages/含块标题#InsideDiv]]\n- [[pages/主页.MD#Capabilities]]",
                 ),
             )
             rc, _, err = run_validate(proj)
@@ -1030,11 +1072,11 @@ class ValidationRulesTests(unittest.TestCase):
             self.assertIn("pages/空状态1.md", err)
             self.assertIn("pages/空状态2.md", err)
             self.assertIn("features/空状态功能.md", err)
-            self.assertIn("status 不能为空字符串", err)
-            self.assertIn("back_action 字段必须为标量字符串，不支持列表", err)
-            self.assertIn("标题 #InsideDiv", err)
-            self.assertIn("断链 [[pages/主页.MD#页面功能]]", err)
-            self.assertNotIn("标题 #页面功能 在 pages/主页.MD 中不存在", err)
+            self.assertIn("status cannot be an empty string", err)
+            self.assertIn("back_action must be a scalar string, not a list", err)
+            self.assertIn("heading #InsideDiv", err)
+            self.assertIn("broken link [[pages/主页.MD#Capabilities]]", err)
+            self.assertNotIn("missing heading #Capabilities in pages/主页.MD", err)
 
         # Closing </div> [[pages/不存在]] emits single HTML-block error without double-scanning body link
         with tempfile.TemporaryDirectory() as tmp:
@@ -1042,14 +1084,14 @@ class ValidationRulesTests(unittest.TestCase):
             write_text(
                 proj / "pages/搜索页.md",
                 "---\nupdated_at: 2026-11-30\nsource_run: runs/2026-11-30-a3f27c91bd\n---\n\n# 搜索页\n\n"
-                "## 参考截图\n\n![[screenshots/search.png]]\n\n"
-                "## UI 示意\n\n<div>\n</div> [[pages/不存在]]\n\n"
-                "## 页面功能\n\n- f\n\n## 页面跳转\n\n- 无\n",
+                "## Reference Screenshots\n\n![[screenshots/search.png]]\n\n"
+                "## UI Layout\n\n<div>\n</div> [[pages/不存在]]\n\n"
+                "## Capabilities\n\n- f\n\n## Navigation\n\n- 无\n",
             )
             rc, _, err = run_validate(proj)
             self.assertEqual(rc, 1)
-            self.assertIn("HTML 块内部不会渲染 Wikilink", err)
-            self.assertNotIn("断链 [[pages/不存在]]", err)
+            self.assertIn("Wikilinks do not render inside HTML blocks", err)
+            self.assertNotIn("broken link [[pages/不存在]]", err)
 
     def test_orphan_page_warning_and_clearing(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1060,7 +1102,7 @@ class ValidationRulesTests(unittest.TestCase):
             )
             rc, out, _ = run_validate(proj)
             self.assertEqual(rc, 0)
-            self.assertIn("警告 pages/孤儿页.md：孤儿页面", out)
+            self.assertIn("Warning pages/孤儿页.md: orphan page", out)
 
             write_text(
                 proj / "index.md",
@@ -1068,7 +1110,7 @@ class ValidationRulesTests(unittest.TestCase):
             )
             rc2, out2, _ = run_validate(proj)
             self.assertEqual(rc2, 0)
-            self.assertIn("0 个错误，0 个警告", out2)
+            self.assertIn("0 errors, 0 warnings", out2)
 
     def test_dead_end_warnings_and_no_regex_credential_heuristics(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1084,7 +1126,7 @@ class ValidationRulesTests(unittest.TestCase):
             )
             rc, out, err = run_validate(proj)
             self.assertEqual(rc, 0, err)
-            self.assertIn("警告 pages/死胡同页.md：死胡同页面", out)
+            self.assertIn("Warning pages/死胡同页.md: dead-end page", out)
             self.assertNotIn("pages/草稿死胡同.md", out)
             self.assertNotIn("pages/全局死胡同弹窗.md", out)
             self.assertNotIn("pages/外部死胡同.md", out)
@@ -1093,15 +1135,15 @@ class ValidationRulesTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             proj = build_valid_model2_project(Path(tmp))
             write_text(
-                proj / "notes/general.md",
-                "# 操作笔记\n\n"
+                proj / "domain/rules.md",
+                "# 领域规则与红线\n\n"
                 "- **密码**：支持 8-20 位字符\n"
                 "- 示例描述：密码: Abc12345，手机号: 13912345678（非凭据表中的真实账号）\n"
                 "- 测试账号引用：`credentials.yaml#/account/default_pwd`\n",
             )
             rc, out, err = run_validate(proj)
             self.assertEqual(rc, 0, err)
-            self.assertIn("0 个错误，0 个警告", out)
+            self.assertIn("0 errors, 0 warnings", out)
 
     def test_provenance_updated_at_and_source_run_rules(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1116,7 +1158,7 @@ class ValidationRulesTests(unittest.TestCase):
             )
             write_text(
                 proj / "pages/列表溯源页.md",
-                "---\nupdated_at: [2026-11-30]\nsource_run: runs/2026-02-30-0123456789\n---\n# 列表溯源页\n## 参考截图\n![[screenshots/search.png]]\n## UI 示意\n<div>x</div>\n## 页面功能\n- f\n## 页面跳转\n- 无\n",
+                "---\nupdated_at: [2026-11-30]\nsource_run: runs/2026-02-30-0123456789\n---\n# 列表溯源页\n## Reference Screenshots\n![[screenshots/search.png]]\n## UI Layout\n<div>x</div>\n## Capabilities\n- f\n## Navigation\n- 无\n",
             )
             write_text(
                 proj / "features/缺溯源功能.md",
@@ -1124,14 +1166,14 @@ class ValidationRulesTests(unittest.TestCase):
             )
             rc, _, err = run_validate(proj)
             self.assertEqual(rc, 1)
-            self.assertIn("缺溯源页.md：缺少必填字段 updated_at", err)
-            self.assertIn("缺溯源页.md：缺少必填字段 source_run", err)
-            self.assertIn("updated_at `2026-02-30` 不是合法公历日期", err)
-            self.assertIn("source_run `runs/bad-id` 格式非法", err)
-            self.assertIn("updated_at 字段必须为标量字符串，不支持列表", err)
-            self.assertIn("source_run `runs/2026-02-30-0123456789` 格式非法", err)
+            self.assertIn("缺溯源页.md: missing required field updated_at", err)
+            self.assertIn("缺溯源页.md: missing required field source_run", err)
+            self.assertIn("updated_at `2026-02-30` is not a valid calendar date", err)
+            self.assertIn("invalid source_run `runs/bad-id`", err)
+            self.assertIn("updated_at must be a scalar string, not a list", err)
+            self.assertIn("invalid source_run `runs/2026-02-30-0123456789`", err)
             self.assertIn("缺溯源功能.md", err)
-            self.assertIn("updated_at 不能为空", err)
+            self.assertIn("updated_at cannot be empty", err)
             self.assertIn("source_run", err)
 
     def test_credentials_yaml_literal_scan_warnings(self):
@@ -1196,12 +1238,12 @@ class ValidationRulesTests(unittest.TestCase):
             self.assertEqual(res.returncode, 0, res.stderr)
             self.assertEqual(res.stderr.strip(), "")
             out = res.stdout
-            self.assertIn("pages/搜索页.md:4：可能存在明文凭据泄露", out)
-            self.assertIn("pages/搜索页.md:22：可能存在明文凭据泄露", out)
-            self.assertIn("pages/搜索页.md:23：可能存在明文凭据泄露", out)
-            self.assertIn("pages/搜索页.md:25：可能存在明文凭据泄露", out)
-            self.assertIn("runs/2026-11-30-a3f27c91bd/result.md:12：可能存在明文凭据泄露", out)
-            self.assertIn("runs/2026-11-30-a3f27c91bd/result.md:13：可能存在明文凭据泄露", out)
+            self.assertIn("pages/搜索页.md:4: possible plaintext credential leak", out)
+            self.assertIn("pages/搜索页.md:22: possible plaintext credential leak", out)
+            self.assertIn("pages/搜索页.md:23: possible plaintext credential leak", out)
+            self.assertIn("pages/搜索页.md:25: possible plaintext credential leak", out)
+            self.assertIn("runs/2026-11-30-a3f27c91bd/result.md:12: possible plaintext credential leak", out)
+            self.assertIn("runs/2026-11-30-a3f27c91bd/result.md:13: possible plaintext credential leak", out)
             # Neither plaintext values NOR key paths appear in warnings, and comment values like 'staging' are ignored
             self.assertNotIn("credentials.yaml#/", out)
             self.assertNotIn(secret_pw, out)
@@ -1223,16 +1265,16 @@ class ValidationRulesTests(unittest.TestCase):
             # 2. Standalone --run mode (without project dir) scans result.md and exits 0
             res_run_only = run_cli("--run", str(run_dir))
             self.assertEqual(res_run_only.returncode, 0, res_run_only.stderr)
-            self.assertIn("runs/2026-11-30-a3f27c91bd/result.md:12：可能存在明文凭据泄露", res_run_only.stdout)
+            self.assertIn("runs/2026-11-30-a3f27c91bd/result.md:12: possible plaintext credential leak", res_run_only.stdout)
             self.assertNotIn(secret_tok, res_run_only.stdout)
 
             # 3. Explicit --credentials path
             custom_cred = root / "custom/alt_creds.yaml"
             write_text(custom_cred, "alt:\n  secret: CustomOnlySecret!42\n")
-            write_text(proj / "notes/general.md", "# 操作笔记\n\n泄露：CustomOnlySecret!42\n")
+            write_text(proj / "domain/rules.md", "# 领域规则与红线\n\n泄露：CustomOnlySecret!42\n")
             res_custom = run_cli(str(proj), "--credentials", str(custom_cred))
             self.assertEqual(res_custom.returncode, 0, res_custom.stderr)
-            self.assertIn("notes/general.md:3：可能存在明文凭据泄露", res_custom.stdout)
+            self.assertIn("domain/rules.md:3: possible plaintext credential leak", res_custom.stdout)
             self.assertNotIn("CustomOnlySecret!42", res_custom.stdout)
 
 
@@ -1241,11 +1283,11 @@ class MoveTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             proj = build_valid_model2_project(Path(tmp))
             write_text(
-                proj / "notes/general.md",
-                "# 操作笔记\n\n"
+                proj / "domain/rules.md",
+                "# 领域规则与红线\n\n"
                 "- 直接 [[pages/搜索页]]\n"
                 "- 扩展名 [[pages/搜索页.md]]\n"
-                "- 标题 [[pages/搜索页#页面功能|搜索功能]]\n"
+                "- 标题 [[pages/搜索页#Capabilities|搜索功能]]\n"
                 "- 表格 | [[pages/搜索页\\|全站检索]] |\n",
             )
 
@@ -1254,11 +1296,11 @@ class MoveTests(unittest.TestCase):
             self.assertFalse((proj / "pages/搜索页.md").exists())
             self.assertTrue((proj / "pages/全站搜索.md").is_file())
 
-            note_text = (proj / "notes/general.md").read_text(encoding="utf-8")
-            self.assertIn("[[pages/全站搜索]]", note_text)
-            self.assertIn("[[pages/全站搜索.md]]", note_text)
-            self.assertIn("[[pages/全站搜索#页面功能|搜索功能]]", note_text)
-            self.assertIn("[[pages/全站搜索\\|全站检索]]", note_text)
+            rules_text = (proj / "domain/rules.md").read_text(encoding="utf-8")
+            self.assertIn("[[pages/全站搜索]]", rules_text)
+            self.assertIn("[[pages/全站搜索.md]]", rules_text)
+            self.assertIn("[[pages/全站搜索#Capabilities|搜索功能]]", rules_text)
+            self.assertIn("[[pages/全站搜索\\|全站检索]]", rules_text)
 
             res2 = run_cli("--move", "pages/全站搜索", "pages/主页/发现/全站搜索", str(proj))
             self.assertEqual(res2.returncode, 0, res2.stderr)
@@ -1272,7 +1314,7 @@ class MoveTests(unittest.TestCase):
 
             chk = run_cli(str(proj))
             self.assertEqual(chk.returncode, 0, chk.stderr)
-            self.assertIn("0 个错误，0 个警告", chk.stdout)
+            self.assertIn("0 errors, 0 warnings", chk.stdout)
 
     def test_move_subtree_multi_depth_empty_dir_cleanup_and_single_pass_links(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1320,7 +1362,7 @@ class MoveTests(unittest.TestCase):
             self.assertIn("[[pages/账户/我的/设置]]", me_text)
             settings_text = (proj / "pages/账户/我的/设置.md").read_text(encoding="utf-8")
             self.assertIn("[[pages/账户/我的/设置/账号安全]]", settings_text)
-            self.assertIn("[[pages/账户/我的/设置#页面功能]]", (proj / "notes/general.md").read_text(encoding="utf-8"))
+            self.assertIn("[[pages/账户/我的/设置#Capabilities]]", (proj / "domain/rules.md").read_text(encoding="utf-8"))
 
             # Empty directory cleanup when moving last child out of temporary parent
             write_text(proj / "pages/临时父.md", make_page("临时父", shot="home.png", jump="[[pages/临时父/临时子]]"))
@@ -1339,32 +1381,32 @@ class MoveTests(unittest.TestCase):
 
             chk = run_cli(str(proj))
             self.assertEqual(chk.returncode, 0, chk.stderr)
-            self.assertIn("0 个错误，0 个警告", chk.stdout)
+            self.assertIn("0 errors, 0 warnings", chk.stdout)
 
     def test_move_preserves_fenced_code_inline_code_and_crlf(self):
         with tempfile.TemporaryDirectory() as tmp:
             proj = build_valid_model2_project(Path(tmp))
-            crlf_note = (
-                "# 操作笔记\r\n\r\n"
-                "- 实时 [[pages/搜索页]] 与行内 ``[[pages/搜索页]] ` [[pages/搜索页|别名]]`` 并存 [[pages/搜索页#页面功能|功能]]\r\n"
+            crlf_rules = (
+                "# 领域规则与红线\r\n\r\n"
+                "- 实时 [[pages/搜索页]] 与行内 ``[[pages/搜索页]] ` [[pages/搜索页|别名]]`` 并存 [[pages/搜索页#Capabilities|功能]]\r\n"
                 "- 单反引号 `[[pages/搜索页]]`\r\n\r\n"
                 "```markdown\r\n[[pages/搜索页]]\r\n```\r\n\r\n"
-                "~~~\r\n[[pages/搜索页#页面功能]]\r\n~~~\r\n"
+                "~~~\r\n[[pages/搜索页#Capabilities]]\r\n~~~\r\n"
             )
-            with (proj / "notes/general.md").open("w", encoding="utf-8", newline="") as f:
-                f.write(crlf_note)
+            with (proj / "domain/rules.md").open("w", encoding="utf-8", newline="") as f:
+                f.write(crlf_rules)
 
             res = run_cli("--move", "pages/搜索页", "pages/全站搜索", str(proj))
             self.assertEqual(res.returncode, 0, res.stderr)
-            with (proj / "notes/general.md").open("r", encoding="utf-8", newline="") as f:
+            with (proj / "domain/rules.md").open("r", encoding="utf-8", newline="") as f:
                 updated = f.read()
 
             self.assertIn("\r\n", updated)
             self.assertNotIn("\n\n", updated.replace("\r\n", ""))
-            self.assertIn("- 实时 [[pages/全站搜索]] 与行内 ``[[pages/搜索页]] ` [[pages/搜索页|别名]]`` 并存 [[pages/全站搜索#页面功能|功能]]\r\n", updated)
+            self.assertIn("- 实时 [[pages/全站搜索]] 与行内 ``[[pages/搜索页]] ` [[pages/搜索页|别名]]`` 并存 [[pages/全站搜索#Capabilities|功能]]\r\n", updated)
             self.assertIn("- 单反引号 `[[pages/搜索页]]`\r\n", updated)
             self.assertIn("```markdown\r\n[[pages/搜索页]]\r\n```\r\n", updated)
-            self.assertIn("~~~\r\n[[pages/搜索页#页面功能]]\r\n~~~\r\n", updated)
+            self.assertIn("~~~\r\n[[pages/搜索页#Capabilities]]\r\n~~~\r\n", updated)
 
     def test_move_post_move_non_blocking_hints(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1406,7 +1448,7 @@ class MoveTests(unittest.TestCase):
                 ("features/换头像", "features/分组/换头像"),
                 ("pages/搜索页", "pages/搜索页"),
                 ("pages/搜索页.md", "pages/搜索页"),
-                ("notes/general", "notes/新笔记"),
+                ("domain/rules", "domain/新规则"),
                 ("index", "pages/index"),
                 ("pages/../index", "pages/x"),
             ]
@@ -1420,7 +1462,7 @@ class MoveTests(unittest.TestCase):
             self.assertEqual(help_res.returncode, 0)
             self.assertIn("--init", help_res.stdout)
             self.assertIn("--move", help_res.stdout)
-            self.assertIn("--limit", help_res.stdout)
+            self.assertNotIn("--limit", help_res.stdout)
             self.assertIn("--credentials", help_res.stdout)
             self.assertIn("--run", help_res.stdout)
             self.assertNotIn("--promote", help_res.stdout)
@@ -1447,12 +1489,12 @@ class MoveTests(unittest.TestCase):
             write_text(
                 proj / "pages/Host.md",
                 "---\nupdated_at: 2026-11-30\nsource_run: runs/2026-11-30-a3f27c91bd\n---\n\n# Host\n\n"
-                "## 参考截图\n\n![[screenshots/home.png]]\n\n"
-                "## UI 示意\n\n<div>host</div>\n\n"
-                "## 页面功能\n\n"
+                "## Reference Screenshots\n\n![[screenshots/home.png]]\n\n"
+                "## UI Layout\n\n<div>host</div>\n\n"
+                "## Capabilities\n\n"
                 "- [[pages/A | 空格别名]]\n"
                 "- [[ pages/A ]]\n"
-                "- [[pages/A #页面功能 | 别名]]\n"
+                "- [[pages/A #Capabilities | 别名]]\n"
                 "- | [[pages/A \\| 表格空格别名]] |\n"
                 "- [[./pages/A]]\n"
                 "- [[pages/A/]]\n"
@@ -1463,12 +1505,12 @@ class MoveTests(unittest.TestCase):
                 "~~~markdown ```tilde\n"
                 "[[pages/A]]\n"
                 "~~~\n\n"
-                "## 页面跳转\n\n"
+                "## Navigation\n\n"
                 "- [[pages/A]]\n",
             )
             write_text(
-                proj / "notes/general.md",
-                "# 操作笔记\n\n"
+                proj / "domain/rules.md",
+                "# 领域规则与红线\n\n"
                 "```[[pages/A]]``` 开头三反引号不吞后续行\n\n"
                 "- 真实引用：[[pages/A]]\n",
             )
@@ -1484,7 +1526,7 @@ class MoveTests(unittest.TestCase):
             host_text = (proj / "pages/Host.md").read_text(encoding="utf-8")
             self.assertIn("[[pages/v1.0/A | 空格别名]]", host_text)
             self.assertIn("[[ pages/v1.0/A ]]", host_text)
-            self.assertIn("[[pages/v1.0/A #页面功能 | 别名]]", host_text)
+            self.assertIn("[[pages/v1.0/A #Capabilities | 别名]]", host_text)
             self.assertIn("[[pages/v1.0/A \\| 表格空格别名]]", host_text)
             self.assertIn("[[./pages/v1.0/A]]", host_text)
             self.assertIn("[[pages/v1.0/A/]]", host_text)
@@ -1494,21 +1536,21 @@ class MoveTests(unittest.TestCase):
             self.assertIn("- 行内后真实链接：[[pages/v1.0/A]]", host_text)
             self.assertIn("~~~markdown ```tilde\n[[pages/A]]\n~~~", host_text)
 
-            note_text = (proj / "notes/general.md").read_text(encoding="utf-8")
-            self.assertIn("```[[pages/A]]``` 开头三反引号不吞后续行", note_text)
-            self.assertIn("- 真实引用：[[pages/v1.0/A]]", note_text)
+            rules_text = (proj / "domain/rules.md").read_text(encoding="utf-8")
+            self.assertIn("```[[pages/A]]``` 开头三反引号不吞后续行", rules_text)
+            self.assertIn("- 真实引用：[[pages/v1.0/A]]", rules_text)
 
             post_chk = run_cli(str(proj))
             self.assertEqual(post_chk.returncode, 0, post_chk.stderr)
-            self.assertIn("0 个错误，0 个警告", post_chk.stdout)
+            self.assertIn("0 errors, 0 warnings", post_chk.stdout)
 
             # Verify rewrite_project_links does not corrupt [[pages/X/missing]] or [[pages/X_other]] in plain text
             write_text(
-                proj / "notes/general.md",
-                "# 操作笔记\n\n- [[pages/v1.0/A]]\n- [[pages/v1.0/A/missing]]\n- [[pages/v1.0/A_other]]\n",
+                proj / "domain/rules.md",
+                "# 领域规则与红线\n\n- [[pages/v1.0/A]]\n- [[pages/v1.0/A/missing]]\n- [[pages/v1.0/A_other]]\n",
             )
             CN.rewrite_project_links(proj, [("pages/v1.0/A", "pages/v1.0/B")])
-            after_rew = (proj / "notes/general.md").read_text(encoding="utf-8")
+            after_rew = (proj / "domain/rules.md").read_text(encoding="utf-8")
             self.assertIn("- [[pages/v1.0/B]]", after_rew)
             self.assertIn("- [[pages/v1.0/A/missing]]", after_rew)
             self.assertIn("- [[pages/v1.0/A_other]]", after_rew)
@@ -1520,7 +1562,7 @@ class MoveTests(unittest.TestCase):
             proj = root / "projects/DemoApp-android"
             write_text(
                 proj / "index.md",
-                "---\nname: DemoApp\napp_id: com.example.demo\n---\n\n# DemoApp\n\n## 入口页\n\n- [[pages/主页]]\n",
+                "---\nname: DemoApp\napp_id: com.example.demo\n---\n\n# DemoApp\n\n## Entry Pages\n\n- [[pages/主页]]\n",
             )
             write_text(proj / "screenshots/home.jpg", "jpg")
             write_text(
@@ -1559,13 +1601,13 @@ class MoveTests(unittest.TestCase):
             )
             ok = run_cli("--run", str(run_dir))
             self.assertEqual(ok.returncode, 0, ok.stderr)
-            self.assertIn("含 YAML 头部 1 份；0 个错误，0 个警告", ok.stdout)
+            self.assertIn("1 with YAML frontmatter): 0 errors, 0 warnings", ok.stdout)
 
             # 2. Missing YAML frontmatter fails
             write_text(run_dir / "result.md", "# 无头部报告\n\n正文。\n")
             no_fm = run_cli("--run", str(run_dir))
             self.assertNotEqual(no_fm.returncode, 0)
-            self.assertIn("必须包含 YAML 头部", no_fm.stderr)
+            self.assertIn("must include YAML frontmatter", no_fm.stderr)
 
             # 3. Bad fields: mismatched run_id, bad timestamp, bad status, bad platform, unknown key, empty optional, empty body
             write_text(
@@ -1586,7 +1628,7 @@ class MoveTests(unittest.TestCase):
             )
             bad = run_cli("--run", str(run_dir))
             self.assertNotEqual(bad.returncode, 0)
-            self.assertIn("与所在运行目录", bad.stderr)
+            self.assertIn("does not match run directory", bad.stderr)
             self.assertIn("created_at", bad.stderr)
             self.assertIn("status", bad.stderr)
             self.assertIn("platform", bad.stderr)
@@ -1594,7 +1636,7 @@ class MoveTests(unittest.TestCase):
             self.assertIn("started_at", bad.stderr)
             self.assertIn("device", bad.stderr)
             self.assertIn("extra_key", bad.stderr)
-            self.assertIn("缺少正文内容", bad.stderr)
+            self.assertIn("body cannot be empty", bad.stderr)
 
             # 4. Broken relative link, absolute path link, and escaping workspace link all fail
             write_text(
@@ -1616,11 +1658,11 @@ class MoveTests(unittest.TestCase):
             )
             links_err = run_cli(str(proj), "--run", str(run_dir))
             self.assertNotEqual(links_err.returncode, 0)
-            self.assertIn("引用的文件不存在：shots/missing.jpg", links_err.stderr)
-            self.assertIn("引用的文件不存在：trees/missing.txt", links_err.stderr)
+            self.assertIn("referenced file does not exist: shots/missing.jpg", links_err.stderr)
+            self.assertIn("referenced file does not exist: trees/missing.txt", links_err.stderr)
             self.assertIn("trees/...", links_err.stderr)
-            self.assertIn("不要写绝对路径：/tmp/a.jpg", links_err.stderr)
-            self.assertIn("相对链接越出工作区范围", links_err.stderr)
+            self.assertIn("not absolute path: /tmp/a.jpg", links_err.stderr)
+            self.assertIn("relative link escapes workspace root", links_err.stderr)
 
             # 5. UTC 'Z' and timezone offset (+08:00 / -05:00) suffixes are rejected across created_at / started_at / ended_at
             write_text(
@@ -1641,7 +1683,7 @@ class MoveTests(unittest.TestCase):
             )
             tz_err = run_cli("--run", str(run_dir))
             self.assertNotEqual(tz_err.returncode, 0)
-            self.assertIn("不要带 UTC（Z）或时区偏移后缀", tz_err.stderr)
+            self.assertIn("without UTC (Z) or timezone offset suffixes", tz_err.stderr)
             self.assertIn("created_at", tz_err.stderr)
             self.assertIn("started_at", tz_err.stderr)
             self.assertIn("ended_at", tz_err.stderr)
@@ -1665,7 +1707,7 @@ class MoveTests(unittest.TestCase):
             )
             tz_bounds = run_cli("--run", str(run_dir))
             self.assertNotEqual(tz_bounds.returncode, 0)
-            self.assertIn("不要带 UTC（Z）或时区偏移后缀", tz_bounds.stderr)
+            self.assertIn("without UTC (Z) or timezone offset suffixes", tz_bounds.stderr)
             self.assertIn("started_at", tz_bounds.stderr)
             self.assertIn("ended_at", tz_bounds.stderr)
 
@@ -1693,7 +1735,7 @@ class MoveTests(unittest.TestCase):
             for bad_name in ("demo", "demo-Android", "demo-web", "-android"):
                 res = run_cli("--init", str(root / "projects" / bad_name), "--name", "Demo", "--app-id", "com.demo")
                 self.assertEqual(res.returncode, 2, f"expected init reject for {bad_name}")
-                self.assertIn("必须以 -android 或 -ios 结尾", res.stderr)
+                self.assertIn("must end with -android or -ios", res.stderr)
 
             # Valid -ios suffix initializes and validates cleanly
             ios_proj = root / "projects" / "demo-ios"
@@ -1707,7 +1749,7 @@ class MoveTests(unittest.TestCase):
             write_text(bad_proj / "index.md", "---\nname: Demo\napp_id: com.demo\n---\n\n# Demo\n")
             rc_bad, _, err_bad = run_validate(bad_proj)
             self.assertNotEqual(rc_bad, 0)
-            self.assertIn("必须以 -android 或 -ios 结尾", err_bad)
+            self.assertIn("must end with -android or -ios", err_bad)
 
     def test_runtime_ios_variants_rejected_in_result_and_project_dir_with_os_family_hint(self):
         self.assertEqual(CN.VALID_RESULT_PLATFORMS, {"android", "ios"})
@@ -1737,9 +1779,9 @@ class MoveTests(unittest.TestCase):
                     )
                     res = run_cli("--run", str(run_dir))
                     self.assertNotEqual(res.returncode, 0)
-                    self.assertIn(f"platform `{runtime_plat}` 非法", res.stderr)
+                    self.assertIn(f"invalid platform `{runtime_plat}`", res.stderr)
                     self.assertIn("OS family 'ios'", res.stderr)
-                    self.assertIn("platform: ios", res.stderr)
+                    self.assertIn("allowed: android / ios", res.stderr)
 
             # Valid result.md with OS family platform: ios passes cleanly
             write_text(
@@ -1765,16 +1807,16 @@ class MoveTests(unittest.TestCase):
                     bad_dir = root / "projects" / bad_name
                     init_res = run_cli("--init", str(bad_dir), "--name", "Demo", "--app-id", "com.demo")
                     self.assertEqual(init_res.returncode, 2)
-                    self.assertIn("必须以 -android 或 -ios 结尾", init_res.stderr)
-                    self.assertIn("OS 家族", init_res.stderr)
-                    self.assertIn("projects/<项目名>-ios", init_res.stderr)
+                    self.assertIn("must end with -android or -ios", init_res.stderr)
+                    self.assertIn("OS family", init_res.stderr)
+                    self.assertIn("projects/<project>-ios", init_res.stderr)
 
                     write_text(bad_dir / "index.md", "---\nname: Demo\napp_id: com.demo\n---\n\n# Demo\n")
                     rc_val, _, err_val = run_validate(bad_dir)
                     self.assertEqual(rc_val, 1)
-                    self.assertIn("必须以 -android 或 -ios 结尾", err_val)
-                    self.assertIn("OS 家族", err_val)
-                    self.assertIn("projects/<项目名>-ios", err_val)
+                    self.assertIn("must end with -android or -ios", err_val)
+                    self.assertIn("OS family", err_val)
+                    self.assertIn("projects/<project>-ios", err_val)
 
     def test_feature_link_in_page_jumps_section_is_rejected(self):
         with tempfile.TemporaryDirectory() as td:
@@ -1791,7 +1833,7 @@ class MoveTests(unittest.TestCase):
             )
             rc, _, err = run_validate(proj)
             self.assertNotEqual(rc, 0)
-            self.assertIn("「## 页面跳转」仅用于 Page -> Page 路由跳转，禁止挂载功能文档", err)
+            self.assertIn("`## Navigation` is strictly for Page -> Page transitions; do not link feature doc", err)
 
     def test_result_md_bare_empty_fields_and_missing_run_dir_errors(self):
         with tempfile.TemporaryDirectory() as td:
@@ -1821,36 +1863,36 @@ class MoveTests(unittest.TestCase):
             bare_res = run_cli("--run", str(run_dir))
             self.assertNotEqual(bare_res.returncode, 0)
             for field in ("status", "project", "platform", "goal"):
-                self.assertIn(f"必填字段 `{field}` 不能为空", bare_res.stderr)
+                self.assertIn(f"required field `{field}` cannot be empty", bare_res.stderr)
             for field in ("app_id", "app_version", "device"):
-                self.assertIn(f"`{field}` 为空", bare_res.stderr)
+                self.assertIn(f"`{field}` is empty", bare_res.stderr)
             self.assertNotIn("`None`", bare_res.stderr)
 
             # 2. Nonexistent --run directory returns non-zero error (both standalone and with project)
             missing_dir = root / "runs" / "2026-12-03-fffffffffe"
             miss_only = run_cli("--run", str(missing_dir))
             self.assertNotEqual(miss_only.returncode, 0)
-            self.assertIn("指定的运行目录不存在或不是目录", miss_only.stderr)
+            self.assertIn("run directory does not exist or is not a directory", miss_only.stderr)
 
             miss_with_proj = run_cli(str(proj), "--run", str(missing_dir))
             self.assertNotEqual(miss_with_proj.returncode, 0)
-            self.assertIn("指定的运行目录不存在或不是目录", miss_with_proj.stderr)
+            self.assertIn("run directory does not exist or is not a directory", miss_with_proj.stderr)
 
             # 3. Passing a file instead of a run directory returns non-zero error
             file_arg = run_cli("--run", str(run_dir / "result.md"))
             self.assertNotEqual(file_arg.returncode, 0)
-            self.assertIn("指定的运行目录不存在或不是目录", file_arg.stderr)
+            self.assertIn("run directory does not exist or is not a directory", file_arg.stderr)
 
             # 4. Existing run directory missing result.md returns non-zero error
             empty_run = root / "runs" / "2026-12-03-0123456789"
             empty_run.mkdir(parents=True, exist_ok=True)
             no_res_only = run_cli("--run", str(empty_run))
             self.assertNotEqual(no_res_only.returncode, 0)
-            self.assertIn("指定的运行目录缺少 result.md", no_res_only.stderr)
+            self.assertIn("run directory is missing result.md", no_res_only.stderr)
 
             no_res_proj = run_cli(str(proj), "--run", str(empty_run))
             self.assertNotEqual(no_res_proj.returncode, 0)
-            self.assertIn("指定的运行目录缺少 result.md", no_res_proj.stderr)
+            self.assertIn("run directory is missing result.md", no_res_proj.stderr)
 
             # 5. Symlink result.md returns non-zero error
             sym_run = root / "runs" / "2026-12-03-abcdef0123"
@@ -1858,7 +1900,7 @@ class MoveTests(unittest.TestCase):
             (sym_run / "result.md").symlink_to(run_dir / "result.md")
             sym_res = run_cli("--run", str(sym_run))
             self.assertNotEqual(sym_res.returncode, 0)
-            self.assertIn("result.md 不能为符号链接", sym_res.stderr)
+            self.assertIn("result.md must not be a symlink", sym_res.stderr)
 
     def test_nested_layout_dead_end_parity_self_links_screenshot_traversal_and_anchors(self):
         with tempfile.TemporaryDirectory() as td:
@@ -1878,7 +1920,7 @@ class MoveTests(unittest.TestCase):
             )
             rc_nested, out_nested, err_nested = run_validate(proj)
             self.assertEqual(rc_nested, 0, err_nested)
-            self.assertIn("0 个错误，0 个警告", out_nested)
+            self.assertIn("0 errors, 0 warnings", out_nested)
 
             # 2. Layout nested under a non-layout page does NOT climb past non-layout parent
             write_text(
@@ -1904,7 +1946,7 @@ class MoveTests(unittest.TestCase):
             )
             rc_stop, out_stop, err_stop = run_validate(proj)
             self.assertEqual(rc_stop, 0, err_stop)
-            self.assertIn("警告 pages/搜索页/内层布局/单分支.md：死胡同页面", out_stop)
+            self.assertIn("Warning pages/搜索页/内层布局/单分支.md: dead-end page", out_stop)
 
             # 3. Self-link alone does NOT exempt a page from orphan or dead-end warnings
             write_text(
@@ -1913,8 +1955,8 @@ class MoveTests(unittest.TestCase):
             )
             rc_self, out_self, err_self = run_validate(proj)
             self.assertEqual(rc_self, 0, err_self)
-            self.assertIn("警告 pages/自环页.md：孤儿页面", out_self)
-            self.assertIn("警告 pages/自环页.md：死胡同页面", out_self)
+            self.assertIn("Warning pages/自环页.md: orphan page", out_self)
+            self.assertIn("Warning pages/自环页.md: dead-end page", out_self)
             (proj / "pages/自环页.md").unlink()
             (proj / "pages/搜索页/内层布局/单分支.md").unlink()
             (proj / "pages/搜索页/内层布局").rmdir()
@@ -1933,7 +1975,7 @@ class MoveTests(unittest.TestCase):
             )
             rc_anc, out_anc, err_anc = run_validate(proj)
             self.assertEqual(rc_anc, 0, err_anc)
-            self.assertIn("0 个错误，0 个警告", out_anc)
+            self.assertIn("0 errors, 0 warnings", out_anc)
 
             # 5. Path traversal screenshots/../outside.png is rejected
             write_png(proj / "outside.png")
@@ -1943,7 +1985,7 @@ class MoveTests(unittest.TestCase):
             )
             rc_trav, _, err_trav = run_validate(proj)
             self.assertEqual(rc_trav, 1)
-            self.assertIn("找不到嵌入的图片文件：screenshots/../outside.png", err_trav)
+            self.assertIn("embedded image file not found: screenshots/../outside.png", err_trav)
 
             # 6. back_action on nested page whose parent page is missing does NOT exempt dead-end
             write_text(
@@ -1953,7 +1995,7 @@ class MoveTests(unittest.TestCase):
             rc_mp, out_mp, err_mp = run_validate(proj)
             self.assertEqual(rc_mp, 1)
             self.assertIn("pages/缺失父", err_mp)
-            self.assertIn("警告 pages/缺失父/孤立子页.md：死胡同页面", out_mp)
+            self.assertIn("Warning pages/缺失父/孤立子页.md: dead-end page", out_mp)
 
     def test_move_case_only_rename_mismatched_case_refusal_and_nfc_parity(self):
         with tempfile.TemporaryDirectory() as td:
@@ -1973,8 +2015,8 @@ class MoveTests(unittest.TestCase):
                 (proj / "index.md").read_text(encoding="utf-8") + "- [[pages/alpha]]\n",
             )
             write_text(
-                proj / "notes/general.md",
-                "# 操作笔记\n\n"
+                proj / "domain/rules.md",
+                "# 领域规则与红线\n\n"
                 "- 常规 [[pages/alpha]]\n"
                 "- 多重相对前缀 [[././pages/alpha]]\n"
                 "- 反斜杠 [[pages\\alpha]]\n"
@@ -2006,12 +2048,12 @@ class MoveTests(unittest.TestCase):
             self.assertNotIn("alpha", page_entries)
             self.assertIn("child.md", os.listdir(proj / "pages" / "Alpha"))
 
-            notes_text = (proj / "notes/general.md").read_text(encoding="utf-8")
-            self.assertIn("[[pages/Alpha]]", notes_text)
-            self.assertIn("[[././pages/Alpha]]", notes_text)
-            self.assertIn("[[pages/Alpha]]", notes_text)
-            self.assertNotIn("pages\\alpha", notes_text)
-            self.assertIn("[[.\\pages/Alpha/child]]", notes_text)
+            rules_text = (proj / "domain/rules.md").read_text(encoding="utf-8")
+            self.assertIn("[[pages/Alpha]]", rules_text)
+            self.assertIn("[[././pages/Alpha]]", rules_text)
+            self.assertIn("[[pages/Alpha]]", rules_text)
+            self.assertNotIn("pages\\alpha", rules_text)
+            self.assertIn("[[.\\pages/Alpha/child]]", rules_text)
 
             # 4. Unicode NFC/NFD parity between disk filenames and NFC wikilinks
             nfd_name = unicodedata.normalize("NFD", "Café")
@@ -2027,7 +2069,100 @@ class MoveTests(unittest.TestCase):
             )
             chk = run_cli(str(proj))
             self.assertEqual(chk.returncode, 0, chk.stderr)
-            self.assertIn("0 个错误，0 个警告", chk.stdout)
+            self.assertIn("0 errors, 0 warnings", chk.stdout)
+
+    def test_generalized_unexpected_files_and_directories_emit_lightweight_warnings(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            proj = build_valid_model2_project(root)
+
+            # Hidden entries at workspace/project/run levels must never warn
+            write_text(root / ".DS_Store", "junk")
+            (root / ".git").mkdir()
+            write_text(root / ".agents/config.json", "{}")
+            write_text(proj / ".DS_Store", "junk")
+
+            # 1. Project archive interior: unexpected top-level file, stray .md, unexpected dir with broken YAML .md,
+            #    non-.md inside pages/features/domain, and non-image + subdir inside screenshots/
+            write_text(proj / "scratch.txt", "temp")
+            write_text(proj / "draft.md", "---\n\tbad_yaml\n---\n[[broken]]\n")
+            write_text(proj / "tmp_export/nested.md", "---\n\tbad_yaml\n---\n[[broken]]\n")
+            write_text(proj / "pages/stray.txt", "x")
+            write_text(proj / "features/stray.json", "{}")
+            write_text(proj / "domain/stray.png", "png")
+            write_text(proj / "screenshots/notes.txt", "txt")
+            write_png(proj / "screenshots/nested/extra.png")
+
+            # 2. Loose file directly under projects/ container
+            write_text(root / "projects/loose.log", "log")
+
+            # 3. Run directory unexpected file & directory
+            run_id = "2026-12-15-a1b2c3d4e5"
+            run_dir = root / "runs" / run_id
+            write_text(
+                run_dir / "result.md",
+                (
+                    "---\n"
+                    f"run_id: {run_id}\n"
+                    "created_at: 2026-12-15T14:00:00\n"
+                    "status: passed\n"
+                    "project: 示例应用-android\n"
+                    "platform: android\n"
+                    "goal: verify unexpected entry warnings\n"
+                    "---\n\n# Result\n\nAll good.\n"
+                ),
+            )
+            write_png(run_dir / "misplaced_shot.png")
+            (run_dir / "random_dir").mkdir()
+
+            # 4. Workspace root unexpected files AND directories (not limited to images) + overflow cap
+            write_png(root / "root_shot.png")
+            write_text(root / "stray_note.txt", "hello")
+            (root / "unexpected_dir").mkdir()
+            for i in range(8):
+                write_text(root / f"extra_{i:02d}.tmp", "x")
+
+            # Explicit --credentials directory under workspace root must be exempted
+            custom_cred = root / "custom_creds/creds.yaml"
+            write_text(custom_cred, "qa:\n  user: demo_user_xyz\n")
+
+            res = run_cli(str(proj), "--run", str(run_dir), "--credentials", str(custom_cred))
+            # All unexpected file/directory checks are non-blocking warnings (exit 0)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(res.stderr.strip(), "")
+            out = res.stdout
+
+            for expected in [
+                "Warning scratch.txt: unexpected file in project archive (suspected misplaced artifact; inspect and archive in the proper location or remove)",
+                "Warning draft.md: unexpected file in project archive (suspected misplaced artifact; inspect and archive in the proper location or remove)",
+                "Warning tmp_export/: unexpected directory in project archive (suspected misplaced artifact; inspect and archive in the proper location or remove)",
+                "Warning pages/stray.txt: unexpected non-markdown file in pages/",
+                "Warning features/stray.json: unexpected non-markdown file in features/",
+                "Warning domain/stray.png: unexpected non-markdown file in domain/",
+                "Warning screenshots/notes.txt: unexpected non-image file in screenshots/",
+                "Warning screenshots/nested/: unexpected subdirectory in screenshots/",
+                "Warning projects/loose.log: unexpected file directly under projects/",
+                f"Warning runs/{run_id}/misplaced_shot.png: unexpected file in run directory",
+                f"Warning runs/{run_id}/random_dir/: unexpected directory in run directory",
+                "Warning workspace: unexpected top-level entries (",
+                "suspected misplaced files or directories; inspect and archive them in the proper location or remove if unintended",
+                "+3 more",
+            ]:
+                self.assertIn(expected, out)
+
+            # Dotfiles and explicit --credentials dir must not appear in workspace warning
+            self.assertNotIn(".DS_Store", out)
+            self.assertNotIn(".git", out)
+            self.assertNotIn(".agents", out)
+            self.assertNotIn("custom_creds", out)
+
+            # Standalone --run mode also emits workspace & run unexpected warnings with exit 0
+            res_run = run_cli("--run", str(run_dir), "--credentials", str(custom_cred))
+            self.assertEqual(res_run.returncode, 0, res_run.stderr)
+            self.assertIn(f"Warning runs/{run_id}/misplaced_shot.png:", res_run.stdout)
+            self.assertIn(f"Warning runs/{run_id}/random_dir/:", res_run.stdout)
+            self.assertIn("Warning workspace: unexpected top-level entries (", res_run.stdout)
+            self.assertNotIn("custom_creds", res_run.stdout)
 
 
 if __name__ == "__main__":

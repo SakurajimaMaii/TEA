@@ -1,29 +1,46 @@
-import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   abortableSleep,
-  combineAbortSignals,
   currentAbortSignal,
-  isAbortLikeError,
   runWithoutAbortSignal,
 } from "../abort.js";
-import { type ApkVersionInfo, apkVersionInfo, resolveAdb, resolveApk } from "../config.js";
-import { Frame } from "../observation.js";
+import { type ApkVersionInfo, apkVersionInfo, resolveAdb, resolveApk } from "./android-config.js";
 import { type PressKey, validateOpenUrl } from "../params.js";
 import { AppInfo } from "../reply.js";
 import { parseCompactTreeDimensions } from "../text.js";
-import { TimelineEvent, formatPageTransition, simpleTimelineEvent } from "../timeline.js";
+import { TimelineEvent, simpleTimelineEvent } from "../timeline.js";
 import {
   AndroidUserInputMonitor,
   type InputProcessSpawner,
 } from "./android-input-monitor.js";
 import {
+  EVENT_LOG_TAGS,
+  type ExitInfoEntry,
+  HELPER_PKG,
+  MAX_ANRS_PER_POLL,
+  MAX_EXIT_INFO_PKGS_PER_POLL,
+  NATIVE_TOMBSTONE_GRACE_MS,
+  PRE_CRASH_LOG_LINES,
+  collectPreCrashLogLines,
+  normalizeComponent,
+  parseCrashLogcat,
+  parseEpochMs,
+  parseEventLogcat,
+  parseExitInfo,
+} from "./android-logcat.js";
+import {
   computePerformBudgetMs,
+  opPath,
+  parseDisplayMetricsHeaders,
   parseScreenshotResponse,
   parseTransientWaitResult,
   requestError,
+  requestHelperResponse,
+  requestHelperTextWithResponse,
   responseError,
+  sendBestEffortLanding,
 } from "./helper-http.js";
+import { defaultExecFile } from "./process.js";
 import {
   AnrReport,
   Connection,
@@ -35,17 +52,29 @@ import {
   DisplayMetrics,
   EnvBaseline,
   FindElementsCaptureResult,
+  Frame,
   PlatformCapabilities,
   PrepareResult,
   TransientWaitResult,
+  TreeCaptureResult,
   UiSignals,
   basePackageName,
   emptyUiSignals,
   helperSetupRequiredError,
-  pkgMatchesTracked,
 } from "./types.js";
 
 export { parseTransientWaitResult, responseError } from "./helper-http.js";
+export {
+  HELPER_PKG,
+  collectPreCrashLogLines,
+  normalizeComponent,
+  parseCrashLogcat,
+  parseEpochMs,
+  parseEventLogcat,
+  parseExitInfo,
+  type ExitInfoEntry,
+  type ParsedEventLog,
+} from "./android-logcat.js";
 export {
   AndroidUserInputMonitor,
   parseGeteventLine,
@@ -67,7 +96,6 @@ export interface AndroidPrepareResult extends PrepareResult {
 }
 
 export const DEVICE_HELPER_PORT = 18888;
-export const HELPER_PKG = "dev.tea.androidhelper";
 const XIAOMI_APP_LIST_OP = "10022";
 export const HELPER_SERVICE =
   "dev.tea.androidhelper/dev.tea.androidhelper.helper.HelperAccessibilityService";
@@ -168,15 +196,6 @@ export function parseAndroidPingMetrics(raw: string): DisplayMetrics | null {
   return { width, height };
 }
 
-function parsePositiveIntHeader(response: Response, name: string): number | null {
-  const raw = response.headers.get(name);
-  if (!raw) return null;
-  const trimmed = raw.trim();
-  if (!/^\d+$/.test(trimmed)) return null;
-  const value = Number.parseInt(trimmed, 10);
-  return Number.isSafeInteger(value) && value > 0 ? value : null;
-}
-
 export function isAndroidApkVersionMismatch(
   installedVer: ApkVersionInfo | null,
   localVer: ApkVersionInfo | null,
@@ -191,56 +210,6 @@ export function isAndroidApkVersionMismatch(
     localVer.versionName !== null &&
     installedVer.versionName !== localVer.versionName;
   return codeMismatch || nameMismatch;
-}
-const PRE_CRASH_LOG_LINES = 200;
-const CRASH_STACK_MAX_LINES = 80;
-const MAX_CRASHES_PER_POLL = 3;
-const MAX_ANRS_PER_POLL = 3;
-const MAX_EXIT_INFO_PKGS_PER_POLL = 2;
-const NATIVE_TOMBSTONE_GRACE_MS = 700;
-
-const EVENT_LOG_TAGS = [
-  "wm_set_resumed_activity",
-  "wm_create_activity",
-  "wm_new_intent",
-  "wm_activity_launch_time",
-  "input_focus",
-  "am_anr",
-  "am_proc_start",
-  "am_proc_died",
-  "am_kill",
-  "wm_set_requested_orientation",
-  "configuration_changed",
-  "screen_toggled",
-  "wm_set_keyguard_shown",
-  "connectivity_state_changed",
-  "wifi_state_changed",
-  "sysui_heads_up_status",
-] as const;
-
-function opPath(op: DeviceOp): string {
-  switch (op) {
-    case "find_elements":
-      return "/find_elements";
-    case "resolve_ref":
-      return "/resolve_ref";
-    case "click_element":
-      return "/click_element";
-    case "click_screen":
-      return "/click_screen";
-    case "long_press":
-      return "/long_press_element";
-    case "type_text":
-      return "/text";
-    case "swipe":
-      return "/swipe";
-    case "press_key":
-      return "/key";
-    case "wait_transient":
-      return "/wait_transient";
-    case "landing":
-      return "/landing";
-  }
 }
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
@@ -284,26 +253,6 @@ export class AndroidProvider implements DeviceProvider {
     return conn as AndroidConnection;
   }
 
-  private async sendBestEffortLanding(conn: Partial<AndroidConnection>): Promise<void> {
-    if (!this.isValidPort(conn.port) || typeof conn.token !== "string" || conn.token.length === 0) {
-      return;
-    }
-    try {
-      const res = await fetch(`http://127.0.0.1:${conn.port}/landing`, {
-        method: "POST",
-        headers: {
-          "X-Tea-Token": conn.token,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ reason: "disposed", note: "Session disposed" }),
-        signal: AbortSignal.timeout(1500),
-      });
-      await res?.body?.cancel?.().catch(() => {});
-    } catch {
-      // Best-effort graceful helper shutdown (device may already be offline)
-    }
-  }
-
   private startUserInputMonitor(serial: string): AndroidUserInputMonitor {
     return new AndroidUserInputMonitor({
       adb: this.adb,
@@ -324,7 +273,12 @@ export class AndroidProvider implements DeviceProvider {
     await runWithoutAbortSignal(async () => {
       if (!this.landedConnections.has(c)) {
         this.landedConnections.add(c);
-        await this.sendBestEffortLanding(conn);
+        if (this.isValidPort(conn.port) && typeof conn.token === "string" && conn.token.length > 0) {
+          await sendBestEffortLanding({
+            baseUrl: `http://127.0.0.1:${conn.port}`,
+            headers: { "X-Tea-Token": conn.token },
+          });
+        }
       }
       if (
         typeof conn.serial === "string" &&
@@ -367,39 +321,21 @@ export class AndroidProvider implements DeviceProvider {
     };
   }
 
-  private async response(
+  private helperRequestOptions(
     c: AndroidConnection,
     endpointPath: string,
     body: unknown | null,
     budgetMs: number,
-  ): Promise<Response> {
-    const extSignal = currentAbortSignal();
-    let token = c.token;
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      if (extSignal?.aborted) {
-        throw DeviceError.timeout(
-          `Request ${endpointPath} cancelled; the device session is retained.`,
-        );
-      }
-      let res: Response;
-      try {
-        res = await fetch(`http://127.0.0.1:${c.port}${endpointPath}`, {
-          method: body !== null ? "POST" : "GET",
-          headers: {
-            "X-Tea-Token": token,
-            ...(body !== null ? { "Content-Type": "application/json" } : {}),
-          },
-          body: body !== null ? JSON.stringify(body) : undefined,
-          signal: combineAbortSignals(AbortSignal.timeout(budgetMs), extSignal),
-        });
-      } catch (err) {
-        throw requestError(err, endpointPath, budgetMs, extSignal);
-      }
-
-      if ((res.status === 401 || res.status === 403) && attempt === 0) {
-        await res.body?.cancel?.().catch(() => {});
+  ) {
+    const observedToken = c.token;
+    return {
+      baseUrl: `http://127.0.0.1:${c.port}`,
+      endpointPath,
+      body,
+      budgetMs,
+      getHeaders: () => ({ "X-Tea-Token": c.token }),
+      onUnauthorizedRetry: async () => {
         if (!c.refreshing) {
-          const observedToken = token;
           c.refreshing = (async () => {
             if (c.token === observedToken) {
               const fresh = randomUUID().replace(/-/g, "");
@@ -407,9 +343,7 @@ export class AndroidProvider implements DeviceProvider {
                 await this.setToken(c.serial, fresh);
                 c.token = fresh;
               } catch (err) {
-                if (err instanceof DeviceError && err.kind === "timeout") {
-                  throw err;
-                }
+                if (err instanceof DeviceError && err.kind === "timeout") throw err;
                 throw DeviceError.unreachable(err instanceof Error ? err.message : String(err));
               }
             }
@@ -418,13 +352,9 @@ export class AndroidProvider implements DeviceProvider {
           });
         }
         await c.refreshing;
-        token = c.token;
-        continue;
-      }
-
-      return res;
-    }
-    throw DeviceError.unreachable("Bounded authentication retry exhausted");
+        return true;
+      },
+    };
   }
 
   async getText(c: Connection, endpointPath: string): Promise<string> {
@@ -437,17 +367,9 @@ export class AndroidProvider implements DeviceProvider {
     body: unknown | null,
     budgetMs: number,
   ): Promise<{ text: string; response: Response }> {
-    const extSignal = currentAbortSignal();
-    const response = await this.response(this.requireConnection(c), endpointPath, body, budgetMs);
-    let text: string;
-    try {
-      text = await response.text();
-    } catch (err) {
-      throw requestError(err, endpointPath, budgetMs, extSignal);
-    }
-    const err = responseError(response.status, text);
-    if (err) throw err;
-    return { text, response };
+    return requestHelperTextWithResponse(
+      this.helperRequestOptions(this.requireConnection(c), endpointPath, body, budgetMs),
+    );
   }
 
   private async requestText(
@@ -485,25 +407,20 @@ export class AndroidProvider implements DeviceProvider {
       body,
       budgetMs,
     );
-    const headerWidth = parsePositiveIntHeader(response, "X-Tea-Width");
-    const headerHeight = parsePositiveIntHeader(response, "X-Tea-Height");
-    let geometry: DisplayMetrics | null = null;
-    if (headerWidth !== null && headerHeight !== null) {
-      geometry = { width: headerWidth, height: headerHeight };
-    } else {
-      const fallback = parseCompactTreeDimensions(text);
-      if (fallback) {
-        geometry = { width: fallback.width, height: fallback.height };
-      }
-    }
+    const geometry =
+      parseDisplayMetricsHeaders(response) ??
+      (() => {
+        const fallback = parseCompactTreeDimensions(text);
+        return fallback ? { width: fallback.width, height: fallback.height } : null;
+      })();
     return {
       matches: text,
       geometry,
     };
   }
 
-  async tree(c: Connection, system = false): Promise<string> {
-    return this.getText(c, system ? "/tree?system=1" : "/tree");
+  async tree(c: Connection, system = false): Promise<TreeCaptureResult> {
+    return { tree: await this.getText(c, system ? "/tree?system=1" : "/tree") };
   }
 
   async shot(c: Connection | AndroidConnection): Promise<Frame> {
@@ -518,7 +435,9 @@ export class AndroidProvider implements DeviceProvider {
     const extSignal = currentAbortSignal();
     const endpointPath = "/screenshot?quality=80";
     const budgetMs = 6000;
-    const res = await this.response(this.requireConnection(c), endpointPath, null, budgetMs);
+    const res = await requestHelperResponse(
+      this.helperRequestOptions(this.requireConnection(c), endpointPath, null, budgetMs),
+    );
     if (!res.ok) {
       let text = "";
       try {
@@ -547,57 +466,37 @@ export class AndroidProvider implements DeviceProvider {
     if (extSignal?.aborted) {
       throw DeviceError.timeout("Screenshot cancelled.");
     }
-    const bytes = await new Promise<Buffer>((resolve, reject) => {
-      execFile(
-        this.adb,
-        ["-s", serial, "exec-out", "screencap", "-p"],
-        {
-          encoding: "buffer",
-          maxBuffer: 32 * 1024 * 1024,
-          timeout: 10_000,
-          killSignal: "SIGKILL",
-          signal: extSignal,
-        },
-        (error, stdout, stderr) => {
-          if (error) {
-            if (extSignal?.aborted || isAbortLikeError(error)) {
-              reject(DeviceError.timeout("Screenshot cancelled."));
-              return;
-            }
-            const errAny = error as NodeJS.ErrnoException & {
-              killed?: boolean;
-              signal?: string;
-            };
-            if (errAny.killed && errAny.signal === "SIGKILL") {
-              reject(DeviceError.timeout("ADB screencap timed out after 10 seconds."));
-              return;
-            }
-            const errMsg =
-              Buffer.isBuffer(stderr) && stderr.length > 0
-                ? stderr.toString("utf8").trim()
-                : error.message;
-            reject(
-              DeviceError.failure(
-                "screenshot_failed",
-                `ADB screencap failed: ${errMsg}`,
-              ),
-            );
-            return;
-          }
-          if (!Buffer.isBuffer(stdout)) {
-            reject(
-              DeviceError.failure(
-                "screenshot_failed",
-                "ADB screencap did not return binary output.",
-              ),
-            );
-            return;
-          }
-          resolve(stdout);
-        },
+    let result: { success: boolean; stdout: string | Buffer; stderr: string };
+    try {
+      result = await defaultExecFile(this.adb, ["-s", serial, "exec-out", "screencap", "-p"], {
+        encoding: "buffer",
+        timeout: 10_000,
+        signal: extSignal,
+      });
+    } catch (err) {
+      if (err instanceof DeviceError && err.kind === "timeout") {
+        throw DeviceError.timeout(
+          extSignal?.aborted ? "Screenshot cancelled." : "ADB screencap timed out after 10 seconds.",
+        );
+      }
+      throw DeviceError.failure(
+        "screenshot_failed",
+        `ADB screencap failed: ${err instanceof Error ? err.message : String(err)}`,
       );
-    });
-
+    }
+    if (!result.success) {
+      throw DeviceError.failure(
+        "screenshot_failed",
+        `ADB screencap failed: ${result.stderr.trim() || "non-zero exit"}`,
+      );
+    }
+    if (!Buffer.isBuffer(result.stdout)) {
+      throw DeviceError.failure(
+        "screenshot_failed",
+        "ADB screencap did not return binary output.",
+      );
+    }
+    const bytes = result.stdout;
     const dims = parsePngDimensions(bytes);
     if (!dims) {
       throw DeviceError.failure(
@@ -607,11 +506,7 @@ export class AndroidProvider implements DeviceProvider {
     }
     return {
       bytes,
-      meta: {
-        width: dims.width,
-        height: dims.height,
-        format: "png",
-      },
+      meta: { width: dims.width, height: dims.height, format: "png" },
     };
   }
 
@@ -649,6 +544,24 @@ export class AndroidProvider implements DeviceProvider {
   }
 
   async deviceEpochMs(c: Connection): Promise<number | null> {
+    const conn = c as Partial<AndroidConnection>;
+    if (this.isValidPort(conn.port) && typeof conn.token === "string" && conn.token.length > 0) {
+      try {
+        const raw = await this.getText(c, "/ping");
+        const parsed = JSON.parse(raw) as { now_epoch_ms?: unknown } | null;
+        if (
+          parsed &&
+          typeof parsed === "object" &&
+          typeof parsed.now_epoch_ms === "number" &&
+          Number.isFinite(parsed.now_epoch_ms) &&
+          parsed.now_epoch_ms > 0
+        ) {
+          return Math.trunc(parsed.now_epoch_ms);
+        }
+      } catch {
+        // Fall through to adb date
+      }
+    }
     try {
       const raw = await this.adbShellWithTimeout(c.serial, "date +%s.%3N", 3);
       const ms = parseEpochMs(raw);
@@ -879,12 +792,70 @@ export class AndroidProvider implements DeviceProvider {
   }
 
   async page(c: Connection | AndroidConnection): Promise<string | null> {
-    return this.pageOfSerial(c.serial, (c as AndroidConnection).sdkInt ?? null);
+    const sdkInt = (c as AndroidConnection).sdkInt ?? null;
+    const cmd =
+      sdkInt != null && sdkInt < 29
+        ? "dumpsys window windows | grep -E 'mFocusedApp|mCurrentFocus' || true"
+        : "dumpsys window displays | grep -E 'mFocusedApp|mCurrentFocus' || true";
+    let out: string;
+    try {
+      out = await this.adbShell(c.serial, cmd);
+    } catch (err) {
+      if (err instanceof DeviceError) throw err;
+      throw DeviceError.command(err instanceof Error ? err.message : String(err));
+    }
+    return parseFocusedActivity(out);
   }
 
   async launch(c: Connection, pkg: string, entry?: string): Promise<string> {
+    if (!validAppId(pkg)) {
+      throw DeviceError.failure(
+        "invalid_argument",
+        `Invalid Android application ID ${JSON.stringify(pkg)}.`,
+      );
+    }
     try {
-      return await this.launchPackage(c, pkg, entry);
+      if (entry !== undefined) {
+        const component = resolveExplicitEntryComponent(pkg, entry);
+        await this.markActionBoundary(c);
+        const out = await this.adbShell(c.serial, `am start -W -n '${component}'`);
+        const err = commandLineError(out);
+        if (err) throw new Error(`the device refused to start ${component}: ${err}`);
+        return component;
+      }
+
+      const launcherRaw = await this.adbShell(
+        c.serial,
+        `cmd package query-activities --brief --user current -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p ${pkg}`,
+      ).catch(() => "");
+      let component = parseQueriedLaunchers(launcherRaw, pkg).get(pkg)?.[0];
+
+      if (!component) {
+        const infoRaw = await this.adbShell(
+          c.serial,
+          `cmd package query-activities --brief --user current -a android.intent.action.MAIN -c android.intent.category.INFO -p ${pkg}`,
+        ).catch(() => "");
+        component = parseQueriedLaunchers(infoRaw, pkg).get(pkg)?.[0];
+      }
+
+      await this.markActionBoundary(c);
+
+      if (component) {
+        const out = await this.adbShell(c.serial, `am start -W -n '${component}'`);
+        const err = commandLineError(out);
+        if (err) throw new Error(`the device refused to start ${component}: ${err}`);
+        return component;
+      }
+
+      const out = await this.adbShell(
+        c.serial,
+        `monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`,
+      );
+      const err = commandLineError(out);
+      if (err) {
+        throw new Error(`cannot open ${pkg}: ${err} (check the identifier with tea.listApps())`);
+      }
+      return pkg;
     } catch (err) {
       if (err instanceof DeviceError) throw err;
       throw DeviceError.command(err instanceof Error ? err.message : String(err));
@@ -892,8 +863,17 @@ export class AndroidProvider implements DeviceProvider {
   }
 
   async stop(c: Connection, pkg: string): Promise<void> {
+    if (!validAppId(pkg)) {
+      throw DeviceError.failure(
+        "invalid_argument",
+        `Invalid Android application ID ${JSON.stringify(pkg)}.`,
+      );
+    }
     try {
-      await this.stopPackage(c, pkg);
+      await this.markActionBoundary(c);
+      const out = await this.adbShell(c.serial, `am force-stop ${pkg}`);
+      const err = commandLineError(out);
+      if (err) throw new Error(`cannot close ${pkg}: ${err}`);
     } catch (err) {
       if (err instanceof DeviceError) throw err;
       throw DeviceError.command(err instanceof Error ? err.message : String(err));
@@ -950,9 +930,7 @@ export class AndroidProvider implements DeviceProvider {
       return n === 1 ? `key ${key}` : `key ${key} x${n}`;
     }
 
-    for (let i = 0; i < n; i += 1) {
-      await this.perform(c, "press_key", { key });
-    }
+    await this.perform(c, "press_key", n > 1 ? { key, count: n } : { key });
     return n === 1 ? `key ${key}` : `key ${key} x${n}`;
   }
 
@@ -1031,6 +1009,21 @@ export class AndroidProvider implements DeviceProvider {
         return "";
       });
       const current = currentRaw.trim();
+      if (current.includes(HELPER_PKG)) {
+        const masterRaw = await this.adbShell(
+          serial,
+          "settings get secure accessibility_enabled",
+        ).catch((err) => {
+          if (extSignal?.aborted || (err instanceof DeviceError && err.kind === "timeout")) {
+            throw err;
+          }
+          return "";
+        });
+        if (masterRaw.trim() === "1") {
+          enabled = true;
+          break;
+        }
+      }
       const value =
         !current || current === "null"
           ? HELPER_SERVICE
@@ -1270,67 +1263,22 @@ export class AndroidProvider implements DeviceProvider {
     return installedApps(raw, labels, entriesByPkg);
   }
 
-  private async pageOfSerial(
-    serial: string,
-    sdkInt?: number | null,
-  ): Promise<string | null> {
-    const cmd =
-      sdkInt != null && sdkInt < 29
-        ? "dumpsys window windows | grep -E 'mFocusedApp|mCurrentFocus' || true"
-        : "dumpsys window displays | grep -E 'mFocusedApp|mCurrentFocus' || true";
-    let out: string;
-    try {
-      out = await this.adbShell(serial, cmd);
-    } catch (err) {
-      if (err instanceof DeviceError) throw err;
-      throw DeviceError.command(err instanceof Error ? err.message : String(err));
-    }
-    return parseFocusedActivity(out);
-  }
-
   private async adbCmd(args: string[]): Promise<ExecResult> {
-    const seconds = args.includes("install") ? 60 : 10;
-    return this.adbCmdWithTimeout(args, seconds);
+    return this.adbCmdWithTimeout(args, 10);
   }
 
-  private adbCmdWithTimeout(args: string[], seconds: number): Promise<ExecResult> {
+  private async adbCmdWithTimeout(args: string[], seconds: number): Promise<ExecResult> {
     const extSignal = currentAbortSignal();
-    if (extSignal?.aborted) {
-      return Promise.reject(DeviceError.timeout("Device command cancelled."));
-    }
-    return new Promise((resolve, reject) => {
-      execFile(
-        this.adb,
-        args,
-        {
-          timeout: seconds * 1000,
-          killSignal: "SIGKILL",
-          maxBuffer: 32 * 1024 * 1024,
-          encoding: "utf8",
-          signal: extSignal,
-        },
-        (error, stdout, stderr) => {
-          if (error) {
-            if (extSignal?.aborted || isAbortLikeError(error)) {
-              reject(DeviceError.timeout("Device command cancelled."));
-              return;
-            }
-            const errAny = error as NodeJS.ErrnoException & { killed?: boolean; signal?: string };
-            if (errAny.killed && errAny.signal === "SIGKILL") {
-              reject(DeviceError.timeout(`Device command timed out after ${seconds} seconds.`));
-              return;
-            }
-            if (typeof errAny.code === "number") {
-              resolve({ success: false, stdout: stdout ?? "", stderr: stderr ?? "" });
-              return;
-            }
-            reject(new Error(error.message));
-            return;
-          }
-          resolve({ success: true, stdout: stdout ?? "", stderr: stderr ?? "" });
-        },
-      );
+    const res = await defaultExecFile(this.adb, args, {
+      timeout: seconds * 1000,
+      encoding: "utf8",
+      signal: extSignal,
     });
+    return {
+      success: res.success,
+      stdout: typeof res.stdout === "string" ? res.stdout : res.stdout.toString("utf8"),
+      stderr: res.stderr,
+    };
   }
 
   private async adbShell(serial: string, cmd: string): Promise<string> {
@@ -1367,79 +1315,6 @@ export class AndroidProvider implements DeviceProvider {
     return parseAdbDevicesList(out.stdout);
   }
 
-  private async launchPackage(
-    c: Connection,
-    pkg: string,
-    entry?: string,
-  ): Promise<string> {
-    if (!validAppId(pkg)) {
-      throw DeviceError.failure(
-        "invalid_argument",
-        `Invalid Android application ID ${JSON.stringify(pkg)}.`,
-      );
-    }
-    if (entry !== undefined) {
-      const component = resolveExplicitEntryComponent(pkg, entry);
-      await this.markActionBoundary(c);
-      const out = await this.adbShell(c.serial, `am start -W -n '${component}'`);
-      const err = commandLineError(out);
-      if (err) {
-        throw new Error(`the device refused to start ${component}: ${err}`);
-      }
-      return component;
-    }
-
-    const infoRaw = await this.adbShell(
-      c.serial,
-      `cmd package query-activities --brief --user current -a android.intent.action.MAIN -c android.intent.category.INFO -p ${pkg}`,
-    ).catch(() => "");
-    let component = parseQueriedLaunchers(infoRaw, pkg).get(pkg)?.[0];
-
-    if (!component) {
-      const launcherRaw = await this.adbShell(
-        c.serial,
-        `cmd package query-activities --brief --user current -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p ${pkg}`,
-      ).catch(() => "");
-      component = parseQueriedLaunchers(launcherRaw, pkg).get(pkg)?.[0];
-    }
-
-    await this.markActionBoundary(c);
-
-    if (component) {
-      const out = await this.adbShell(c.serial, `am start -W -n '${component}'`);
-      const err = commandLineError(out);
-      if (err) {
-        throw new Error(`the device refused to start ${component}: ${err}`);
-      }
-      return component;
-    }
-
-    const out = await this.adbShell(
-      c.serial,
-      `monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`,
-    );
-    const err = commandLineError(out);
-    if (err) {
-      throw new Error(`cannot open ${pkg}: ${err} (check the identifier with tea.listApps())`);
-    }
-    return pkg;
-  }
-
-  private async stopPackage(c: Connection, pkg: string): Promise<void> {
-    if (!validAppId(pkg)) {
-      throw DeviceError.failure(
-        "invalid_argument",
-        `Invalid Android application ID ${JSON.stringify(pkg)}.`,
-      );
-    }
-    await this.markActionBoundary(c);
-    const out = await this.adbShell(c.serial, `am force-stop ${pkg}`);
-    const err = commandLineError(out);
-    if (err) {
-      throw new Error(`cannot close ${pkg}: ${err}`);
-    }
-  }
-
   private async appLabels(c: Connection): Promise<Map<string, string>> {
     const labels = new Map<string, string>();
     try {
@@ -1458,21 +1333,6 @@ export class AndroidProvider implements DeviceProvider {
     }
     return labels;
   }
-}
-
-export function normalizeComponent(raw: string): [string, string] | null {
-  const trimmed = raw
-    .trim()
-    .replace(/^\{+/, "")
-    .replace(/\}+$/, "")
-    .replace(/\]+$/, "");
-  const slash = trimmed.indexOf("/");
-  if (slash <= 0) return null;
-  const pkg = trimmed.slice(0, slash);
-  const activity = trimmed.slice(slash + 1);
-  if (!pkg || !activity || /\s/.test(pkg)) return null;
-  const normalizedAct = activity.startsWith(".") ? `${pkg}${activity}` : activity;
-  return [pkg, `${pkg}/${normalizedAct}`];
 }
 
 export function parseUiSignals(raw: string): UiSignals {
@@ -1576,1013 +1436,6 @@ export function parseUiSignals(raw: string): UiSignals {
   return { nowEpochMs, keyboardVisible, events };
 }
 
-function parseEventTuple(msg: string): string[] {
-  const trimmed = msg.trim();
-  const inner =
-    trimmed.startsWith("[") && trimmed.endsWith("]")
-      ? trimmed.slice(1, -1)
-      : trimmed;
-  return inner.split(",").map((s) => s.trim());
-}
-
-interface ProcDiedCandidate {
-  ts: number;
-  pid: number;
-  proc: string;
-  killReason: string | null;
-}
-
-interface AnrCandidate {
-  ts: number;
-  pid: number;
-  app: string;
-  reason: string;
-}
-
-interface ProcStartCandidate {
-  ts: number;
-  proc: string;
-  kind: string;
-}
-
-export interface ParsedEventLog {
-  events: TimelineEvent[];
-  procDied: ProcDiedCandidate[];
-  anrCandidates: AnrCandidate[];
-  maxEpochMs: number | null;
-  updatedEnv: EnvBaseline;
-  discoveredPackages: string[];
-}
-
-function parseInputFocusWindow(msg: string): string | null {
-  const marker = "Focus entering ";
-  const idx = msg.indexOf(marker);
-  if (idx < 0) return null;
-  const after = msg.slice(idx + marker.length).trimStart();
-  const afterReason = after.split(",reason=")[0] ?? after;
-  const candidate = afterReason.trim().replace(/\]+$/, "").trim();
-  const wsMatch = candidate.match(/^(\S+)\s+(.+)$/);
-  const first = wsMatch ? wsMatch[1]! : candidate;
-  const win =
-    !first.includes("/") && !first.startsWith("<") && wsMatch
-      ? wsMatch[2]!.trim()
-      : candidate;
-  if (
-    !win ||
-    win.includes("<null>") ||
-    win.includes("InputMethod") ||
-    win.includes("StatusBar") ||
-    win.includes("NavigationBar") ||
-    win.includes("NotificationShade") ||
-    win.includes("ShellDropTarget") ||
-    win.includes("EdgeBackGestureHandler") ||
-    win.includes(HELPER_PKG)
-  ) {
-    return null;
-  }
-  return win;
-}
-
-function mapRequestedOrientation(raw: string): string | null {
-  switch (raw.trim()) {
-    case "0":
-    case "6":
-    case "8":
-    case "11":
-      return "landscape";
-    case "1":
-    case "7":
-    case "9":
-    case "12":
-      return "portrait";
-    default:
-      return null;
-  }
-}
-
-function mapScreenStateToggled(raw: string): string | null {
-  switch (raw.trim()) {
-    case "0":
-      return "screen_off";
-    case "1":
-      return "screen_on";
-    case "2":
-      return "unlocked";
-    default:
-      return null;
-  }
-}
-
-function mapConnectivityEvent(fields: readonly string[]): string | null {
-  if (fields.length < 3) return null;
-  const netType = (() => {
-    switch (fields[0]) {
-      case "0":
-        return "cellular";
-      case "1":
-        return "wifi";
-      case "9":
-        return "ethernet";
-      case "17":
-        return "vpn";
-      default:
-        return null;
-    }
-  })();
-  if (!netType) return null;
-  const state =
-    fields[2] === "1" ? "connected" : fields[2] === "4" ? "disconnected" : null;
-  return state ? `${netType}_${state}` : null;
-}
-
-function mapWifiStateEvent(raw: string): string | null {
-  const upper = raw.trim().toUpperCase();
-  if (upper.includes("DISABLED")) return "wifi_disabled";
-  if (upper.includes("ENABLED")) return "wifi_enabled";
-  return null;
-}
-
-function updateEnvState(
-  env: EnvBaseline,
-  key: keyof EnvBaseline,
-  next: string,
-): boolean {
-  if (env[key] === next) return false;
-  env[key] = next;
-  return true;
-}
-
-function recordDiscoveredPkg(
-  set: Set<string>,
-  list: string[],
-  pkg: string,
-): void {
-  const base = basePackageName(pkg);
-  if (base && base !== HELPER_PKG && !set.has(base)) {
-    set.add(base);
-    list.push(base);
-  }
-}
-
-export function parseEventLogcat(
-  raw: string,
-  sinceEpochMs: number,
-  trackedPackages: ReadonlySet<string>,
-  prevPage: string | null,
-  envBaseline: EnvBaseline,
-): ParsedEventLog {
-  const env: EnvBaseline = { ...envBaseline };
-  let maxEpochMs: number | null = null;
-  const events: TimelineEvent[] = [];
-
-  let runningPage: string | null = prevPage
-    ? (normalizeComponent(prevPage)?.[1] ?? prevPage)
-    : null;
-
-  const discoveredSet = new Set<string>();
-  const discoveredPackages: string[] = [];
-
-  const pendingUris = new Map<string, [number, string]>();
-  const lastPageIdx = new Map<string, [number, number]>();
-  const killReasons = new Map<number, string>();
-  const rawDied: ProcDiedCandidate[] = [];
-  const rawAnrs: AnrCandidate[] = [];
-  const rawStarts: ProcStartCandidate[] = [];
-  let lastOrientTs: number | null = null;
-
-  for (const line of raw.split(/\r?\n/)) {
-    const entry = parseEpochLogLine(line);
-    if (!entry) continue;
-    if (entry.epochMs <= sinceEpochMs) continue;
-    maxEpochMs = maxEpochMs === null ? entry.epochMs : Math.max(maxEpochMs, entry.epochMs);
-
-    switch (entry.tag) {
-      case "wm_create_activity":
-      case "wm_new_intent": {
-        const fields = parseEventTuple(entry.msg);
-        if (fields.length >= 7) {
-          const norm = normalizeComponent(fields[3]!);
-          if (norm) {
-            const [pkg, comp] = norm;
-            if (pkg === HELPER_PKG) continue;
-            recordDiscoveredPkg(discoveredSet, discoveredPackages, pkg);
-            const uri = fields[6]!;
-            if (uri && uri.toLowerCase() !== "null") {
-              pendingUris.set(comp, [entry.epochMs, uri]);
-              if (entry.tag === "wm_new_intent" && runningPage === comp) {
-                const withoutPkgPrefix = comp.startsWith(`${pkg}/`)
-                  ? comp.slice(pkg.length + 1)
-                  : comp;
-                const short = withoutPkgPrefix.startsWith(pkg)
-                  ? withoutPkgPrefix.slice(pkg.length)
-                  : withoutPkgPrefix;
-                events.push({
-                  epochMs: entry.epochMs,
-                  kind: "page_changed",
-                  pkg,
-                  component: comp,
-                  pid: null,
-                  detail: `${short} (uri=${uri})`,
-                });
-              }
-            }
-          }
-        }
-        break;
-      }
-      case "wm_set_resumed_activity": {
-        const fields = parseEventTuple(entry.msg);
-        if (fields.length >= 2) {
-          const norm = normalizeComponent(fields[1]!);
-          if (norm) {
-            const [pkg, comp] = norm;
-            if (pkg === HELPER_PKG) continue;
-            recordDiscoveredPkg(discoveredSet, discoveredPackages, pkg);
-            if (runningPage !== comp) {
-              let detail = formatPageTransition(runningPage, comp);
-              const uriEntry = pendingUris.get(comp);
-              if (uriEntry) {
-                pendingUris.delete(comp);
-                const [uTs, uri] = uriEntry;
-                if (entry.epochMs - uTs <= 5000) {
-                  detail += ` (uri=${uri})`;
-                }
-              }
-              const idx = events.length;
-              events.push({
-                epochMs: entry.epochMs,
-                kind: "page_changed",
-                pkg,
-                component: comp,
-                pid: null,
-                detail,
-              });
-              lastPageIdx.set(comp, [entry.epochMs, idx]);
-              runningPage = comp;
-            }
-          }
-        }
-        break;
-      }
-      case "wm_activity_launch_time": {
-        const fields = parseEventTuple(entry.msg);
-        if (fields.length >= 4) {
-          const norm = normalizeComponent(fields[2]!);
-          const ms = /^\d+$/.test(fields[3]!) ? Number.parseInt(fields[3]!, 10) : 0;
-          if (norm && ms > 0) {
-            const pageHit = lastPageIdx.get(norm[1]);
-            if (pageHit && entry.epochMs - pageHit[0] <= 5000) {
-              const ev = events[pageHit[1]];
-              if (ev) {
-                ev.detail += ` (launch=${ms}ms)`;
-              }
-            }
-          }
-        }
-        break;
-      }
-      case "input_focus": {
-        const win = parseInputFocusWindow(entry.msg);
-        if (win) {
-          const norm = normalizeComponent(win);
-          if (norm) {
-            const [pkg, comp] = norm;
-            recordDiscoveredPkg(discoveredSet, discoveredPackages, pkg);
-            events.push({
-              epochMs: entry.epochMs,
-              kind: "window_changed",
-              pkg,
-              component: comp,
-              pid: null,
-              detail: comp,
-            });
-          } else {
-            let pkg: string | null = null;
-            if (win.startsWith("Application Not Responding: ")) {
-              pkg = basePackageName(win.slice("Application Not Responding: ".length));
-            } else if (win.startsWith("Application Error: ")) {
-              pkg = basePackageName(win.slice("Application Error: ".length));
-            }
-            events.push({
-              epochMs: entry.epochMs,
-              kind: "window_changed",
-              pkg,
-              component: null,
-              pid: null,
-              detail: win,
-            });
-          }
-        }
-        break;
-      }
-      case "am_anr": {
-        const fields = parseEventTuple(entry.msg);
-        if (fields.length >= 5 && /^\d+$/.test(fields[1]!)) {
-          const pid = Number.parseInt(fields[1]!, 10);
-          const app = fields[2]!;
-          if (basePackageName(app) !== HELPER_PKG) {
-            rawAnrs.push({
-              ts: entry.epochMs,
-              pid,
-              app,
-              reason: fields.slice(4).join(", "),
-            });
-          }
-        }
-        break;
-      }
-      case "am_kill": {
-        const fields = parseEventTuple(entry.msg);
-        if (fields.length >= 5 && /^\d+$/.test(fields[1]!)) {
-          const pid = Number.parseInt(fields[1]!, 10);
-          const reason = fields[4]!.trim();
-          if (reason) killReasons.set(pid, reason);
-        }
-        break;
-      }
-      case "am_proc_died": {
-        const fields = parseEventTuple(entry.msg);
-        if (fields.length >= 3 && /^\d+$/.test(fields[1]!)) {
-          const pid = Number.parseInt(fields[1]!, 10);
-          const proc = fields[2]!;
-          if (basePackageName(proc) !== HELPER_PKG) {
-            rawDied.push({
-              ts: entry.epochMs,
-              pid,
-              proc,
-              killReason: killReasons.get(pid) ?? null,
-            });
-          }
-        }
-        break;
-      }
-      case "am_proc_start": {
-        const fields = parseEventTuple(entry.msg);
-        if (fields.length >= 6) {
-          const proc = fields[3]!;
-          const kind = fields[4]!;
-          if (
-            (kind === "activity" ||
-              kind === "top-activity" ||
-              kind === "next-top-activity") &&
-            basePackageName(proc) !== HELPER_PKG
-          ) {
-            rawStarts.push({ ts: entry.epochMs, proc, kind });
-          }
-        }
-        break;
-      }
-      case "wm_set_requested_orientation": {
-        const fields = parseEventTuple(entry.msg);
-        if (fields.length >= 2) {
-          const orient = mapRequestedOrientation(fields[0]!);
-          if (orient) {
-            const pkg = basePackageName(fields[1]!);
-            if (
-              trackedPackages.size === 0 ||
-              trackedPackages.has(pkg) ||
-              discoveredSet.has(pkg)
-            ) {
-              if (updateEnvState(env, "orientation", orient)) {
-                lastOrientTs = entry.epochMs;
-                events.push(
-                  simpleTimelineEvent(entry.epochMs, "orientation_changed", orient),
-                );
-              }
-            }
-          }
-        }
-        break;
-      }
-      case "configuration_changed": {
-        const fields = parseEventTuple(entry.msg);
-        if (fields[0] && /^\d+$/.test(fields[0])) {
-          const mask = Number.parseInt(fields[0], 10);
-          if (
-            (mask & 0x80) !== 0 &&
-            (lastOrientTs === null || entry.epochMs - lastOrientTs > 1000)
-          ) {
-            lastOrientTs = entry.epochMs;
-            events.push(
-              simpleTimelineEvent(
-                entry.epochMs,
-                "orientation_changed",
-                "orientation_changed",
-              ),
-            );
-          }
-        }
-        break;
-      }
-      case "screen_toggled": {
-        const fields = parseEventTuple(entry.msg);
-        if (fields[0]) {
-          const nextState = mapScreenStateToggled(fields[0]);
-          if (nextState && updateEnvState(env, "screenState", nextState)) {
-            events.push(
-              simpleTimelineEvent(entry.epochMs, "screen_state_changed", nextState),
-            );
-          }
-        }
-        break;
-      }
-      case "wm_set_keyguard_shown": {
-        const fields = parseEventTuple(entry.msg);
-        if (fields.length >= 4) {
-          const showing = fields[1] === "1";
-          const goingAway = fields[3] === "1";
-          const mapped = showing
-            ? "lockscreen_shown"
-            : goingAway
-              ? "unlocked"
-              : null;
-          if (mapped && updateEnvState(env, "screenState", mapped)) {
-            events.push(
-              simpleTimelineEvent(entry.epochMs, "screen_state_changed", mapped),
-            );
-          }
-        }
-        break;
-      }
-      case "connectivity_state_changed": {
-        const fields = parseEventTuple(entry.msg);
-        const nextNet = mapConnectivityEvent(fields);
-        if (nextNet && updateEnvState(env, "networkState", nextNet)) {
-          events.push(simpleTimelineEvent(entry.epochMs, "network_changed", nextNet));
-        }
-        break;
-      }
-      case "wifi_state_changed": {
-        const fields = parseEventTuple(entry.msg);
-        if (fields[0]) {
-          const nextNet = mapWifiStateEvent(fields[0]);
-          if (nextNet && updateEnvState(env, "networkState", nextNet)) {
-            events.push(simpleTimelineEvent(entry.epochMs, "network_changed", nextNet));
-          }
-        }
-        break;
-      }
-      case "sysui_heads_up_status": {
-        const fields = parseEventTuple(entry.msg);
-        if (fields.length >= 2 && fields[1] === "1") {
-          const pkg = (fields[0]!.split("|")[1] ?? "").trim();
-          if (pkg && pkg !== HELPER_PKG) {
-            events.push({
-              epochMs: entry.epochMs,
-              kind: "heads_up_shown",
-              pkg,
-              component: null,
-              pid: null,
-              detail: `[${pkg}]`,
-            });
-          }
-        }
-        break;
-      }
-    }
-  }
-
-  const effectiveTracked = new Set<string>(trackedPackages);
-  for (const pkg of discoveredSet) effectiveTracked.add(pkg);
-
-  const procDied = rawDied.filter((d) =>
-    pkgMatchesTracked(d.proc, effectiveTracked),
-  );
-  const anrCandidates = rawAnrs.filter((a) =>
-    pkgMatchesTracked(a.app, effectiveTracked),
-  );
-  for (const start of rawStarts) {
-    if (pkgMatchesTracked(start.proc, effectiveTracked)) {
-      events.push({
-        epochMs: start.ts,
-        kind: "process_started",
-        pkg: basePackageName(start.proc),
-        component: null,
-        pid: null,
-        detail: `${start.proc} (${start.kind})`,
-      });
-    }
-  }
-
-  return {
-    events,
-    procDied,
-    anrCandidates,
-    maxEpochMs,
-    updatedEnv: env,
-    discoveredPackages,
-  };
-}
-
-export interface ExitInfoEntry {
-  reasonLabel: string | null;
-  isIsolatedCleanup: boolean;
-  rawSummary: string;
-}
-
-function mapExitReasonCode(code: number, rawLine: string): [string, boolean] {
-  const lower = rawLine.toLowerCase();
-  if (lower.includes("isolated not needed") || lower.includes("isolated_not_needed")) {
-    return ["system_kill", true];
-  }
-  switch (code) {
-    case 1:
-      return ["self_exit", false];
-    case 2:
-      return ["signaled", false];
-    case 3:
-      return ["low_memory", false];
-    case 4:
-      return ["crash", false];
-    case 5:
-      return ["native_crash", false];
-    case 6:
-      return ["anr", false];
-    case 7:
-      return ["initialization_failure", false];
-    case 8:
-      return ["permission_change", false];
-    case 9:
-      return ["excessive_resource", false];
-    case 10:
-      return ["force_stop", false];
-    case 11:
-    case 12:
-    case 13:
-      return [
-        lower.includes("mem_pressure") ||
-        lower.includes("low memory") ||
-        lower.includes("lmk")
-          ? "low_memory"
-          : "system_kill",
-        false,
-      ];
-    default:
-      return ["system_kill", false];
-  }
-}
-
-export function parseExitInfo(raw: string): Map<number, ExitInfoEntry> {
-  const map = new Map<number, ExitInfoEntry>();
-  let curPid: number | null = null;
-  let curLines: string[] = [];
-  let curReason: string | null = null;
-  let curIsolated = false;
-
-  const flush = (): void => {
-    if (curPid !== null && !map.has(curPid)) {
-      map.set(curPid, {
-        reasonLabel: curReason,
-        isIsolatedCleanup: curIsolated,
-        rawSummary: curLines.join("\n"),
-      });
-    }
-    curPid = null;
-    curLines = [];
-    curReason = null;
-    curIsolated = false;
-  };
-
-  for (const line of raw.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (trimmed.startsWith("ApplicationExitInfo #")) {
-      flush();
-      continue;
-    }
-    if (!trimmed) continue;
-    if (
-      trimmed.startsWith("timestamp=") ||
-      trimmed.startsWith("process=") ||
-      trimmed.startsWith("importance=")
-    ) {
-      curLines.push(trimmed);
-    }
-    const pidMatch = trimmed.match(/\bpid=(\d+)\b/);
-    if (pidMatch) {
-      curPid = Number.parseInt(pidMatch[1]!, 10);
-    }
-    const reasonMatch = trimmed.match(/\breason=(\d+)\b/);
-    if (reasonMatch) {
-      const code = Number.parseInt(reasonMatch[1]!, 10);
-      const [label, iso] = mapExitReasonCode(code, trimmed);
-      curReason = label;
-      curIsolated = curIsolated || iso;
-    }
-    if (trimmed.toLowerCase().includes("isolated not needed")) {
-      curIsolated = true;
-    }
-  }
-  flush();
-  return map;
-}
-
-export function parseEpochMs(raw: string): number | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  const dot = trimmed.indexOf(".");
-  if (dot >= 0) {
-    const secStr = trimmed.slice(0, dot);
-    const fracStr = trimmed.slice(dot + 1);
-    if (!/^\d+$/.test(secStr) || !/^\d+$/.test(fracStr)) return null;
-    const sec = Number.parseInt(secStr, 10);
-    if (!Number.isSafeInteger(sec)) return null;
-    const d1 = Number(fracStr[0] ?? "0");
-    const d2 = Number(fracStr[1] ?? "0");
-    const d3 = Number(fracStr[2] ?? "0");
-    const ms = d1 * 100 + d2 * 10 + d3;
-    const total = sec * 1000 + ms;
-    return Number.isSafeInteger(total) ? total : null;
-  }
-  if (/^\d+$/.test(trimmed)) {
-    const sec = Number.parseInt(trimmed, 10);
-    const total = sec * 1000;
-    return Number.isSafeInteger(total) ? total : null;
-  }
-  return null;
-}
-
-interface EpochLogLine {
-  epochMs: number;
-  pid: number;
-  level: string;
-  tag: string;
-  msg: string;
-}
-
-function nextWsToken(s: string): [string, string] | null {
-  const trimmed = s.trimStart();
-  if (!trimmed) return null;
-  const match = trimmed.search(/\s/);
-  if (match < 0) return [trimmed, ""];
-  return [trimmed.slice(0, match), trimmed.slice(match)];
-}
-
-function parseEpochLogLine(line: string): EpochLogLine | null {
-  const trimmed = line.trimStart();
-  if (!trimmed || trimmed.startsWith("---------")) return null;
-  const t1 = nextWsToken(trimmed);
-  if (!t1) return null;
-  const epochMs = parseEpochMs(t1[0]);
-  if (epochMs === null) return null;
-
-  const t2 = nextWsToken(t1[1]);
-  if (!t2 || !/^\d+$/.test(t2[0])) return null;
-  const pid = Number.parseInt(t2[0], 10);
-
-  const t3 = nextWsToken(t2[1]);
-  if (!t3) return null;
-
-  const t4 = nextWsToken(t3[1]);
-  if (!t4 || t4[0].length !== 1) return null;
-  const level = t4[0];
-
-  const rest = t4[1].trimStart();
-  const colonIdx = rest.indexOf(":");
-  if (colonIdx < 0) return null;
-  const tag = rest.slice(0, colonIdx).trim();
-  if (!tag) return null;
-
-  const afterColon = rest.slice(colonIdx + 1);
-  const msg = (afterColon.startsWith(" ") ? afterColon.slice(1) : afterColon).trimEnd();
-  return { epochMs, pid, level, tag, msg };
-}
-
-type RawCrashBlock =
-  | { kind: "java"; ts: number; pid: number; lines: string[] }
-  | { kind: "native_tombstone"; ts: number; lines: string[] }
-  | { kind: "native_signal"; ts: number; pid: number; msg: string };
-
-function isNativeRegisterLine(trimmed: string): boolean {
-  const parts = trimmed.split(/\s+/);
-  if (parts.length < 2) return false;
-  const first = parts[0]!;
-  const second = parts[1]!;
-  const isRegName =
-    first.startsWith("x") ||
-    first.startsWith("r") ||
-    first.startsWith("v") ||
-    first === "ip" ||
-    first === "lr" ||
-    first === "sp" ||
-    first === "pc" ||
-    first === "pst" ||
-    first === "cpsr" ||
-    first === "esr" ||
-    first === "fp";
-  const isHex = second.length >= 8 && /^[0-9a-fA-F]+$/.test(second);
-  return isRegName && isHex;
-}
-
-function shouldSkipNativeMeta(trimmed: string): boolean {
-  return (
-    !trimmed ||
-    trimmed.startsWith("*** *** ***") ||
-    trimmed.startsWith("Build fingerprint:") ||
-    trimmed.startsWith("Revision:") ||
-    trimmed.startsWith("ABI:") ||
-    trimmed.startsWith("Timestamp:") ||
-    trimmed.startsWith("Process uptime:") ||
-    trimmed.startsWith("Cmdline:") ||
-    trimmed.startsWith("pid: ") ||
-    trimmed.startsWith("uid:") ||
-    trimmed.startsWith("tagged_addr_ctrl:") ||
-    trimmed.startsWith("pac_enabled_keys:") ||
-    trimmed.startsWith("backtrace:") ||
-    trimmed.endsWith("total frames") ||
-    isNativeRegisterLine(trimmed)
-  );
-}
-
-function finalizeJavaBlock(
-  ts: number,
-  fallbackPid: number,
-  lines: readonly string[],
-): CrashReport | null {
-  if (lines.length === 0) return null;
-  let app = "";
-  let pid: number | null = fallbackPid;
-  let summary = "";
-  const stack: string[] = [];
-  let seenProcess = false;
-
-  for (const raw of lines) {
-    const trimmed = raw.trimStart();
-    if (!trimmed) continue;
-    if (trimmed.startsWith("Process: ")) {
-      seenProcess = true;
-      const after = trimmed.slice("Process: ".length);
-      const pidIdx = after.indexOf(", PID:");
-      if (pidIdx >= 0) {
-        const pkg = after.slice(0, pidIdx).trim();
-        if (pkg) app = pkg;
-        const pidTok = after
-          .slice(pidIdx + ", PID:".length)
-          .trimStart()
-          .split(/\s+/)[0];
-        if (pidTok && /^\d+$/.test(pidTok)) {
-          pid = Number.parseInt(pidTok, 10);
-        }
-      } else if (after.trim()) {
-        app = after.trim();
-      }
-    } else if (seenProcess && !summary) {
-      summary = trimmed;
-    }
-    if (stack.length < CRASH_STACK_MAX_LINES) {
-      stack.push(raw.trimEnd());
-    }
-  }
-
-  if (!summary) {
-    summary = lines[0]?.trim() || "Uncaught Java exception";
-  }
-  if (!app) app = "unknown";
-
-  return {
-    timestampMs: ts,
-    app,
-    pid,
-    summary,
-    stack,
-    preCrashLogs: [],
-  };
-}
-
-function finalizeNativeTombstone(
-  ts: number,
-  lines: readonly string[],
-): CrashReport | null {
-  if (lines.length === 0) return null;
-  let app = "";
-  let pid: number | null = null;
-  let signalShort = "";
-  const abortParts: string[] = [];
-  let inAbort = false;
-  const stack: string[] = [];
-
-  for (const raw of lines) {
-    const trimmed = raw.trimStart();
-    if (trimmed.startsWith("Cmdline:")) {
-      const candidate = trimmed.slice("Cmdline:".length).trim();
-      if (candidate) app = candidate;
-    }
-    if (trimmed.startsWith("pid: ")) {
-      const afterPid = trimmed.slice("pid: ".length);
-      const pidTok = afterPid.split(/[,\s]+/).find((s) => s.length > 0);
-      if (pidTok && /^\d+$/.test(pidTok)) {
-        pid = Number.parseInt(pidTok, 10);
-      }
-      if (!app) {
-        const arrowStart = afterPid.indexOf(">>> ");
-        if (arrowStart >= 0) {
-          const tail = afterPid.slice(arrowStart + 4);
-          const arrowEnd = tail.indexOf(" <<<");
-          if (arrowEnd >= 0) {
-            const pkg = tail.slice(0, arrowEnd).trim();
-            if (pkg) app = pkg;
-          }
-        }
-      }
-    }
-
-    if (trimmed.startsWith("signal ")) {
-      inAbort = false;
-      signalShort = (trimmed.split(",")[0] ?? trimmed).trim();
-    } else if (trimmed.startsWith("Abort message:")) {
-      const afterAbort = trimmed.slice("Abort message:".length).trim();
-      const piece = afterAbort.startsWith("'") ? afterAbort.slice(1) : afterAbort;
-      const closed = piece.endsWith("'");
-      const clean = (closed ? piece.slice(0, -1) : piece).trim();
-      if (clean) abortParts.push(clean);
-      inAbort = !closed;
-    } else if (inAbort) {
-      if (raw.startsWith("    ") && !isNativeRegisterLine(trimmed)) {
-        const closed = trimmed.endsWith("'");
-        const clean = (closed ? trimmed.slice(0, -1) : trimmed).trim();
-        if (clean) abortParts.push(clean);
-        if (closed) inAbort = false;
-      } else {
-        inAbort = false;
-      }
-    }
-
-    if (!shouldSkipNativeMeta(trimmed) && stack.length < CRASH_STACK_MAX_LINES) {
-      stack.push(trimmed);
-    }
-  }
-
-  if (!app && pid === null && !signalShort && abortParts.length === 0) {
-    return null;
-  }
-
-  const abortSummary = abortParts.join("; ");
-  let summary = "Native crash";
-  if (abortSummary && signalShort) {
-    summary = `${abortSummary} (${signalShort})`;
-  } else if (abortSummary) {
-    summary = abortSummary;
-  } else if (signalShort) {
-    summary = signalShort;
-  }
-
-  if (!app) app = "unknown";
-
-  return {
-    timestampMs: ts,
-    app,
-    pid,
-    summary,
-    stack,
-    preCrashLogs: [],
-  };
-}
-
-function finalizeNativeSignal(
-  ts: number,
-  entryPid: number,
-  msg: string,
-): CrashReport {
-  let pid: number | null = entryPid;
-  const pidMatch = msg.match(/\bpid\s+(\d+)/);
-  if (pidMatch) {
-    pid = Number.parseInt(pidMatch[1]!, 10);
-  }
-  const openParen = msg.lastIndexOf("(");
-  let app = "unknown";
-  if (openParen >= 0 && msg.endsWith(")")) {
-    const inner = msg.slice(openParen + 1, -1).trim();
-    if (inner) app = inner;
-  }
-  return {
-    timestampMs: ts,
-    app,
-    pid,
-    summary: msg,
-    stack: [],
-    preCrashLogs: [],
-  };
-}
-
-export function parseCrashLogcat(
-  raw: string,
-  sinceEpochMs: number,
-): {
-  reports: CrashReport[];
-  maxEpochMs: number | null;
-  hasUnpairedNativeSignal: boolean;
-} {
-  let maxEpochMs: number | null = null;
-  const blocks: RawCrashBlock[] = [];
-  const activeJava = new Map<number, number>();
-  const activeNative = new Map<number, number>();
-
-  for (const line of raw.split(/\r?\n/)) {
-    const entry = parseEpochLogLine(line);
-    if (!entry) continue;
-    if (entry.epochMs <= sinceEpochMs) continue;
-    maxEpochMs = maxEpochMs === null ? entry.epochMs : Math.max(maxEpochMs, entry.epochMs);
-    const trimmed = entry.msg.trimStart();
-
-    if (entry.level === "E" && entry.tag === "AndroidRuntime") {
-      if (trimmed.startsWith("FATAL EXCEPTION:")) {
-        const idx = blocks.length;
-        blocks.push({ kind: "java", ts: entry.epochMs, pid: entry.pid, lines: [trimmed] });
-        activeJava.set(entry.pid, idx);
-      } else if (activeJava.has(entry.pid)) {
-        const block = blocks[activeJava.get(entry.pid)!];
-        if (block?.kind === "java") block.lines.push(entry.msg);
-      } else if (trimmed.startsWith("Process: ")) {
-        const idx = blocks.length;
-        blocks.push({ kind: "java", ts: entry.epochMs, pid: entry.pid, lines: [trimmed] });
-        activeJava.set(entry.pid, idx);
-      }
-    } else if (entry.level === "F" && entry.tag === "DEBUG") {
-      if (trimmed.startsWith("*** *** ***")) {
-        const idx = blocks.length;
-        blocks.push({ kind: "native_tombstone", ts: entry.epochMs, lines: [entry.msg] });
-        activeNative.set(entry.pid, idx);
-      } else if (activeNative.has(entry.pid)) {
-        const block = blocks[activeNative.get(entry.pid)!];
-        if (block?.kind === "native_tombstone") block.lines.push(entry.msg);
-      } else if (
-        trimmed.startsWith("Build fingerprint:") ||
-        trimmed.startsWith("Cmdline:") ||
-        trimmed.startsWith("pid: ")
-      ) {
-        const idx = blocks.length;
-        blocks.push({ kind: "native_tombstone", ts: entry.epochMs, lines: [entry.msg] });
-        activeNative.set(entry.pid, idx);
-      }
-    } else if (
-      entry.level === "F" &&
-      entry.tag === "libc" &&
-      trimmed.startsWith("Fatal signal")
-    ) {
-      blocks.push({
-        kind: "native_signal",
-        ts: entry.epochMs,
-        pid: entry.pid,
-        msg: trimmed,
-      });
-    }
-  }
-
-  const tombstonePids = new Set<number>();
-  const finalized: Array<{ kind: "primary" | "signal"; report: CrashReport }> = [];
-
-  for (const block of blocks) {
-    if (block.kind === "java") {
-      const r = finalizeJavaBlock(block.ts, block.pid, block.lines);
-      if (r) finalized.push({ kind: "primary", report: r });
-    } else if (block.kind === "native_tombstone") {
-      const r = finalizeNativeTombstone(block.ts, block.lines);
-      if (r) {
-        if (r.pid !== null) tombstonePids.add(r.pid);
-        finalized.push({ kind: "primary", report: r });
-      }
-    } else {
-      finalized.push({
-        kind: "signal",
-        report: finalizeNativeSignal(block.ts, block.pid, block.msg),
-      });
-    }
-  }
-
-  let hasUnpairedNativeSignal = false;
-  let reports: CrashReport[] = [];
-  for (const item of finalized) {
-    if (item.kind === "primary") {
-      reports.push(item.report);
-    } else {
-      if (item.report.pid !== null && tombstonePids.has(item.report.pid)) {
-        continue;
-      }
-      hasUnpairedNativeSignal = true;
-      reports.push(item.report);
-    }
-  }
-
-  if (reports.length > MAX_CRASHES_PER_POLL) {
-    reports = reports.slice(reports.length - MAX_CRASHES_PER_POLL);
-  }
-
-  return { reports, maxEpochMs, hasUnpairedNativeSignal };
-}
-
-export function collectPreCrashLogLines(raw: string): string[] {
-  const lines = raw
-    .split(/\r?\n/)
-    .map((l) => l.trimEnd())
-    .filter((l) => {
-      const t = l.trimStart();
-      return t.length > 0 && !t.startsWith("---------");
-    });
-  if (lines.length > PRE_CRASH_LOG_LINES) {
-    return lines.slice(lines.length - PRE_CRASH_LOG_LINES);
-  }
-  return lines;
-}
-
 export function hasAppListPermission(dump: string): boolean {
   return dump
     .split(/\r?\n/)
@@ -2657,8 +1510,6 @@ export function parsePngDimensions(
 
 const RECORD_PKG_RE = /^[A-Za-z0-9._-]+$/;
 const RECORD_ACT_RE = /^[A-Za-z0-9._$-]+$/;
-const RESUMED_ACTIVITY_MARKER_RE =
-  /\b(?:topResumedActivity|mResumedActivity|ResumedActivity)\b/;
 
 function extractComponentFromBracedRecord(
   line: string,
@@ -2693,18 +1544,6 @@ export function parseFocusedActivity(dump: string): string | null {
     const match =
       extractComponentFromBracedRecord(rawLine, "ActivityRecord{") ??
       extractComponentFromBracedRecord(rawLine, "AppWindowToken{", false);
-    if (match) return match;
-  }
-
-  for (const rawLine of lines) {
-    if (!/\btopResumedActivity\b/.test(rawLine)) continue;
-    const match = extractComponentFromBracedRecord(rawLine, "ActivityRecord{");
-    if (match) return match;
-  }
-
-  for (const rawLine of lines) {
-    if (!RESUMED_ACTIVITY_MARKER_RE.test(rawLine)) continue;
-    const match = extractComponentFromBracedRecord(rawLine, "ActivityRecord{");
     if (match) return match;
   }
 

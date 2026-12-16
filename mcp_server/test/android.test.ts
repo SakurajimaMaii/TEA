@@ -5,7 +5,7 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import { runWithAbortSignal } from "../src/abort.js";
-import type { ApkVersionInfo } from "../src/config.js";
+import type { ApkVersionInfo } from "../src/device/android-config.js";
 import {
   AndroidConnection,
   AndroidProvider,
@@ -43,7 +43,6 @@ import {
   formatCrashLogFile,
 } from "../src/device/types.js";
 import { errorDetail } from "../src/failure.js";
-import { makeAppList } from "../src/reply.js";
 
 function makeFakeInputProc(): SpawnedInputProcess {
   const ee = new EventEmitter();
@@ -136,21 +135,6 @@ describe("Android adapter parsers and guards", () => {
     ).toBe("com.demo/com.demo.HomeActivity");
     expect(
       parseFocusedActivity(
-        "  mCurrentFocus=Window{111 u0 com.other/.Other}\n  topResumedActivity=ActivityRecord{222 u0 com.demo/.TopAct t9}",
-      ),
-    ).toBe("com.demo/com.demo.TopAct");
-    expect(
-      parseFocusedActivity(
-        "  mResumedActivity: ActivityRecord{333 u0 com.demo/.ResumedAct t4}",
-      ),
-    ).toBe("com.demo/com.demo.ResumedAct");
-    expect(
-      parseFocusedActivity(
-        "  ResumedActivity: ActivityRecord{444 u0 com.demo/.PlainResumed t4}",
-      ),
-    ).toBe("com.demo/com.demo.PlainResumed");
-    expect(
-      parseFocusedActivity(
         "  mCurrentFocus=Window{555 u0 StatusBar}\n  mCurrentFocus=Window{666 u0 PopupWindow:1a2b}\n  mCurrentFocus=Window{777 u0 InputMethod}",
       ),
     ).toBeNull();
@@ -174,9 +158,7 @@ describe("Android adapter parsers and guards", () => {
     for (let i = 1; i < apps.length; i += 1) {
       expect(apps[i - 1]!.appId < apps[i]!.appId).toBe(true);
     }
-    const list = makeAppList(apps);
-    expect(list.total).toBe(list.apps.length);
-    expect(list.apps[0]!.name).toBeNull();
+    expect(apps[0]!.name).toBeNull();
   });
 
   it("parses same-package launcher entries, omits single-entry apps, and validates explicit entry", () => {
@@ -666,31 +648,29 @@ describe("Android adapter parsers and guards", () => {
     const screencapSpy = vi
       .spyOn(provider, "adbScreencap")
       .mockResolvedValue(pngFrame);
-    const respSpy = vi.spyOn(
-      provider as unknown as {
-        response: () => Promise<Response>;
-      },
-      "response",
-    );
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    try {
+      // API < 30 uses adbScreencap directly without calling helper
+      const shot28 = await provider.shot({ serial: "S28", token: "T", port: 41888, sdkInt: 28 });
+      expect(shot28).toEqual(pngFrame);
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(screencapSpy).toHaveBeenCalledTimes(1);
 
-    // API < 30 uses adbScreencap directly without calling helper
-    const shot28 = await provider.shot({ serial: "S28", token: "T", port: 41888, sdkInt: 28 });
-    expect(shot28).toEqual(pngFrame);
-    expect(respSpy).not.toHaveBeenCalled();
-    expect(screencapSpy).toHaveBeenCalledTimes(1);
-
-    // API >= 30 calls helper and fails honestly on 501 screenshot_unsupported without fallback
-    respSpy.mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({ ok: false, error: { code: "screenshot_unsupported", message: "unsupported" } }),
-        { status: 501 },
-      ),
-    );
-    await expect(provider.shot({ serial: "S33", token: "T", port: 41888, sdkInt: 33 })).rejects.toMatchObject({
-      code: "screenshot_unsupported",
-    });
-    expect(respSpy).toHaveBeenCalledTimes(1);
-    expect(screencapSpy).toHaveBeenCalledTimes(1);
+      // API >= 30 calls helper and fails honestly on 501 screenshot_unsupported without fallback
+      fetchSpy.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ ok: false, error: { code: "screenshot_unsupported", message: "unsupported" } }),
+          { status: 501 },
+        ),
+      );
+      await expect(provider.shot({ serial: "S33", token: "T", port: 41888, sdkInt: 33 })).rejects.toMatchObject({
+        code: "screenshot_unsupported",
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(screencapSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      fetchSpy.mockRestore();
+    }
 
     // page runs ONE filtered dumpsys command with zero fallback and returns null when empty
     const pageShellCalls: string[] = [];
@@ -2402,8 +2382,6 @@ describe("Android adapter parsers and guards", () => {
         tunnelState: "connected",
         pairingState: "paired",
         developerModeStatus: "enabled",
-        ddiServicesAvailable: true,
-        transportType: "wired",
       };
       const devicectl = {
         listDevices: vi.fn(async () => [device]),
@@ -2432,6 +2410,49 @@ describe("Android adapter parsers and guards", () => {
       expect((err as Error).message).not.toContain("--ipa");
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("AndroidProvider uses /ping.now_epoch_ms before adb date fallback and batches helper /key count > 1", async () => {
+    const provider = new AndroidProvider("adb");
+    const conn: AndroidConnection = { serial: "SER-EPOCH", token: "TOK", port: 41899, sdkInt: 34 };
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const adbSpy = vi.spyOn(
+      provider as unknown as { adbShellWithTimeout: (s: string, c: string, t: number) => Promise<string> },
+      "adbShellWithTimeout",
+    );
+
+    try {
+      // 1. deviceEpochMs reads /ping.now_epoch_ms without calling adb shell date
+      fetchSpy.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ ok: true, tokenSet: true, sdk_int: 34, now_epoch_ms: 1730000123456 }),
+          { status: 200 },
+        ),
+      );
+      expect(await provider.deviceEpochMs(conn)).toBe(1730000123456);
+      expect(adbSpy).not.toHaveBeenCalled();
+
+      // 2. Falls back to adb shell date when /ping omits now_epoch_ms
+      fetchSpy.mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: true, tokenSet: true, sdk_int: 34 }), { status: 200 }),
+      );
+      adbSpy.mockResolvedValueOnce("1730000200.456\n");
+      expect(await provider.deviceEpochMs(conn)).toBe(1730000200456);
+      expect(adbSpy).toHaveBeenCalledWith("SER-EPOCH", "date +%s.%3N", 3);
+
+      // 3. pressKey("back", 3) sends single /key request with { key: "back", count: 3 }
+      fetchSpy.mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: true, detail: "key back x3" }), { status: 200 }),
+      );
+      const detail = await provider.pressKey(conn, "back", 3);
+      expect(detail).toBe("key back x3");
+      const lastCall = fetchSpy.mock.calls[fetchSpy.mock.calls.length - 1]!;
+      expect(lastCall[0]).toBe("http://127.0.0.1:41899/key");
+      expect(JSON.parse(String((lastCall[1] as RequestInit).body))).toEqual({ key: "back", count: 3 });
+    } finally {
+      fetchSpy.mockRestore();
+      adbSpy.mockRestore();
     }
   });
 });

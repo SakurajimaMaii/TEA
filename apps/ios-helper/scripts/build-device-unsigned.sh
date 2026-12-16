@@ -50,15 +50,15 @@ SHA_PATH="${IPA_PATH}.sha256"
 
 if [[ "${FORCE_REBUILD}" -eq 0 && -f "${IPA_PATH}" && -f "${SHA_PATH}" ]]; then
   newer_sources="$(find \
-    "${IOS_HELPER_DIR}/Host" \
     "${IOS_HELPER_DIR}/Runner" \
     "${IOS_HELPER_DIR}/Packages/TeaIosCore/Sources" \
     "${IOS_HELPER_DIR}/Packages/TeaIosCore/Package.swift" \
     "${IOS_HELPER_DIR}/TeaHelper.xcodeproj/project.pbxproj" \
     "${IOS_HELPER_DIR}/TeaHelper.xcodeproj/xcshareddata/xcschemes/TeaHelperUITests.xcscheme" \
     "${IOS_HELPER_DIR}/scripts/ensure-wda.sh" \
+    "${IOS_HELPER_DIR}/scripts/localize-runner.sh" \
     "${IOS_HELPER_DIR}/scripts/build-device-unsigned.sh" \
-    -type f \( -name '*.swift' -o -name '*.h' -o -name '*.m' -o -name '*.plist' -o -name '*.pbxproj' -o -name '*.xcscheme' -o -name '*.sh' \) \
+    -type f \( -name '*.swift' -o -name '*.h' -o -name '*.m' -o -name '*.plist' -o -name '*.pbxproj' -o -name '*.xcscheme' -o -name '*.sh' -o -name '*.strings' \) \
     -newer "${IPA_PATH}" -print -quit 2>/dev/null || true)"
   if [[ -z "${newer_sources}" ]] && (cd "${OUTPUT_DIR}" && shasum -a 256 -c "${SHA_PATH}" >/dev/null 2>&1); then
     echo "Using existing unsigned device IPA: ${IPA_PATH}"
@@ -118,6 +118,8 @@ rm -rf \
 find "${APP_STAGE}" -name "_CodeSignature" -exec rm -rf {} +
 find "${APP_STAGE}" -name "*.dSYM" -exec rm -rf {} +
 
+"${SCRIPT_DIR}/localize-runner.sh" "${APP_STAGE}"
+
 # Integrity assertions
 RUNNER_BIN="${APP_STAGE}/TeaHelperUITests-Runner"
 XCTEST_DIR="${APP_STAGE}/PlugIns/TeaHelperUITests.xctest"
@@ -126,22 +128,20 @@ XCTEST_PLIST="${XCTEST_DIR}/Info.plist"
 WDA_FW="${XCTEST_DIR}/Frameworks/WebDriverAgentLib.framework"
 WDA_BIN="${WDA_FW}/WebDriverAgentLib"
 
-if [[ ! -f "${RUNNER_BIN}" ]]; then
-  echo "error: missing runner binary at ${RUNNER_BIN}" >&2
-  exit 1
-fi
-if [[ ! -f "${XCTEST_BIN}" ]]; then
-  echo "error: missing xctest binary at ${XCTEST_BIN}" >&2
-  exit 1
-fi
-if [[ ! -f "${XCTEST_PLIST}" ]]; then
-  echo "error: missing xctest Info.plist at ${XCTEST_PLIST}" >&2
-  exit 1
-fi
-if [[ ! -f "${WDA_BIN}" ]]; then
-  echo "error: missing embedded WebDriverAgentLib.framework binary at ${WDA_BIN}" >&2
-  exit 1
-fi
+for req_file in \
+  "${RUNNER_BIN}" \
+  "${APP_STAGE}/Info.plist" \
+  "${APP_STAGE}/en.lproj/InfoPlist.strings" \
+  "${APP_STAGE}/zh-Hans.lproj/InfoPlist.strings" \
+  "${APP_STAGE}/zh-Hant.lproj/InfoPlist.strings" \
+  "${XCTEST_BIN}" \
+  "${XCTEST_PLIST}" \
+  "${WDA_BIN}"; do
+  if [[ ! -f "${req_file}" ]]; then
+    echo "error: missing required artifact at ${req_file}" >&2
+    exit 1
+  fi
+done
 
 for bin in "${RUNNER_BIN}" "${XCTEST_BIN}" "${WDA_BIN}"; do
   lipo_info="$(lipo -info "${bin}")"

@@ -11,9 +11,9 @@ import {
   formatDurationSec,
   formatRunTimelineEntry,
   formatTimelineDelta,
-  resolveTimelineAnchorMs,
   sortRunTimelineEntries,
 } from "../timeline.js";
+import { isScreenshotHandleValue } from "../vision.js";
 import { transpileUserCode, TranspileError } from "./transpile.js";
 import { WORKER_SOURCE } from "./worker-source.js";
 
@@ -87,25 +87,6 @@ function formatWorkerError(error: { name: string; message: string; code?: string
     return `${cleanName}: ${cleanMsg}`;
   }
   return cleanMsg;
-}
-
-function isScreenshotWire(
-  val: unknown,
-): val is {
-  __teaImageId: string;
-  __teaRelPath?: string;
-  width: number;
-  height: number;
-  format: string;
-  savedPath?: string;
-} {
-  return (
-    val !== null &&
-    typeof val === "object" &&
-    !Array.isArray(val) &&
-    typeof (val as { __teaImageId?: unknown }).__teaImageId === "string" &&
-    ((val as { __teaImageId: string }).__teaImageId).trim().length > 0
-  );
 }
 
 function cancelledRunResult(message: string): ToolCallResult {
@@ -378,7 +359,7 @@ export class ReplManager {
       const value = await this.kernel.invoke(req.method, req.args);
       if (child.connected) {
         try {
-          if (isScreenshotWire(value)) {
+          if (isScreenshotHandleValue(value)) {
             const { __teaImageId, __teaRelPath, ...publicFields } = value;
             child.send(
               {
@@ -512,28 +493,29 @@ export class ReplManager {
         ),
       );
       startedChild = child;
-      if (this.resetGeneration !== myGen) {
+      const abortPreDispatch = async (err: Error, markCleared: boolean): Promise<never> => {
         cancelled = true;
         replState = "cleared";
-        const resetErr = DeviceError.timeout(
-          `REPL execution was aborted by tea_reset (${req.description}).`,
-        );
-        scope.abort(resetErr);
-        await this.killWorker(child);
-        throw resetErr;
-      }
-      if (signal?.aborted) {
-        cancelled = true;
-        replState = "cleared";
-        if (this.resetGeneration === myGen) {
+        if (markCleared && this.resetGeneration === myGen) {
           this.stateClearedSinceLastRun = true;
         }
-        const cancelErr = DeviceError.timeout(
-          `tea_run_code cancelled (${req.description}); worker terminated and REPL state cleared.`,
-        );
-        scope.abort(cancelErr);
+        scope.abort(err);
         await this.killWorker(child);
-        throw cancelErr;
+        throw err;
+      };
+      if (this.resetGeneration !== myGen) {
+        await abortPreDispatch(
+          DeviceError.timeout(`REPL execution was aborted by tea_reset (${req.description}).`),
+          false,
+        );
+      }
+      if (signal?.aborted) {
+        await abortPreDispatch(
+          DeviceError.timeout(
+            `tea_run_code cancelled (${req.description}); worker terminated and REPL state cleared.`,
+          ),
+          true,
+        );
       }
       const runId = this.nextRunId++;
 
@@ -557,39 +539,36 @@ export class ReplManager {
           replState = "cleared";
           reject(err);
         };
-        const onCancel = () => {
-          cancelled = true;
+        const abortActiveWorker = (err: Error, wasCancelled: boolean) => {
           replState = "cleared";
           if (this.resetGeneration === myGen) {
             this.stateClearedSinceLastRun = true;
           }
-          const cancelErr = DeviceError.timeout(
-            `tea_run_code cancelled (${req.description}); worker terminated and REPL state cleared.`,
-          );
-          scope.abort(cancelErr);
+          scope.abort(err);
           if (this.activeRun && this.activeRun.runId === runId) {
             this.activeRun = null;
           }
           void this.killWorker(child).finally(() => {
-            settleReject(cancelErr, true);
+            settleReject(err, wasCancelled);
           });
+        };
+        const onCancel = () => {
+          cancelled = true;
+          abortActiveWorker(
+            DeviceError.timeout(
+              `tea_run_code cancelled (${req.description}); worker terminated and REPL state cleared.`,
+            ),
+            true,
+          );
         };
         const timer = setTimeout(() => {
           timedOut = true;
-          replState = "cleared";
-          if (this.resetGeneration === myGen) {
-            this.stateClearedSinceLastRun = true;
-          }
-          const timeoutErr = DeviceError.timeout(
-            `tea_run_code timed out after ${timeoutMs}ms (${req.description}); worker terminated and REPL state cleared.`,
+          abortActiveWorker(
+            DeviceError.timeout(
+              `tea_run_code timed out after ${timeoutMs}ms (${req.description}); worker terminated and REPL state cleared.`,
+            ),
+            false,
           );
-          scope.abort(timeoutErr);
-          if (this.activeRun && this.activeRun.runId === runId) {
-            this.activeRun = null;
-          }
-          void this.killWorker(child).finally(() => {
-            settleReject(timeoutErr, false);
-          });
         }, timeoutMs);
 
         if (signal?.aborted) {
@@ -612,16 +591,7 @@ export class ReplManager {
             sendErr instanceof Error
               ? sendErr
               : new Error(`Failed to dispatch run to REPL worker: ${String(sendErr)}`);
-          if (this.resetGeneration === myGen) {
-            this.stateClearedSinceLastRun = true;
-          }
-          scope.abort(err);
-          if (this.activeRun && this.activeRun.runId === runId) {
-            this.activeRun = null;
-          }
-          void this.killWorker(child).finally(() => {
-            settleReject(err, false);
-          });
+          abortActiveWorker(err, false);
         };
 
         if (!child.connected) {
@@ -723,9 +693,8 @@ export class ReplManager {
     const durationMs = Date.now() - startedAt;
     const reminders = this.collectReminders(scope, replState, priorStateCleared);
 
-    const clockOffsetMs = scope.session ? scope.session.clockOffsetMs : 0;
     const toDeviceEpoch = (hostMs: number): number =>
-      scope.session ? Math.max(0, Math.round(hostMs + clockOffsetMs)) : hostMs;
+      scope.session ? scope.session.toDeviceEpochMs(hostMs) : hostMs;
 
     const entries: RunTimelineEntry[] = [];
     for (const call of scope.calls) {
@@ -771,7 +740,7 @@ export class ReplManager {
     });
 
     const sorted = collapseRunTimelineEntries(sortRunTimelineEntries(entries));
-    const anchorMs = resolveTimelineAnchorMs(sorted, toDeviceEpoch(scope.runStartHostMs));
+    const anchorMs = toDeviceEpoch(scope.runStartHostMs);
 
     const shotSession =
       scope.session && !scope.session.closed

@@ -108,16 +108,23 @@ class HelperProtocolWireTest {
             HelperJson.encodeToString(PingResponse.serializer(), PingResponse(tokenSet = true, sdkInt = 28)),
         )
         assertEquals(
-            """{"ok":true,"service":"tea-helper","tokenSet":true,"sdk_int":34,"width":2400,"height":1080,"rotation":90}""",
+            """{"ok":true,"service":"tea-helper","tokenSet":true,"sdk_int":34,"now_epoch_ms":1700000000123,"width":2400,"height":1080,"rotation":90}""",
             HelperJson.encodeToString(
                 PingResponse.serializer(),
-                PingResponse(tokenSet = true, sdkInt = 34, width = 2400, height = 1080, rotation = 90),
+                PingResponse(
+                    tokenSet = true,
+                    sdkInt = 34,
+                    nowEpochMs = 1_700_000_000_123L,
+                    width = 2400,
+                    height = 1080,
+                    rotation = 90,
+                ),
             ),
         )
     }
 
     @Test
-    fun `find_elements decodes visible_only defaulting false and action_boundary round-trips`() {
+    fun `find_elements decodes visible_only defaulting false`() {
         val defaultFind = HelperJson.decodeFromString(
             HelperCommand.FindElements.serializer(),
             """{"selector":{"text":"Feed"}}""",
@@ -130,16 +137,6 @@ class HelperProtocolWireTest {
         )
         assertTrue(visibleFind.visibleOnly)
         assertEquals(1, visibleFind.limit)
-
-        val encodedBoundary = HelperJson.encodeToString(
-            HelperCommand.serializer(),
-            HelperCommand.MarkActionBoundary,
-        )
-        assertEquals("""{"type":"action_boundary"}""", encodedBoundary)
-        assertEquals(
-            HelperCommand.MarkActionBoundary,
-            HelperJson.decodeFromString(HelperCommand.serializer(), encodedBoundary),
-        )
     }
 
     @Test
@@ -239,11 +236,13 @@ class HelperProtocolWireTest {
     }
 
     @Test
-    fun `key decodes wire names and rejects enter or backspace`() {
-        assertEquals(
-            KeyName.BACK,
-            HelperJson.decodeFromString(HelperCommand.KeyPress.serializer(), """{"key":"back"}""").key,
-        )
+    fun `key decodes wire names and optional count and rejects enter or backspace`() {
+        val back = HelperJson.decodeFromString(HelperCommand.KeyPress.serializer(), """{"key":"back"}""")
+        assertEquals(KeyName.BACK, back.key)
+        assertEquals(1, back.count)
+        val multiBack = HelperJson.decodeFromString(HelperCommand.KeyPress.serializer(), """{"key":"back","count":3}""")
+        assertEquals(KeyName.BACK, multiBack.key)
+        assertEquals(3, multiBack.count)
         assertEquals(
             KeyName.HOME,
             HelperJson.decodeFromString(HelperCommand.KeyPress.serializer(), """{"key":"home"}""").key,
@@ -258,15 +257,7 @@ class HelperProtocolWireTest {
     }
 
     @Test
-    fun `screenshot command uses quality only and click_element omits default timeout_ms`() {
-        assertEquals(
-            HelperCommand.Screenshot(quality = 82),
-            HelperJson.decodeFromString(HelperCommand.Screenshot.serializer(), """{}"""),
-        )
-        assertEquals(
-            HelperCommand.Screenshot(quality = 70),
-            HelperJson.decodeFromString(HelperCommand.Screenshot.serializer(), """{"quality":70}"""),
-        )
+    fun `click_element and long_press_element omit default timeout_ms`() {
         val click = HelperJson.decodeFromString(
             HelperCommand.ClickElement.serializer(),
             """{"selector":{"text":"OK"}}""",

@@ -1,7 +1,19 @@
-import type { Frame } from "../observation.js";
 import type { PressKey } from "../params.js";
 import type { AppInfo } from "../reply.js";
 import { TimelineEvent } from "../timeline.js";
+
+export interface FrameMeta {
+  width: number;
+  height: number;
+  format: string;
+}
+
+export interface Frame {
+  bytes: Buffer;
+  meta: FrameMeta;
+}
+
+export const HOLD_MS = 700;
 
 export const TARGET_PLATFORMS = ["android", "ios-simulator", "ios-device"] as const;
 export type TargetPlatform = (typeof TARGET_PLATFORMS)[number];
@@ -17,6 +29,28 @@ export function isIosPlatform(
   platform: TargetPlatform | OsFamily | null | undefined,
 ): boolean {
   return platform === "ios" || platform === "ios-simulator" || platform === "ios-device";
+}
+
+export function foregroundHeader(
+  platform: TargetPlatform,
+  value: string | null | undefined,
+): string {
+  const label = isIosPlatform(platform) ? "app" : "page";
+  return `${label}: ${value && value.length > 0 ? value : "null"}`;
+}
+
+export function foregroundField(
+  platform: TargetPlatform,
+  value: string | null,
+): { app: string | null } | { page: string | null } {
+  return isIosPlatform(platform) ? { app: value } : { page: value };
+}
+
+export function currentForegroundField(
+  platform: TargetPlatform,
+  value: string | null,
+): { currentApp: string | null } | { currentPage: string | null } {
+  return isIosPlatform(platform) ? { currentApp: value } : { currentPage: value };
 }
 
 export function normalizeOsFamily(raw: string | null | undefined): OsFamily | null {
@@ -308,15 +342,6 @@ export interface TreeCaptureResult {
   page?: string | null;
 }
 
-export type TreeResult = string | TreeCaptureResult;
-
-export function normalizeTreeResult(result: TreeResult): TreeCaptureResult {
-  if (typeof result === "string") {
-    return { tree: result };
-  }
-  return result;
-}
-
 export interface DeviceProvider {
   readonly platform: TargetPlatform;
   capabilities(): PlatformCapabilities;
@@ -338,7 +363,7 @@ export interface DeviceProvider {
     c: Connection,
     targetAppId?: string | null,
   ): Promise<AccessibilityReadinessResult>;
-  tree(c: Connection, system?: boolean): Promise<TreeResult>;
+  tree(c: Connection, system?: boolean): Promise<TreeCaptureResult>;
   shot(c: Connection): Promise<Frame>;
   apps(c: Connection, includeSystemApps: boolean): Promise<AppInfo[]>;
   launch(c: Connection, appId: string, entry?: string): Promise<string>;
@@ -352,8 +377,6 @@ export interface DeviceProvider {
     body: { text: string; match_mode: string; timeout_ms: number },
   ): Promise<TransientWaitResult>;
   uiSignals(c: Connection): Promise<UiSignals>;
-  /** Drains any locally buffered UI signals (0ms, no device RPC) when remote `/state` is skipped. */
-  drainBufferedUiSignals?(c: Connection): UiSignals | null;
   pollCrashes(
     c: Connection,
     sinceEpochMs: number,
@@ -369,13 +392,4 @@ export interface DeviceProvider {
 
 export function basePackageName(procOrPkg: string): string {
   return (procOrPkg.split("/")[0] ?? procOrPkg).split(":")[0]!.trim();
-}
-
-export function pkgMatchesTracked(
-  procOrPkg: string,
-  tracked: ReadonlySet<string>,
-): boolean {
-  if (tracked.size === 0) return true;
-  const base = basePackageName(procOrPkg);
-  return tracked.has(base);
 }

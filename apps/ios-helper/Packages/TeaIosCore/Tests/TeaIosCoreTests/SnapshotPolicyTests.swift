@@ -95,6 +95,18 @@ final class SnapshotPolicyTests: XCTestCase {
             ),
             .timeout
         )
+        XCTAssertEqual(
+            SnapshotPolicy.classifySnapshotError(
+                descriptions: ["Operation failed due to generic timeout"]
+            ),
+            .timeout
+        )
+        XCTAssertEqual(
+            SnapshotPolicy.classifySnapshotError(
+                descriptions: ["Application com.demo.app did not confirm its main run loop is responsive."]
+            ),
+            .timeout
+        )
 
         // Structured bridge timeout flag via userInfo (single source of truth, zero magic ints).
         let bridgeTimeout = NSError(
@@ -167,6 +179,18 @@ final class SnapshotPolicyTests: XCTestCase {
         XCTAssertTrue(appTimeout.contains("main thread may be busy"))
         XCTAssertTrue(appTimeout.hasSuffix("(kAXErrorIPCTimeout)."))
 
+        let appLongElapsedTimeout = SnapshotPolicy.formatSnapshotErrorMessage(
+            role: .app,
+            bundleId: "com.demo.app",
+            kind: .timeout,
+            timeoutSec: 4.0,
+            elapsedSec: 8.46,
+            errorName: "kAXErrorIPCTimeout"
+        )
+        XCTAssertTrue(appLongElapsedTimeout.contains("after 8.5s (per-IPC limit 4.0s)"))
+        XCTAssertFalse(appLongElapsedTimeout.contains("within 4.0s"))
+        XCTAssertTrue(appLongElapsedTimeout.hasSuffix("(kAXErrorIPCTimeout)."))
+
         let sbTimeout = SnapshotPolicy.formatSnapshotErrorMessage(
             role: .springBoard,
             bundleId: "com.apple.springboard",
@@ -176,15 +200,6 @@ final class SnapshotPolicyTests: XCTestCase {
         )
         XCTAssertTrue(sbTimeout.contains("System overlay (SpringBoard)"))
         XCTAssertTrue(sbTimeout.hasSuffix("(SpringBoardTimeout)."))
-
-        let alertGone = SnapshotPolicy.formatSnapshotErrorMessage(
-            role: .externalSystemAlert,
-            bundleId: "com.apple.ContactsUI.LimitedAccessPromptView",
-            kind: .internalError,
-            errorName: "ElementNotActive"
-        )
-        XCTAssertTrue(alertGone.contains("dismissed or exited"))
-        XCTAssertTrue(alertGone.hasSuffix("(ElementNotActive)."))
 
         let nestedAxErr = NSError(
             domain: "OuterDomain",

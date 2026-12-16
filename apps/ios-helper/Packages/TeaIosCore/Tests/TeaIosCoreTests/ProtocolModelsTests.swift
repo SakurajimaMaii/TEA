@@ -65,7 +65,7 @@ final class ProtocolModelsTests: XCTestCase {
         let urlReq = OpenUrlRequest(url: "https://example.com/path?a=1")
         XCTAssertEqual(try decoder.decode(OpenUrlRequest.self, from: try encoder.encode(urlReq)), urlReq)
 
-        let termReq = TerminateAppRequest(appId: "com.apple.Preferences")
+        let termReq = TerminateAppRequest(app_id: "com.apple.Preferences")
         let termEncoded = try encoder.encode(termReq)
         let termJson = String(data: termEncoded, encoding: .utf8) ?? ""
         XCTAssertTrue(termJson.contains("\"app_id\":\"com.apple.Preferences\""), "Expected app_id wire key: \(termJson)")
@@ -79,7 +79,7 @@ final class ProtocolModelsTests: XCTestCase {
             height_pt: 852,
             scale: 3,
             rotation: 0,
-            nowEpochMs: 1_700_000_999_123
+            now_epoch_ms: 1_700_000_999_123
         )
         let pingEncoded = try encoder.encode(pingWithEpoch)
         let pingJson = String(data: pingEncoded, encoding: .utf8) ?? ""
@@ -91,10 +91,10 @@ final class ProtocolModelsTests: XCTestCase {
             height_pt: 852,
             scale: 3,
             rotation: nil,
-            nowEpochMs: nil
+            now_epoch_ms: nil
         )
         let pingNoEpochJson = String(data: try encoder.encode(pingWithoutEpoch), encoding: .utf8) ?? ""
-        XCTAssertFalse(pingNoEpochJson.contains("now_epoch_ms"), "nil nowEpochMs must be omitted: \(pingNoEpochJson)")
+        XCTAssertFalse(pingNoEpochJson.contains("now_epoch_ms"), "nil now_epoch_ms must be omitted: \(pingNoEpochJson)")
 
         let unlockedState = StateResponse(
             ok: true,
@@ -242,62 +242,51 @@ final class ProtocolModelsTests: XCTestCase {
         XCTAssertTrue(notReadyJson.contains("\"detail\":\"Waiting for com.example.demo"), "Expected detail: \(notReadyJson)")
         XCTAssertEqual(try decoder.decode(AccessibilityReadinessResponse.self, from: notReadyData), notReadyNilApp)
 
-        let clickValid = ClickElementRequest(
+        let clickValid = ElementActionRequest(
             selector: ElementSelector(text: "Login"),
             timeout_ms: 500
         )
-        XCTAssertEqual(try decoder.decode(ClickElementRequest.self, from: try encoder.encode(clickValid)), clickValid)
+        XCTAssertEqual(try decoder.decode(ElementActionRequest.self, from: try encoder.encode(clickValid)), clickValid)
+        XCTAssertNoThrow(try clickValid.validateTarget())
 
-        let longPressValid = LongPressElementRequest(
+        let longPressValid = ElementActionRequest(
             selector: ElementSelector(text: "Search"),
             duration_ms: 700,
             timeout_ms: 500
         )
-        XCTAssertEqual(try decoder.decode(LongPressElementRequest.self, from: try encoder.encode(longPressValid)), longPressValid)
+        XCTAssertEqual(try decoder.decode(ElementActionRequest.self, from: try encoder.encode(longPressValid)), longPressValid)
+        XCTAssertNoThrow(try longPressValid.validateTarget())
 
-        // Action & ref-resolution routes must reject legacy target_app with .invalidArgument.
-        XCTAssertThrowsError(
-            try decoder.decode(
-                ClickElementRequest.self,
-                from: Data(#"{"selector":{"text":"Login"},"target_app":"com.example.demo"}"#.utf8)
-            )
-        ) { error in
+        // Standard Codable decoding ignores unknown keys (parity with Android ignoreUnknownKeys=true),
+        // while semantic validation rejects missing or mutually exclusive ref/selector.
+        let withExtraKey = try decoder.decode(
+            ElementActionRequest.self,
+            from: Data(#"{"selector":{"text":"Login"},"extra_ignored":true}"#.utf8)
+        )
+        XCTAssertEqual(withExtraKey.selector?.text, "Login")
+        XCTAssertNoThrow(try withExtraKey.validateTarget())
+
+        let emptyTarget = try decoder.decode(ElementActionRequest.self, from: Data(#"{}"#.utf8))
+        XCTAssertThrowsError(try emptyTarget.validateTarget()) { error in
             XCTAssertEqual((error as? HelperCommandError)?.code, .invalidArgument)
         }
-        XCTAssertThrowsError(
-            try decoder.decode(
-                LongPressElementRequest.self,
-                from: Data(#"{"selector":{"text":"Search"},"duration_ms":700,"target_app":"com.example.demo"}"#.utf8)
-            )
-        ) { error in
+        let bothTarget = try decoder.decode(
+            ElementActionRequest.self,
+            from: Data(#"{"ref":"@e1","selector":{"text":"Login"}}"#.utf8)
+        )
+        XCTAssertThrowsError(try bothTarget.validateTarget()) { error in
             XCTAssertEqual((error as? HelperCommandError)?.code, .invalidArgument)
         }
-        XCTAssertThrowsError(
-            try decoder.decode(
-                ResolveRefRequest.self,
-                from: Data(#"{"ref":"@e1","target_app":"com.example.demo"}"#.utf8)
-            )
-        ) { error in
+        let refWithSystemUi = try decoder.decode(
+            ElementActionRequest.self,
+            from: Data(#"{"ref":"@e1","include_system_ui":true}"#.utf8)
+        )
+        XCTAssertThrowsError(try refWithSystemUi.validateTarget()) { error in
             XCTAssertEqual((error as? HelperCommandError)?.code, .invalidArgument)
         }
 
         let textOnly = SetTextRequest(text: "1234")
         XCTAssertEqual(try decoder.decode(SetTextRequest.self, from: try encoder.encode(textOnly)), textOnly)
-
-        for legacyPayload in [
-            #"{"text":"abc","append":true}"#,
-            #"{"text":"abc","target":{"text":"Email"}}"#,
-            #"{"text":"abc","timeout_ms":500}"#,
-            #"{"text":"abc","include_system_ui":true}"#,
-            #"{"text":"abc","target_app":"com.example.demo"}"#,
-        ] {
-            XCTAssertThrowsError(
-                try decoder.decode(SetTextRequest.self, from: Data(legacyPayload.utf8))
-            ) { error in
-                let cmdErr = error as? HelperCommandError
-                XCTAssertEqual(cmdErr?.code, .invalidArgument, "Expected invalid_argument for \(legacyPayload)")
-            }
-        }
     }
 
     func testHelperErrorCodeHttpStatusCodeMappingIsExhaustiveAndNon200Non404() {

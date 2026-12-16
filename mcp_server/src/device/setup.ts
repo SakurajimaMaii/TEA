@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { apkVersionInfo, resolveAdb, resolveApk } from "../config.js";
+import { apkVersionInfo, resolveAdb, resolveApk } from "./android-config.js";
 import {
   HELPER_PKG,
   isAndroidApkVersionMismatch,
@@ -11,36 +11,35 @@ import {
   parseDumpsysPackageVersion,
   selectAndroidDevice,
 } from "./android.js";
-import { DevicectlClient, type PhysicalIosDevice } from "./ios/device/devicectl.js";
 import {
   UNSIGNED_IPA_FILENAME,
+  assertPhysicalDeviceReady,
   locateUnsignedDeviceIpa,
-} from "./ios/device/device-provider.js";
-import {
-  ensureResignedDeviceRunner,
-  normalizeIosUdid,
-} from "./ios/device/resigner.js";
-import {
-  type ExecFileOptions,
-  type ExecFileResult,
-  asTextOutput,
-  defaultExecFile,
-  execFailureDetail,
-} from "./ios/process.js";
+  parseBootedSimulators,
+  selectBootedSimulator,
+  selectPhysicalDevice,
+} from "./ios/index.js";
+import { DevicectlClient } from "./ios/device/devicectl.js";
+import { ensureResignedDeviceRunner } from "./ios/device/resigner.js";
 import {
   downloadAndExtractSimulatorRelease,
   resolvePrebuiltSimulatorReleaseDir,
 } from "./ios/release-assets.js";
 import {
   type ReadySimulatorBuild,
-  SIMULATOR_HOST_BUNDLE_ID,
   SIMULATOR_RUNNER_BUNDLE_ID,
   type SimulatorBuildDeps,
   findCachedXctestrun,
   resolveHelperRootDir,
   resolveSimulatorCacheDir,
 } from "./ios/simulator-build.js";
-import { type BootedSimulator, parseBootedSimulators } from "./ios/simulator-provider.js";
+import {
+  type ExecFileFn,
+  type FsOps,
+  asTextOutput,
+  defaultExecFile,
+  execFailureDetail,
+} from "./process.js";
 import { DeviceError, type TargetPlatform } from "./types.js";
 
 export interface HelperSetupOptions {
@@ -73,12 +72,8 @@ export interface StreamingCommandResult {
   output: string;
 }
 
-export interface HelperSetupDeps {
-  execFile: (
-    file: string,
-    args: readonly string[],
-    opts?: ExecFileOptions,
-  ) => Promise<ExecFileResult>;
+export interface HelperSetupDeps extends FsOps {
+  execFile: ExecFileFn;
   runStreaming: (
     command: string,
     args: readonly string[],
@@ -88,13 +83,6 @@ export interface HelperSetupDeps {
   resignRunner: typeof ensureResignedDeviceRunner;
   downloadSimulatorRelease: typeof downloadAndExtractSimulatorRelease;
   fetch?: typeof globalThis.fetch;
-  readDir: (dirPath: string) => Promise<string[]>;
-  readFile: (filePath: string, encoding?: BufferEncoding) => Promise<string | Buffer>;
-  stat: (filePath: string) => Promise<{
-    isFile(): boolean;
-    isDirectory(): boolean;
-    mtimeMs: number;
-  }>;
   exists: (filePath: string) => boolean;
   homeDir: () => string;
   cwd: () => string;
@@ -124,13 +112,7 @@ export function defaultRunStreaming(
     child.stdout?.on("data", (chunk: Buffer) => onData(chunk, process.stdout));
     child.stderr?.on("data", (chunk: Buffer) => onData(chunk, process.stderr));
     child.once("error", reject);
-    child.once("close", (code) => {
-      resolve({
-        success: code === 0,
-        code,
-        output,
-      });
-    });
+    child.once("close", (code) => resolve({ success: code === 0, code, output }));
   });
 }
 
@@ -170,88 +152,6 @@ function createLogger(
   };
 }
 
-function selectBootedSimulator(
-  booted: BootedSimulator[],
-  requested?: string | null,
-): BootedSimulator {
-  if (booted.length === 0) {
-    throw DeviceError.unreachable(
-      "No booted iOS Simulator found. Boot a simulator first (TEA never auto-boots simulators).",
-    );
-  }
-  const trimmed = requested?.trim() || null;
-  if (trimmed) {
-    const hit = booted.find((s) => s.udid === trimmed);
-    if (!hit) {
-      const candidates = booted.map((s) => `${s.name} (${s.udid})`).join(", ");
-      throw DeviceError.failure(
-        "invalid_argument",
-        `Requested iOS Simulator ${JSON.stringify(trimmed)} is not booted. Booted simulators: ${candidates}.`,
-      );
-    }
-    return hit;
-  }
-  if (booted.length === 1) {
-    return booted[0]!;
-  }
-  const candidates = booted.map((s) => `${s.name} (${s.udid})`).join(", ");
-  throw DeviceError.failure(
-    "invalid_argument",
-    `Expected 1 booted iOS Simulator; found ${booted.length}. Pass --device <UDID>: ${candidates}.`,
-  );
-}
-
-function selectPhysicalDevice(
-  devices: PhysicalIosDevice[],
-  requested?: string | null,
-): PhysicalIosDevice {
-  if (devices.length === 0) {
-    throw DeviceError.unreachable(
-      "No physical iOS device found via xcrun devicectl. Connect an iOS device via USB, unlock it, and trust this Mac.",
-    );
-  }
-  const trimmed = requested?.trim() || null;
-  if (trimmed) {
-    const norm = normalizeIosUdid(trimmed);
-    const hit = devices.find(
-      (d) =>
-        normalizeIosUdid(d.udid) === norm ||
-        d.identifier.toLowerCase() === trimmed.toLowerCase(),
-    );
-    if (!hit) {
-      const candidates = devices
-        .map((d) => `${d.name} (udid=${d.udid}, id=${d.identifier}, tunnel=${d.tunnelState})`)
-        .join(", ");
-      throw DeviceError.failure(
-        "invalid_argument",
-        `Requested physical iOS device ${JSON.stringify(trimmed)} was not found. Known devices: ${candidates}.`,
-      );
-    }
-    return hit;
-  }
-  const connected = devices.filter((d) => d.tunnelState.toLowerCase() === "connected");
-  if (connected.length === 1) {
-    return connected[0]!;
-  }
-  if (connected.length > 1) {
-    const candidates = connected.map((d) => `${d.name} (${d.udid})`).join(", ");
-    throw DeviceError.failure(
-      "invalid_argument",
-      `Expected 1 connected physical iOS device; found ${connected.length}. Pass --device <UDID>: ${candidates}.`,
-    );
-  }
-  if (devices.length === 1) {
-    return devices[0]!;
-  }
-  const candidates = devices
-    .map((d) => `${d.name} (${d.udid}, tunnel=${d.tunnelState})`)
-    .join(", ");
-  throw DeviceError.failure(
-    "invalid_argument",
-    `Expected 1 connected physical iOS device; found ${devices.length} with none connected. Pass --device <UDID>: ${candidates}.`,
-  );
-}
-
 export async function setupAndroidHelper(
   opts: Omit<HelperSetupOptions, "platform">,
   depOverrides?: Partial<HelperSetupDeps>,
@@ -267,8 +167,11 @@ export async function setupAndroidHelper(
       `Failed to list Android devices: ${execFailureDetail(devicesRes, "adb devices failed")}`,
     );
   }
-  const devices = parseAdbDevicesList(asTextOutput(devicesRes.stdout));
-  const serial = selectAndroidDevice(devices, opts.device, "Pass --device <serial>");
+  const serial = selectAndroidDevice(
+    parseAdbDevicesList(asTextOutput(devicesRes.stdout)),
+    opts.device,
+    "Pass --device <serial>",
+  );
   log(`      Selected device: ${serial}`);
 
   log(`[2/4] Locating Android helper APK...`);
@@ -311,9 +214,7 @@ export async function setupAndroidHelper(
       ["-s", serial, "shell", "dumpsys", "package", HELPER_PKG],
       { timeout: 15_000 },
     );
-    if (dumpOut.success) {
-      installedVer = parseDumpsysPackageVersion(asTextOutput(dumpOut.stdout));
-    }
+    if (dumpOut.success) installedVer = parseDumpsysPackageVersion(asTextOutput(dumpOut.stdout));
   }
 
   const explicitApk = Boolean(opts.apkPath?.trim());
@@ -322,8 +223,13 @@ export async function setupAndroidHelper(
     localVer !== null &&
     ((installedVer.versionCode !== null && localVer.versionCode !== null) ||
       (installedVer.versionName !== null && localVer.versionName !== null));
-  const mismatch = isAndroidApkVersionMismatch(installedVer, localVer);
-  if (installed && !explicitApk && versionsComparable && !mismatch && !opts.force) {
+  if (
+    installed &&
+    !explicitApk &&
+    versionsComparable &&
+    !isAndroidApkVersionMismatch(installedVer, localVer) &&
+    !opts.force
+  ) {
     log(
       `[4/4] Helper ${HELPER_PKG} is already installed and up to date on ${serial}. Pass --force to reinstall.`,
     );
@@ -378,42 +284,28 @@ export async function setupAndroidHelper(
   };
 }
 
-async function findSimulatorAppBundles(
-  deps: Pick<HelperSetupDeps, "readDir" | "stat">,
+async function findSimulatorRunnerApp(
+  deps: Pick<FsOps, "readDir">,
   productsDir: string,
-): Promise<{ hostAppPath: string | null; runnerAppPath: string | null }> {
-  let entries: string[];
-  try {
-    entries = await deps.readDir(productsDir);
-  } catch {
-    return { hostAppPath: null, runnerAppPath: null };
-  }
+): Promise<string | null> {
+  const entries = await deps.readDir(productsDir).catch(() => null);
+  if (!entries) return null;
 
-  const candidateSubdirs = [
-    "Release-iphonesimulator",
-    "Debug-iphonesimulator",
-    ...entries.filter((name) => name.endsWith("-iphonesimulator")),
-  ];
-  const seen = new Set<string>();
-  for (const sub of candidateSubdirs) {
-    if (seen.has(sub)) continue;
-    seen.add(sub);
+  const subdirs = Array.from(
+    new Set([
+      "Release-iphonesimulator",
+      "Debug-iphonesimulator",
+      ...entries.filter((name) => name.endsWith("-iphonesimulator")),
+    ]),
+  );
+  for (const sub of subdirs) {
     const subPath = path.join(productsDir, sub);
-    let subEntries: string[];
-    try {
-      subEntries = await deps.readDir(subPath);
-    } catch {
-      continue;
+    const subEntries = await deps.readDir(subPath).catch(() => null);
+    if (subEntries?.includes("TeaHelperUITests-Runner.app")) {
+      return path.join(subPath, "TeaHelperUITests-Runner.app");
     }
-    const runnerName = subEntries.find((n) => n === "TeaHelperUITests-Runner.app");
-    if (!runnerName) continue;
-    const hostName = subEntries.find((n) => n === "TeaHelperHost.app") ?? null;
-    return {
-      hostAppPath: hostName ? path.join(subPath, hostName) : null,
-      runnerAppPath: path.join(subPath, runnerName),
-    };
   }
-  return { hostAppPath: null, runnerAppPath: null };
+  return null;
 }
 
 export async function setupIosSimulatorHelper(
@@ -436,6 +328,7 @@ export async function setupIosSimulatorHelper(
   const selected = selectBootedSimulator(
     parseBootedSimulators(asTextOutput(listOut.stdout)),
     opts.device,
+    "Pass --device <UDID>",
   );
   log(`      Selected simulator: ${selected.name} (${selected.udid})`);
 
@@ -466,22 +359,11 @@ export async function setupIosSimulatorHelper(
   }
 
   if (!ready) {
-    const explicitReleaseRequested = Boolean(
-      opts.fromRelease || env.TEA_RELEASE_BASE_URL?.trim(),
-    );
-    const explicitLocalSourceRequested = Boolean(
-      opts.helperDir?.trim() || env.TEA_IOS_HELPER_DIR?.trim(),
-    );
-
-    let localHelperRoot: string | null = null;
-    if (!explicitReleaseRequested) {
-      try {
-        localHelperRoot = await resolveHelperRootDir(buildDeps);
-      } catch {
-        localHelperRoot = null;
-      }
-    }
-
+    const explicitReleaseRequested = Boolean(opts.fromRelease || env.TEA_RELEASE_BASE_URL?.trim());
+    const explicitLocalSourceRequested = Boolean(opts.helperDir?.trim() || env.TEA_IOS_HELPER_DIR?.trim());
+    const localHelperRoot = explicitReleaseRequested
+      ? null
+      : await resolveHelperRootDir(buildDeps).catch(() => null);
     const useReleaseFlow =
       explicitReleaseRequested || (!explicitLocalSourceRequested && localHelperRoot === null);
 
@@ -492,11 +374,7 @@ export async function setupIosSimulatorHelper(
         ? null
         : await findCachedXctestrun(buildDeps, releaseProductsDir);
       if (cachedRelease) {
-        ready = {
-          xctestrunPath: cachedRelease,
-          cacheDir: releaseDir,
-          productsDir: releaseProductsDir,
-        };
+        ready = { xctestrunPath: cachedRelease, cacheDir: releaseDir, productsDir: releaseProductsDir };
         log(`      Using cached prebuilt release: ${ready.xctestrunPath}`);
       } else {
         ready = await deps.downloadSimulatorRelease({
@@ -511,27 +389,23 @@ export async function setupIosSimulatorHelper(
       const helperRoot = localHelperRoot ?? (await resolveHelperRootDir(buildDeps));
       const cacheDir = await resolveSimulatorCacheDir(buildDeps, helperRoot);
       const productsDir = path.join(cacheDir, "Build", "Products");
-      const cachedLocal = opts.force
-        ? null
-        : await findCachedXctestrun(buildDeps, productsDir);
+      const cachedLocal = opts.force ? null : await findCachedXctestrun(buildDeps, productsDir);
       if (cachedLocal) {
         ready = { xctestrunPath: cachedLocal, cacheDir, productsDir };
         log(`      Using cached build: ${ready.xctestrunPath}`);
       } else {
         const buildScript = path.join(helperRoot, "scripts", "build-simulator.sh");
-        try {
-          const st = await deps.stat(buildScript);
-          if (!st.isFile()) throw new Error("not a file");
-        } catch {
+        const scriptStat = await deps.stat(buildScript).catch(() => null);
+        if (!scriptStat?.isFile()) {
           throw DeviceError.command(`Missing iOS Simulator helper build script at ${buildScript}.`);
         }
 
         log(`      Building TeaHelperUITests -> ${cacheDir} (streaming xcodebuild output)...`);
-        const scriptArgs = opts.force ? [buildScript, "--force"] : [buildScript];
-        const buildRes = await deps.runStreaming("bash", scriptArgs, {
-          cwd: helperRoot,
-          env: { ...env, TEA_IOS_HELPER_CACHE_DIR: cacheDir },
-        });
+        const buildRes = await deps.runStreaming(
+          "bash",
+          opts.force ? [buildScript, "--force"] : [buildScript],
+          { cwd: helperRoot, env: { ...env, TEA_IOS_HELPER_CACHE_DIR: cacheDir } },
+        );
         if (!buildRes.success) {
           throw DeviceError.command(
             `Failed to build iOS Simulator helper (exit=${String(buildRes.code)}). Inspect the xcodebuild output above.`,
@@ -548,26 +422,12 @@ export async function setupIosSimulatorHelper(
     }
   }
 
-  log(`[3/4] Installing helper bundles onto simulator "${selected.name}" (${selected.udid})...`);
-  const { hostAppPath, runnerAppPath } = await findSimulatorAppBundles(deps, ready.productsDir);
+  log(`[3/4] Installing helper bundle onto simulator "${selected.name}" (${selected.udid})...`);
+  const runnerAppPath = await findSimulatorRunnerApp(deps, ready.productsDir);
   if (!runnerAppPath) {
     throw DeviceError.command(
       `Built simulator products under ${ready.productsDir} are missing TeaHelperUITests-Runner.app. Re-run with --force.`,
     );
-  }
-  if (hostAppPath) {
-    log(`      Installing ${SIMULATOR_HOST_BUNDLE_ID} (${path.basename(hostAppPath)})...`);
-    const hostInstall = await deps.runStreaming("xcrun", [
-      "simctl",
-      "install",
-      selected.udid,
-      hostAppPath,
-    ]);
-    if (!hostInstall.success) {
-      throw DeviceError.command(
-        `Failed to install ${path.basename(hostAppPath)} onto simulator ${selected.udid}: ${hostInstall.output.trim() || "simctl install failed"}`,
-      );
-    }
   }
   log(`      Installing ${SIMULATOR_RUNNER_BUNDLE_ID} (${path.basename(runnerAppPath)})...`);
   const runnerInstall = await deps.runStreaming("xcrun", [
@@ -615,32 +475,12 @@ export async function setupIosDeviceHelper(
   const homeDir = deps.homeDir();
 
   log("[1/5] Checking connected physical iOS devices via xcrun devicectl...");
-  const devices = await deps.devicectl.listDevices();
-  const selected = selectPhysicalDevice(devices, opts.device);
-  if (selected.pairingState.toLowerCase() !== "paired") {
-    throw DeviceError.failure(
-      "device_not_paired",
-      `iOS device "${selected.name}" (${selected.udid}) is not paired (pairingState=${selected.pairingState}). Unlock the device and tap "Trust This Computer".`,
-    );
-  }
-  if (selected.developerModeStatus.toLowerCase() !== "enabled") {
-    throw DeviceError.failure(
-      "developer_mode_disabled",
-      `Developer Mode is not enabled on "${selected.name}" (${selected.udid}). Enable Settings -> Privacy & Security -> Developer Mode and reboot.`,
-    );
-  }
-  if (selected.tunnelState.toLowerCase() !== "connected") {
-    throw DeviceError.unreachable(
-      `CoreDevice tunnel is not connected for "${selected.name}" (${selected.udid}) (tunnelState=${selected.tunnelState}). Connect via USB cable and unlock the device.`,
-    );
-  }
-  const lockState = await deps.devicectl.getLockState(selected.identifier);
-  if (lockState.passcodeRequired || !lockState.unlockedSinceBoot) {
-    throw DeviceError.failure(
-      "device_locked",
-      `iOS device "${selected.name}" (${selected.udid}) is locked. Unlock the device screen and retry.`,
-    );
-  }
+  const selected = selectPhysicalDevice(
+    await deps.devicectl.listDevices(),
+    opts.device,
+    "Pass --device <UDID>",
+  );
+  await assertPhysicalDeviceReady(deps.devicectl, selected);
   log(
     `      Selected device: ${selected.name} (udid=${selected.udid}, os=iOS ${selected.osVersion || selected.osMajorVersion})`,
   );
@@ -653,80 +493,52 @@ export async function setupIosDeviceHelper(
   const explicitHelperRoot = opts.helperDir?.trim()
     ? path.resolve(opts.helperDir.trim())
     : undefined;
-
   const hasExplicitIpa = Boolean(opts.ipaPath?.trim() || env.TEA_IOS_HELPER_IPA?.trim());
-  const findLocalBuildScript = async (): Promise<string | null> => {
-    try {
-      const helperRoot = await resolveHelperRootDir({
-        execFile: deps.execFile,
-        readDir: deps.readDir,
-        readFile: deps.readFile,
-        stat: deps.stat,
-        cwd: deps.cwd,
-        env: () => env,
-        ...(explicitHelperRoot ? { helperRootDir: () => explicitHelperRoot } : {}),
-      });
-      const candidate = path.join(helperRoot, "scripts", "build-device-unsigned.sh");
-      const st = await deps.stat(candidate);
-      return st.isFile() ? candidate : null;
-    } catch {
-      return null;
+
+  const locateIpa = () =>
+    locateUnsignedDeviceIpa({
+      env: effectiveEnv,
+      homeDir,
+      cwd: deps.cwd(),
+      helperRootDir: explicitHelperRoot,
+      readDir: deps.readDir,
+      stat: deps.stat,
+    });
+
+  const buildUnsignedIpaFromSource = async (reasonMsg: string): Promise<boolean> => {
+    const helperRoot = await resolveHelperRootDir({
+      stat: deps.stat,
+      cwd: deps.cwd,
+      env: () => env,
+      ...(explicitHelperRoot ? { helperRootDir: () => explicitHelperRoot } : {}),
+    }).catch(() => null);
+    if (!helperRoot) return false;
+    const buildScript = path.join(helperRoot, "scripts", "build-device-unsigned.sh");
+    if (!(await deps.stat(buildScript).catch(() => null))?.isFile()) return false;
+
+    log(`      ${reasonMsg} (${buildScript}${opts.force ? " --force" : ""})...`);
+    const buildRes = await deps.runStreaming(
+      "bash",
+      opts.force ? [buildScript, "--force"] : [buildScript],
+      { cwd: helperRoot, env },
+    );
+    if (!buildRes.success) {
+      throw DeviceError.command(
+        `Failed to build unsigned arm64 device helper .ipa (exit=${String(buildRes.code)}). Inspect the xcodebuild output above.`,
+      );
     }
+    return true;
   };
 
   let rebuiltFromSource = false;
   if (opts.force && !hasExplicitIpa) {
-    const buildScript = await findLocalBuildScript();
-    if (buildScript) {
-      log(
-        `      Rebuilding unsigned .ipa from source via ${buildScript} --force (streaming xcodebuild output)...`,
-      );
-      const buildRes = await deps.runStreaming("bash", [buildScript, "--force"], {
-        cwd: path.dirname(path.dirname(buildScript)),
-        env,
-      });
-      if (!buildRes.success) {
-        throw DeviceError.command(
-          `Failed to build unsigned arm64 device helper .ipa (exit=${String(buildRes.code)}). Inspect the xcodebuild output above.`,
-        );
-      }
-      rebuiltFromSource = true;
-    }
+    rebuiltFromSource = await buildUnsignedIpaFromSource("Rebuilding unsigned .ipa from source");
   }
 
-  let found = await locateUnsignedDeviceIpa({
-    env: effectiveEnv,
-    homeDir,
-    cwd: deps.cwd(),
-    helperRootDir: explicitHelperRoot,
-    readDir: deps.readDir,
-    stat: deps.stat,
-  });
-
+  let found = await locateIpa();
   if (found.ipaPath === null && !found.explicitMissing && !rebuiltFromSource) {
-    const buildScript = await findLocalBuildScript();
-    if (buildScript) {
-      log(
-        `      Unsigned .ipa not found locally; building from source via ${buildScript} (streaming xcodebuild output)...`,
-      );
-      const buildRes = await deps.runStreaming(
-        "bash",
-        opts.force ? [buildScript, "--force"] : [buildScript],
-        { cwd: path.dirname(path.dirname(buildScript)), env },
-      );
-      if (!buildRes.success) {
-        throw DeviceError.command(
-          `Failed to build unsigned arm64 device helper .ipa (exit=${String(buildRes.code)}). Inspect the xcodebuild output above.`,
-        );
-      }
-      found = await locateUnsignedDeviceIpa({
-        env: effectiveEnv,
-        homeDir,
-        cwd: deps.cwd(),
-        helperRootDir: explicitHelperRoot,
-        readDir: deps.readDir,
-        stat: deps.stat,
-      });
+    if (await buildUnsignedIpaFromSource("Unsigned .ipa not found locally; building from source")) {
+      found = await locateIpa();
     }
   }
 
@@ -745,11 +557,10 @@ export async function setupIosDeviceHelper(
   log(`      IPA: ${found.ipaPath} (${found.source})`);
 
   log("[3/5] Resolving provisioning profile & resigning helper .app...");
-  const resignCacheRoot = path.join(homeDir, ".TEA", "ios-helper", "device", "resigned");
   const resigned = await deps.resignRunner({
     udid: selected.udid,
     ipaPath: found.ipaPath,
-    cacheRootDir: resignCacheRoot,
+    cacheRootDir: path.join(homeDir, ".TEA", "ios-helper", "device", "resigned"),
     explicitProfilePath: opts.profilePath?.trim() || env.TEA_IOS_PROVISIONING_PROFILE,
     force: Boolean(opts.force),
     homeDir,
@@ -763,17 +574,10 @@ export async function setupIosDeviceHelper(
   );
 
   log(`[4/5] Checking installation of ${resigned.runnerBundleId} on "${selected.name}"...`);
-  let alreadyInstalled = false;
-  if (resigned.reusedCache && !opts.force) {
-    try {
-      alreadyInstalled = await deps.devicectl.hasInstalledApp(
-        selected.identifier,
-        resigned.runnerBundleId,
-      );
-    } catch {
-      alreadyInstalled = false;
-    }
-  }
+  const alreadyInstalled =
+    resigned.reusedCache && !opts.force
+      ? await deps.devicectl.hasInstalledApp(selected.identifier, resigned.runnerBundleId).catch(() => false)
+      : false;
 
   if (alreadyInstalled) {
     log(
@@ -783,7 +587,7 @@ export async function setupIosDeviceHelper(
     log(`[5/5] Installing ${resigned.runnerBundleId} onto "${selected.name}" via xcrun devicectl...`);
     await deps.devicectl.installApp(selected.identifier, resigned.signedAppPath);
     log(
-      `      Installed! Note: if this is your first install with this signing identity, trust it under Settings -> General -> VPN & Device Management on the device.`,
+      "      Installed! Note: if this is your first install with this signing identity, trust it under Settings -> General -> VPN & Device Management on the device.",
     );
   }
 

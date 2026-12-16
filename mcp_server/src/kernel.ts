@@ -5,23 +5,23 @@ import { z } from "zod/v4";
 import { abortableSleep, combineAbortSignals, raceWithAbort, runWithAbortSignal } from "./abort.js";
 import {
   DeviceError,
+  FindElementsCaptureResult,
+  HOLD_MS,
   ProviderRuntimeInfo,
+  currentForegroundField,
+  foregroundField,
   isIosPlatform,
-  normalizeTreeResult,
 } from "./device/types.js";
-import { HOLD_MS, currentForegroundField, foregroundField } from "./execution.js";
 import { errorDetail } from "./failure.js";
 import { handleMapInspect, handleMapOverview, handleMapRoute } from "./map/index.js";
 import {
   MapInspectOptionsSchema,
-  MapInspectParams,
   MapOverviewOptionsSchema,
-  MapOverviewParams,
   MapRouteOptionsSchema,
-  MapRouteParams,
 } from "./map/params.js";
 import {
   CloseAppParamsSchema,
+  ListAppsOptionsSchema,
   MATCH_MODES,
   MatchCriteria,
   MatchMode,
@@ -32,14 +32,16 @@ import {
   SetClipboardParamsSchema,
   SwipeDirection,
   SwipeDirectionSchema,
+  UiTreeOptionsSchema,
   assertAllowedKeys,
   describeCriteria,
   extractSelector,
   isCriteriaEmpty,
   translatePattern,
+  validateOpenUrl,
   wireCriteria,
 } from "./params.js";
-import { filterAppsByQuery, makeAppList } from "./reply.js";
+import { filterAppsByQuery } from "./reply.js";
 import { RunTraceEntry, RunTraceEntryType } from "./run-dir.js";
 import { TeaServer } from "./server.js";
 import { Session } from "./session.js";
@@ -58,13 +60,10 @@ import {
   ScreenshotHandleLike,
 } from "./vision.js";
 
-export interface ScreenshotHandle {
-  __teaImageId: string;
-  __teaRelPath?: string;
+export interface ScreenshotHandle extends ScreenshotHandleLike {
   width: number;
   height: number;
   format: string;
-  savedPath?: string;
 }
 
 export interface InFlightCallRecord {
@@ -161,17 +160,11 @@ export class KernelRunScope {
   collectCriticalFrom(events: readonly TimelineEvent[]): void {
     for (const ev of events) {
       if (ev.kind === "crash") {
-        if (!this.crashes.includes(ev.detail)) {
-          this.crashes.push(ev.detail);
-        }
+        if (!this.crashes.includes(ev.detail)) this.crashes.push(ev.detail);
       } else if (ev.kind === "anr") {
-        if (!this.anrs.includes(ev.detail)) {
-          this.anrs.push(ev.detail);
-        }
+        if (!this.anrs.includes(ev.detail)) this.anrs.push(ev.detail);
       } else if (ev.kind === "watchdog") {
-        if (!this.watchdogs.includes(ev.detail)) {
-          this.watchdogs.push(ev.detail);
-        }
+        if (!this.watchdogs.includes(ev.detail)) this.watchdogs.push(ev.detail);
       } else if (ev.kind === "user_interaction") {
         this.userInteractionCount += 1;
       }
@@ -230,6 +223,14 @@ export function formatUiTreeThrottleDelay(delayMs: number): string {
   return `delayed ${formatDelaySec(delayMs)} by uiTree throttle`;
 }
 
+const RAW_SELECTOR_LABELS: ReadonlyArray<readonly [string, string]> = [
+  ["matchText", "text"],
+  ["matchLabel", "label"],
+  ["matchType", "type"],
+  ["matchId", "id"],
+  ["anchorText", "anchor"],
+];
+
 function describeRawSelectorFallback(rec: Record<string, unknown>): string {
   try {
     const desc = describeCriteria(extractSelector(rec));
@@ -238,24 +239,13 @@ function describeRawSelectorFallback(rec: Record<string, unknown>): string {
     // Fall back to direct formatting when one selector field has an invalid type.
   }
   const parts: string[] = [];
-  if (rec.matchText !== undefined) {
-    parts.push(`text=${typeof rec.matchText === "string" ? JSON.stringify(rec.matchText) : String(rec.matchText)}`);
+  for (const [key, label] of RAW_SELECTOR_LABELS) {
+    const val = rec[key];
+    if (val !== undefined) {
+      parts.push(`${label}=${typeof val === "string" ? JSON.stringify(val) : String(val)}`);
+    }
   }
-  if (rec.matchLabel !== undefined) {
-    parts.push(`label=${typeof rec.matchLabel === "string" ? JSON.stringify(rec.matchLabel) : String(rec.matchLabel)}`);
-  }
-  if (rec.matchType !== undefined) {
-    parts.push(`type=${typeof rec.matchType === "string" ? JSON.stringify(rec.matchType) : String(rec.matchType)}`);
-  }
-  if (rec.matchId !== undefined) {
-    parts.push(`id=${typeof rec.matchId === "string" ? JSON.stringify(rec.matchId) : String(rec.matchId)}`);
-  }
-  if (rec.anchorText !== undefined) {
-    parts.push(`anchor=${typeof rec.anchorText === "string" ? JSON.stringify(rec.anchorText) : String(rec.anchorText)}`);
-  }
-  if (rec.matchIndex !== undefined) {
-    parts.push(`index=${String(rec.matchIndex)}`);
-  }
+  if (rec.matchIndex !== undefined) parts.push(`index=${String(rec.matchIndex)}`);
   if (rec.matchMode !== undefined && rec.matchMode !== "contains") {
     parts.push(`mode=${String(rec.matchMode)}`);
   }
@@ -278,39 +268,30 @@ function buildFallbackActionLabel(method: string, args: readonly unknown[]): str
       const hasRef = rec.ref !== undefined;
       const hasCoords = rec.x !== undefined || rec.y !== undefined;
       const selectorDesc = describeRawSelectorFallback(rec);
-      const hasSelector = selectorDesc.length > 0;
-      if (hasCoords && !hasRef && !hasSelector) {
+      if (hasCoords && !hasRef && !selectorDesc) {
         return `${actionName}(${String(rec.x)}, ${String(rec.y)})`;
       }
       const parts: string[] = [];
       if (hasRef) {
-        parts.push(
-          `ref=${typeof rec.ref === "string" ? JSON.stringify(rec.ref) : String(rec.ref)}`,
-        );
+        parts.push(`ref=${typeof rec.ref === "string" ? JSON.stringify(rec.ref) : String(rec.ref)}`);
       }
       if (hasCoords) {
         if (rec.x !== undefined) parts.push(`x=${String(rec.x)}`);
         if (rec.y !== undefined) parts.push(`y=${String(rec.y)}`);
       }
-      if (hasSelector) {
-        parts.push(selectorDesc);
-      }
-      if (parts.length > 0) {
-        return `${actionName}(${parts.join(", ")})`;
-      }
+      if (selectorDesc) parts.push(selectorDesc);
+      if (parts.length > 0) return `${actionName}(${parts.join(", ")})`;
     }
     return `${actionName}()`;
   }
-  if (typeof first === "string") {
-    return `${method}(${first})`;
-  }
+  if (typeof first === "string") return `${method}(${first})`;
   if (Array.isArray(first) && first.length === 2) {
     return `${method}(${String(first[0])},${String(first[1])})`;
   }
   if (first && typeof first === "object") {
-    const selectorDesc = describeRawSelectorFallback(first as Record<string, unknown>);
-    if (selectorDesc) return `${method}(${selectorDesc})`;
     const rec = first as Record<string, unknown>;
+    const selectorDesc = describeRawSelectorFallback(rec);
+    if (selectorDesc) return `${method}(${selectorDesc})`;
     if (typeof rec.ref === "string") return `${method}(ref=${JSON.stringify(rec.ref)})`;
     if (typeof rec.direction === "string") {
       if (rec.within && typeof rec.within === "object" && !Array.isArray(rec.within)) {
@@ -330,14 +311,14 @@ function buildFallbackActionLabel(method: string, args: readonly unknown[]): str
   return `${method}()`;
 }
 
-function summarizeSingleLocateResult(res: unknown): string {
+function summarizeSingleLocateResult(res: unknown, compactCoords = false): string {
   if (!res || typeof res !== "object") return "absent";
   const r = res as Record<string, unknown>;
   if (r.ok === false || r.refused === true) return "refused";
   if (r.present === true) {
-    const center = r.center as { x?: number; y?: number } | undefined;
-    if (center && typeof center.x === "number" && typeof center.y === "number") {
-      return `present (${center.x},${center.y})`;
+    const c = r.center as { x?: number; y?: number } | undefined;
+    if (c && typeof c.x === "number" && typeof c.y === "number") {
+      return compactCoords ? `(${c.x},${c.y})` : `present (${c.x},${c.y})`;
     }
     return "present";
   }
@@ -346,21 +327,9 @@ function summarizeSingleLocateResult(res: unknown): string {
 
 function summarizeFastFindForTimeline(output: unknown, mode: string): string {
   if (mode === "batch" && output && typeof output === "object" && !Array.isArray(output)) {
-    const parts = Object.entries(output as Record<string, unknown>).map(([k, v]) => {
-      if (v && typeof v === "object") {
-        const r = v as Record<string, unknown>;
-        if (r.ok === false || r.refused === true) return `${k}=refused`;
-        if (r.present === true) {
-          const c = r.center as { x?: number; y?: number } | undefined;
-          if (c && typeof c.x === "number" && typeof c.y === "number") {
-            return `${k}=(${c.x},${c.y})`;
-          }
-          return `${k}=present`;
-        }
-      }
-      return `${k}=absent`;
-    });
-    return parts.join(", ");
+    return Object.entries(output as Record<string, unknown>)
+      .map(([k, v]) => `${k}=${summarizeSingleLocateResult(v, true)}`)
+      .join(", ");
   }
   return summarizeSingleLocateResult(output);
 }
@@ -373,141 +342,15 @@ function adaptiveSwipeDurationMs(pixelDistance: number): number {
 }
 
 function clampCoord(value: number, min: number, max: number): number {
-  if (min <= max) {
-    return Math.min(max, Math.max(min, Math.round(value)));
-  }
-  return Math.round(value);
+  return min <= max ? Math.min(max, Math.max(min, Math.round(value))) : Math.round(value);
 }
 
-function asObject(val: unknown, opName: string, label = opName): Record<string, unknown> {
-  if (val === undefined || val === null) return {};
-  if (typeof val !== "object" || Array.isArray(val)) {
-    throw makeKernelError(
-      DeviceError.failure("invalid_argument", `${label} expected an options object.`),
-      opName,
-    );
-  }
-  return val as Record<string, unknown>;
-}
-
-function validateAllowedKeys(
-  obj: Record<string, unknown>,
-  allowed: readonly string[],
-  opName: string,
-  label = opName,
-): void {
-  try {
-    assertAllowedKeys(obj, allowed, label);
-  } catch (err) {
-    const devErr =
-      err instanceof DeviceError
-        ? err
-        : DeviceError.failure("invalid_argument", err instanceof Error ? err.message : String(err));
-    throw makeKernelError(devErr, opName);
-  }
-}
-
-function parseWithSchema<T extends z.ZodType>(
-  schema: T,
-  value: unknown,
-  opName: string,
-): z.infer<T> {
-  const parsed = schema.safeParse(value);
-  if (!parsed.success) {
-    const issues = parsed.error.issues
-      .map((i) => `${i.path.join(".") || "input"}: ${i.message}`)
-      .join("; ");
-    throw makeKernelError(DeviceError.failure("invalid_argument", issues), opName);
-  }
-  return parsed.data;
-}
-
-function readOptionalBoolean(
-  obj: Record<string, unknown>,
-  key: string,
-  opName: string,
-): boolean | undefined {
-  const val = obj[key];
-  if (val === undefined) return undefined;
-  if (typeof val !== "boolean") {
-    throw makeKernelError(
-      DeviceError.failure("invalid_argument", `${opName} \`${key}\` must be a boolean.`),
-      opName,
-    );
-  }
-  return val;
-}
-
-function readOptionalString(
-  obj: Record<string, unknown>,
-  key: string,
-  opName: string,
-): string | undefined {
-  const val = obj[key];
-  if (val === undefined) return undefined;
-  if (typeof val !== "string") {
-    throw makeKernelError(
-      DeviceError.failure("invalid_argument", `${opName} \`${key}\` must be a string.`),
-      opName,
-    );
-  }
-  return val;
-}
-
-function readOptionalNumber(
-  obj: Record<string, unknown>,
-  key: string,
-  opName: string,
-): number | undefined {
-  const val = obj[key];
-  if (val === undefined) return undefined;
-  if (typeof val !== "number" || !Number.isFinite(val)) {
-    throw makeKernelError(
-      DeviceError.failure("invalid_argument", `${opName} \`${key}\` must be a finite number.`),
-      opName,
-    );
-  }
-  return val;
-}
-
-function extractSelectorOrThrow(
-  obj: Record<string, unknown>,
-  opName: string,
-): MatchCriteria {
-  try {
-    return extractSelector(obj);
-  } catch (err) {
-    const devErr =
-      err instanceof DeviceError
-        ? err
-        : new DeviceError("command", "invalid_selector", err instanceof Error ? err.message : String(err));
-    throw makeKernelError(devErr, opName);
-  }
+function isFiniteNumber(v: unknown): v is number {
+  return typeof v === "number" && Number.isFinite(v);
 }
 
 const ELEMENT_REF_PATTERN = /^@e[1-9]\d*$/;
 const REF_CLICK_OPT_KEYS = ["ref", "longPress", "timeoutMs"] as const;
-
-function readStrictClickTimeoutMs(obj: Record<string, unknown>): {
-  explicit: boolean;
-  timeoutMs: number;
-} {
-  const rawTimeout = readOptionalNumber(obj, "timeoutMs", "click");
-  if (rawTimeout === undefined) {
-    return { explicit: false, timeoutMs: 0 };
-  }
-  if (!Number.isInteger(rawTimeout) || rawTimeout < 0 || rawTimeout > 500) {
-    throw makeKernelError(
-      DeviceError.failure(
-        "invalid_argument",
-        "click timeoutMs must be an integer between 0 and 500.",
-      ),
-      "click",
-    );
-  }
-  return { explicit: true, timeoutMs: rawTimeout };
-}
-
 const COORD_OPT_KEYS = [
   "unit",
   "description",
@@ -516,7 +359,6 @@ const COORD_OPT_KEYS = [
   "expectedWidth",
   "expectedHeight",
 ] as const;
-
 const SWIPE_DIRECTION_KEYS = [
   "direction",
   "within",
@@ -524,15 +366,9 @@ const SWIPE_DIRECTION_KEYS = [
   "durationMs",
   "includeSystemUi",
 ] as const;
-
 const SWIPE_DRAG_KEYS = ["from", "to", "unit", "durationMs"] as const;
-
 const ALL_SWIPE_KEYS = [
-  "direction",
-  "within",
-  "distance",
-  "durationMs",
-  "includeSystemUi",
+  ...SWIPE_DIRECTION_KEYS,
   "from",
   "to",
   "unit",
@@ -548,17 +384,6 @@ function throwIfCancelled(signal: AbortSignal | undefined, session: Session): vo
   if (signal?.aborted || session.closed) {
     throw DeviceError.failure("timeout", "Operation cancelled because the run or session ended.");
   }
-}
-
-function makeKernelError(
-  devErr: DeviceError,
-  opName: string,
-  selectorNote?: string,
-  opts?: { visionConfigured?: boolean },
-): Error {
-  const err = new Error(errorDetail(devErr, opName, selectorNote, opts)) as Error & { code?: string };
-  err.code = devErr.code ?? devErr.kind;
-  return err;
 }
 
 function mimeForFormat(format: string): string {
@@ -592,11 +417,7 @@ function resolveWithinMatchBounds(
   };
 }
 
-const TRACE_SKIP_KEYS = new Set([
-  "tree",
-  "matches",
-  "bytes",
-]);
+const TRACE_SKIP_KEYS = new Set(["tree", "matches", "bytes"]);
 
 interface TraceCallContext {
   args?: unknown;
@@ -616,11 +437,7 @@ export function sanitizeTraceValue(val: unknown, seen = new WeakSet<object>()): 
     return val;
   }
   if (typeof val === "bigint") return String(val);
-  if (
-    Buffer.isBuffer(val) ||
-    ArrayBuffer.isView(val) ||
-    utilTypes.isAnyArrayBuffer(val)
-  ) {
+  if (Buffer.isBuffer(val) || ArrayBuffer.isView(val) || utilTypes.isAnyArrayBuffer(val)) {
     return "[Binary]";
   }
   if (val instanceof Date || utilTypes.isDate(val)) {
@@ -710,16 +527,14 @@ function traceTypeForMethod(method: string): RunTraceEntryType {
 function extractLeadingBracketCode(msg: string): string | undefined {
   if (!msg.startsWith("[")) return undefined;
   const close = msg.indexOf("]");
-  if (close <= 1) return undefined;
-  return msg.slice(1, close);
+  return close > 1 ? msg.slice(1, close) : undefined;
 }
 
 function summarizeMapResult(
   op: "map.overview" | "map.inspect" | "map.route",
-  sc: Record<string, unknown> | undefined,
-  textReportLen: number,
+  sc: Record<string, unknown>,
 ): Record<string, unknown> {
-  if (!sc) return { report_chars: textReportLen };
+  const reportLen = typeof sc.report === "string" ? sc.report.length : 0;
   if (op === "map.overview") {
     return {
       ...(sc.initialized !== undefined ? { initialized: sc.initialized } : {}),
@@ -728,7 +543,7 @@ function summarizeMapResult(
       ...(sc.project !== undefined ? { project: sc.project } : {}),
       ...(sc.page_count !== undefined ? { page_count: sc.page_count } : {}),
       ...(sc.feature_count !== undefined ? { feature_count: sc.feature_count } : {}),
-      ...(sc.note_count !== undefined ? { note_count: sc.note_count } : {}),
+      ...(sc.domain_count !== undefined ? { domain_count: sc.domain_count } : {}),
       ...(sc.audit_errors !== undefined ? { audit_errors: sc.audit_errors } : {}),
       ...(sc.audit_warnings !== undefined ? { audit_warnings: sc.audit_warnings } : {}),
     };
@@ -736,7 +551,7 @@ function summarizeMapResult(
   if (op === "map.inspect") {
     return {
       ...(sc.project !== undefined ? { project: sc.project } : {}),
-      report_chars: typeof sc.report === "string" ? sc.report.length : textReportLen,
+      report_chars: reportLen,
     };
   }
   const routes = Array.isArray(sc.routes) ? (sc.routes as Array<Record<string, unknown>>) : [];
@@ -755,24 +570,17 @@ export class TeaKernel {
   private activeScope: KernelRunScope | null = null;
   uiTreeMinIntervalMs: number;
 
-  constructor(
-    server: TeaServer,
-    opts?: { uiTreeMinIntervalMs?: number },
-  ) {
+  constructor(server: TeaServer, opts?: { uiTreeMinIntervalMs?: number }) {
     this.server = server;
     this.uiTreeMinIntervalMs = opts?.uiTreeMinIntervalMs ?? DEFAULT_UI_TREE_MIN_INTERVAL_MS;
   }
 
-  beginRun(
-    runCodeId: number | null = null,
-    externalSignal?: AbortSignal,
-  ): KernelRunScope {
+  beginRun(runCodeId: number | null = null, externalSignal?: AbortSignal): KernelRunScope {
     const active = this.server.sessions.getActive();
     const boundSession = active && !active.closed ? active : null;
     const resolvedRunCodeId = boundSession ? runCodeId : null;
-    const nowHostMs = Date.now();
     const scope = new KernelRunScope({
-      runStartHostMs: nowHostMs,
+      runStartHostMs: Date.now(),
       startCursor: boundSession ? boundSession.timeline.latestSeq() : 0,
       runCodeId: resolvedRunCodeId,
       session: boundSession,
@@ -785,20 +593,237 @@ export class TeaKernel {
     return scope;
   }
 
-  private kernelError(
-    devErr: DeviceError,
-    opName: string,
-    selectorNote?: string,
-  ): Error {
-    return makeKernelError(devErr, opName, selectorNote, {
-      visionConfigured: this.server.hasJevService(),
-    });
+  private kernelError(devErr: DeviceError, opName: string, selectorNote?: string): Error {
+    const err = new Error(
+      errorDetail(devErr, opName, selectorNote, {
+        visionConfigured: this.server.hasJevService(),
+      }),
+    ) as Error & { code?: string };
+    err.code = devErr.code ?? devErr.kind;
+    return err;
   }
 
-  private serializeSession<T>(
+  private invalidArg(opName: string, message: string): Error {
+    return this.kernelError(DeviceError.failure("invalid_argument", message), opName);
+  }
+
+  private asObject(val: unknown, opName: string, label = opName): Record<string, unknown> {
+    if (val === undefined || val === null) return {};
+    if (typeof val !== "object" || Array.isArray(val)) {
+      throw this.invalidArg(opName, `${label} expected an options object.`);
+    }
+    return val as Record<string, unknown>;
+  }
+
+  private validateAllowedKeys(
+    obj: Record<string, unknown>,
+    allowed: readonly string[],
+    opName: string,
+    label = opName,
+  ): void {
+    try {
+      assertAllowedKeys(obj, allowed, label);
+    } catch (err) {
+      const devErr =
+        err instanceof DeviceError
+          ? err
+          : DeviceError.failure("invalid_argument", err instanceof Error ? err.message : String(err));
+      throw this.kernelError(devErr, opName);
+    }
+  }
+
+  private parseWithSchema<T extends z.ZodType>(schema: T, value: unknown, opName: string): z.infer<T> {
+    const parsed = schema.safeParse(value);
+    if (!parsed.success) {
+      const issues = parsed.error.issues
+        .map((i) => `${i.path.join(".") || "input"}: ${i.message}`)
+        .join("; ");
+      throw this.invalidArg(opName, issues);
+    }
+    return parsed.data;
+  }
+
+  private parseObjectWithSchema<T extends z.ZodObject<z.ZodRawShape>>(
+    schema: T,
+    rawVal: unknown,
+    opName: string,
+  ): z.infer<T> {
+    const obj = this.asObject(rawVal, opName);
+    this.validateAllowedKeys(obj, Object.keys(schema.shape), opName);
+    return this.parseWithSchema(schema, obj, opName);
+  }
+
+  private readOptionalBoolean(
+    obj: Record<string, unknown>,
+    key: string,
+    opName: string,
+  ): boolean | undefined {
+    const val = obj[key];
+    if (val === undefined) return undefined;
+    if (typeof val !== "boolean") {
+      throw this.invalidArg(opName, `${opName} \`${key}\` must be a boolean.`);
+    }
+    return val;
+  }
+
+  private readOptionalString(
+    obj: Record<string, unknown>,
+    key: string,
+    opName: string,
+  ): string | undefined {
+    const val = obj[key];
+    if (val === undefined) return undefined;
+    if (typeof val !== "string") {
+      throw this.invalidArg(opName, `${opName} \`${key}\` must be a string.`);
+    }
+    return val;
+  }
+
+  private readOptionalNumber(
+    obj: Record<string, unknown>,
+    key: string,
+    opName: string,
+  ): number | undefined {
+    const val = obj[key];
+    if (val === undefined) return undefined;
+    if (!isFiniteNumber(val)) {
+      throw this.invalidArg(opName, `${opName} \`${key}\` must be a finite number.`);
+    }
+    return val;
+  }
+
+  private parseCoordUnit(
+    obj: Record<string, unknown>,
+    opName: string,
+    invalidMsg: string,
+  ): "px" | "percent" | undefined {
+    const rawUnit = this.readOptionalString(obj, "unit", opName);
+    if (rawUnit === undefined) return undefined;
+    const normalized = rawUnit.trim().toLowerCase();
+    if (normalized !== "px" && normalized !== "percent") {
+      throw this.invalidArg(opName, invalidMsg);
+    }
+    return normalized;
+  }
+
+  private assertCoordRange(
+    values: readonly number[],
+    unit: "px" | "percent" | undefined,
+    opName: string,
+    percentMsg: string,
+    pixelMsg: string,
+  ): void {
+    if (unit === "percent") {
+      if (values.some((v) => v < 0 || v > 100)) {
+        throw this.invalidArg(opName, percentMsg);
+      }
+    } else if (values.some((v) => v < 0)) {
+      throw this.invalidArg(opName, pixelMsg);
+    }
+  }
+
+  private parseElementRef(
     session: Session,
+    rawRef: unknown,
+    opName: string,
+    invalidMsg: string,
+  ): string {
+    if (!session.provider.capabilities().supportsElementRef) {
+      throw this.invalidArg(opName, "ref targeting is only supported on iOS platforms.");
+    }
+    if (typeof rawRef !== "string" || !ELEMENT_REF_PATTERN.test(rawRef)) {
+      throw this.invalidArg(opName, invalidMsg);
+    }
+    return rawRef;
+  }
+
+  private parseAndWireSelector(
+    obj: Record<string, unknown>,
+    opName: string,
+    emptyMessage: string,
+    includeSelectorNoteOnWireError = false,
+  ): { criteria: MatchCriteria; wired: Record<string, unknown>; desc: string } {
+    let criteria: MatchCriteria;
+    try {
+      criteria = extractSelector(obj);
+    } catch (err) {
+      const devErr =
+        err instanceof DeviceError
+          ? err
+          : new DeviceError("command", "invalid_selector", err instanceof Error ? err.message : String(err));
+      throw this.kernelError(devErr, opName);
+    }
+    if (isCriteriaEmpty(criteria)) {
+      throw this.kernelError(new DeviceError("command", "invalid_selector", emptyMessage), opName);
+    }
+    const desc = describeCriteria(criteria);
+    try {
+      return { criteria, wired: wireCriteria(criteria), desc };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw this.kernelError(
+        new DeviceError("command", "invalid_selector", msg),
+        opName,
+        includeSelectorNoteOnWireError ? desc : undefined,
+      );
+    }
+  }
+
+  private readStrictClickTimeoutMs(obj: Record<string, unknown>): {
+    explicit: boolean;
+    timeoutMs: number;
+  } {
+    const rawTimeout = this.readOptionalNumber(obj, "timeoutMs", "click");
+    if (rawTimeout === undefined) {
+      return { explicit: false, timeoutMs: 0 };
+    }
+    if (!Number.isInteger(rawTimeout) || rawTimeout < 0 || rawTimeout > 500) {
+      throw this.invalidArg("click", "click timeoutMs must be an integer between 0 and 500.");
+    }
+    return { explicit: true, timeoutMs: rawTimeout };
+  }
+
+  private async wrapDeviceCall<T>(
+    opName: string,
     fn: () => Promise<T>,
+    opts?: {
+      selectorNote?: string;
+      defaultError?: (msg: string) => DeviceError;
+      onError?: (devErr: DeviceError) => void;
+    },
   ): Promise<T> {
+    try {
+      return await fn();
+    } catch (err) {
+      const devErr =
+        err instanceof DeviceError
+          ? err
+          : (opts?.defaultError ?? DeviceError.command)(
+              err instanceof Error ? err.message : String(err),
+            );
+      opts?.onError?.(devErr);
+      throw this.kernelError(devErr, opName, opts?.selectorNote);
+    }
+  }
+
+  private async queryElements(
+    session: Session,
+    body: {
+      selector: Record<string, unknown>;
+      include_system_ui: boolean;
+      limit: number;
+      visible_only?: boolean;
+    },
+  ): Promise<FindElementsCaptureResult> {
+    if (session.provider.findElements) {
+      return session.provider.findElements(session.connection, body);
+    }
+    return {
+      matches: await session.provider.perform(session.connection, "find_elements", body),
+    };
+  }
+
+  private serializeSession<T>(session: Session, fn: () => Promise<T>): Promise<T> {
     return session.serialize(fn, this.activeScope?.signal);
   }
 
@@ -831,6 +856,89 @@ export class TeaKernel {
       ...entry,
       ...(runCodeId !== null ? { run_code_id: runCodeId } : {}),
     });
+  }
+
+  private recordCallOutcome(opts: {
+    scope: KernelRunScope | null;
+    boundSession: Session | null;
+    method: string;
+    args: readonly unknown[];
+    traceCtx: TraceCallContext;
+    hostEpochMs: number;
+    orderSeq: number;
+    durationMs: number;
+    ok: boolean;
+    errorCode?: string;
+    errorMsg?: string;
+  }): void {
+    const {
+      scope,
+      boundSession,
+      method,
+      args,
+      traceCtx,
+      hostEpochMs,
+      orderSeq,
+      durationMs,
+      ok,
+      errorCode,
+      errorMsg,
+    } = opts;
+    if (boundSession && !boundSession.closed) {
+      this.appendMethodTrace(boundSession, scope, {
+        type: traceTypeForMethod(method),
+        op: method,
+        args:
+          traceCtx.args !== undefined
+            ? traceCtx.args
+            : sanitizeTraceValue(args.length <= 1 ? (args[0] ?? {}) : args),
+        ...foregroundField(
+          boundSession.platform,
+          traceCtx.page !== undefined ? traceCtx.page : boundSession.currentPage,
+        ),
+        ok,
+        duration_ms: durationMs,
+        ...(traceCtx.shot ? { shot: traceCtx.shot } : {}),
+        ...(traceCtx.tree ? { tree: traceCtx.tree } : {}),
+        ...(traceCtx.delayedMs && traceCtx.delayedMs > 0 ? { delayed_ms: traceCtx.delayedMs } : {}),
+        ...(ok && traceCtx.actionWarning !== undefined ? { warning: traceCtx.actionWarning } : {}),
+        ...(ok && traceCtx.result !== undefined ? { result: traceCtx.result } : {}),
+        ...(!ok && errorCode ? { error_code: errorCode } : {}),
+        ...(!ok && errorMsg !== undefined ? { error_msg: errorMsg } : {}),
+      });
+    }
+    if (scope && !TIMELINE_EXCLUDED_METHODS.has(method)) {
+      if (ACTION_METHODS.has(method)) {
+        scope.calls.push({
+          kind: "action",
+          hostEpochMs,
+          orderSeq,
+          label: traceCtx.actionLabel ?? buildFallbackActionLabel(method, args),
+          ok,
+          ...(ok
+            ? traceCtx.actionWarning !== undefined
+              ? { warning: traceCtx.actionWarning }
+              : {}
+            : { errorCode: errorCode ?? "error" }),
+          durationMs,
+        });
+      } else {
+        const delaySuffix =
+          !ok && traceCtx.delayedMs && traceCtx.delayedMs > 0
+            ? ` (${formatUiTreeThrottleDelay(traceCtx.delayedMs)})`
+            : "";
+        scope.calls.push({
+          kind: "call",
+          hostEpochMs,
+          orderSeq,
+          op: method as TimelineCallOp,
+          detail: ok
+            ? (traceCtx.callSummary ?? "ok")
+            : `error ${errorCode ?? "error"} ${formatDurationSec(durationMs)}${delaySuffix}`,
+          durationMs,
+        });
+      }
+    }
   }
 
   async finalizeRun(
@@ -880,56 +988,19 @@ export class TeaKernel {
     const pending = [...scope.inFlightCalls.values()];
     scope.inFlightCalls.clear();
     for (const rec of pending) {
-      const durationMs = Math.max(0, now - rec.hostEpochMs);
-      if (rec.boundSession && !rec.boundSession.closed) {
-        this.appendMethodTrace(rec.boundSession, scope, {
-          type: traceTypeForMethod(rec.method),
-          op: rec.method,
-          args:
-            rec.traceCtx.args !== undefined
-              ? rec.traceCtx.args
-              : sanitizeTraceValue(rec.args.length <= 1 ? (rec.args[0] ?? {}) : rec.args),
-          ...foregroundField(
-            rec.boundSession.platform,
-            rec.traceCtx.page !== undefined ? rec.traceCtx.page : rec.boundSession.currentPage,
-          ),
-          ok: false,
-          duration_ms: durationMs,
-          ...(rec.traceCtx.shot ? { shot: rec.traceCtx.shot } : {}),
-          ...(rec.traceCtx.tree ? { tree: rec.traceCtx.tree } : {}),
-          ...(rec.traceCtx.delayedMs && rec.traceCtx.delayedMs > 0
-            ? { delayed_ms: rec.traceCtx.delayedMs }
-            : {}),
-          error_code: errorCode,
-          error_msg: errorMsg,
-        });
-      }
-      if (!TIMELINE_EXCLUDED_METHODS.has(rec.method)) {
-        if (ACTION_METHODS.has(rec.method)) {
-          scope.calls.push({
-            kind: "action",
-            hostEpochMs: rec.hostEpochMs,
-            orderSeq: rec.orderSeq,
-            label: rec.traceCtx.actionLabel ?? buildFallbackActionLabel(rec.method, rec.args),
-            ok: false,
-            errorCode,
-            durationMs,
-          });
-        } else {
-          const delaySuffix =
-            rec.traceCtx.delayedMs && rec.traceCtx.delayedMs > 0
-              ? ` (${formatUiTreeThrottleDelay(rec.traceCtx.delayedMs)})`
-              : "";
-          scope.calls.push({
-            kind: "call",
-            hostEpochMs: rec.hostEpochMs,
-            orderSeq: rec.orderSeq,
-            op: rec.method as TimelineCallOp,
-            detail: `error ${errorCode} ${formatDurationSec(durationMs)}${delaySuffix}`,
-            durationMs,
-          });
-        }
-      }
+      this.recordCallOutcome({
+        scope,
+        boundSession: rec.boundSession,
+        method: rec.method,
+        args: rec.args,
+        traceCtx: rec.traceCtx,
+        hostEpochMs: rec.hostEpochMs,
+        orderSeq: rec.orderSeq,
+        durationMs: Math.max(0, now - rec.hostEpochMs),
+        ok: false,
+        errorCode,
+        errorMsg,
+      });
     }
   }
 
@@ -954,106 +1025,42 @@ export class TeaKernel {
     }
     try {
       const result = await this.dispatch(method, args, traceCtx);
-      const durationMs = Date.now() - started;
       const shouldRecord = !scope || (scope.inFlightCalls.delete(orderSeq) && !scope.ended);
-      if (shouldRecord && boundSession && !boundSession.closed) {
-        this.appendMethodTrace(boundSession, scope, {
-          type: traceTypeForMethod(method),
-          op: method,
-          args:
-            traceCtx.args !== undefined
-              ? traceCtx.args
-              : sanitizeTraceValue(args.length <= 1 ? (args[0] ?? {}) : args),
-          ...foregroundField(
-            boundSession.platform,
-            traceCtx.page !== undefined ? traceCtx.page : boundSession.currentPage,
-          ),
+      if (shouldRecord) {
+        this.recordCallOutcome({
+          scope,
+          boundSession,
+          method,
+          args,
+          traceCtx,
+          hostEpochMs: started,
+          orderSeq,
+          durationMs: Date.now() - started,
           ok: true,
-          duration_ms: durationMs,
-          ...(traceCtx.shot ? { shot: traceCtx.shot } : {}),
-          ...(traceCtx.tree ? { tree: traceCtx.tree } : {}),
-          ...(traceCtx.delayedMs && traceCtx.delayedMs > 0 ? { delayed_ms: traceCtx.delayedMs } : {}),
-          ...(traceCtx.actionWarning !== undefined ? { warning: traceCtx.actionWarning } : {}),
-          ...(traceCtx.result !== undefined ? { result: traceCtx.result } : {}),
         });
-      }
-      if (scope && shouldRecord && !TIMELINE_EXCLUDED_METHODS.has(method)) {
-        if (ACTION_METHODS.has(method)) {
-          scope.calls.push({
-            kind: "action",
-            hostEpochMs: started,
-            orderSeq,
-            label: traceCtx.actionLabel ?? buildFallbackActionLabel(method, args),
-            ok: true,
-            ...(traceCtx.actionWarning !== undefined ? { warning: traceCtx.actionWarning } : {}),
-            durationMs,
-          });
-        } else {
-          scope.calls.push({
-            kind: "call",
-            hostEpochMs: started,
-            orderSeq,
-            op: method as TimelineCallOp,
-            detail: traceCtx.callSummary ?? "ok",
-            durationMs,
-          });
-        }
       }
       return result;
     } catch (err) {
-      const durationMs = Date.now() - started;
       const errMsg = err instanceof Error ? err.message : String(err);
       const rawCode =
         err && typeof err === "object" && "code" in err && typeof err.code === "string"
           ? err.code
           : extractLeadingBracketCode(errMsg);
       const shouldRecord = !scope || (scope.inFlightCalls.delete(orderSeq) && !scope.ended);
-      if (shouldRecord && boundSession && !boundSession.closed) {
-        this.appendMethodTrace(boundSession, scope, {
-          type: traceTypeForMethod(method),
-          op: method,
-          args:
-            traceCtx.args !== undefined
-              ? traceCtx.args
-              : sanitizeTraceValue(args.length <= 1 ? (args[0] ?? {}) : args),
-          ...foregroundField(
-            boundSession.platform,
-            traceCtx.page !== undefined ? traceCtx.page : boundSession.currentPage,
-          ),
+      if (shouldRecord) {
+        this.recordCallOutcome({
+          scope,
+          boundSession,
+          method,
+          args,
+          traceCtx,
+          hostEpochMs: started,
+          orderSeq,
+          durationMs: Date.now() - started,
           ok: false,
-          duration_ms: durationMs,
-          ...(traceCtx.shot ? { shot: traceCtx.shot } : {}),
-          ...(traceCtx.tree ? { tree: traceCtx.tree } : {}),
-          ...(traceCtx.delayedMs && traceCtx.delayedMs > 0 ? { delayed_ms: traceCtx.delayedMs } : {}),
-          ...(rawCode ? { error_code: rawCode } : {}),
-          error_msg: errMsg,
+          errorCode: rawCode,
+          errorMsg: errMsg,
         });
-      }
-      if (scope && shouldRecord && !TIMELINE_EXCLUDED_METHODS.has(method)) {
-        if (ACTION_METHODS.has(method)) {
-          scope.calls.push({
-            kind: "action",
-            hostEpochMs: started,
-            orderSeq,
-            label: traceCtx.actionLabel ?? buildFallbackActionLabel(method, args),
-            ok: false,
-            errorCode: rawCode ?? "error",
-            durationMs,
-          });
-        } else {
-          const delaySuffix =
-            traceCtx.delayedMs && traceCtx.delayedMs > 0
-              ? ` (${formatUiTreeThrottleDelay(traceCtx.delayedMs)})`
-              : "";
-          scope.calls.push({
-            kind: "call",
-            hostEpochMs: started,
-            orderSeq,
-            op: method as TimelineCallOp,
-            detail: `error ${rawCode ?? "error"} ${formatDurationSec(durationMs)}${delaySuffix}`,
-            durationMs,
-          });
-        }
       }
       throw err;
     }
@@ -1118,12 +1125,13 @@ export class TeaKernel {
     const fgField = active
       ? currentForegroundField(active.platform, active.currentPage)
       : { currentPage: null };
+    const uiTreeIdx = TEA_METHOD_NAMES.indexOf("uiTree");
     const methods =
       active && isIosPlatform(active.platform)
         ? [
-            ...TEA_METHOD_NAMES.slice(0, 5),
+            ...TEA_METHOD_NAMES.slice(0, uiTreeIdx),
             "isAccessibilityReady",
-            ...TEA_METHOD_NAMES.slice(5),
+            ...TEA_METHOD_NAMES.slice(uiTreeIdx),
           ]
         : [...TEA_METHOD_NAMES];
     const activeSignal = this.activeScope?.signal;
@@ -1147,8 +1155,7 @@ export class TeaKernel {
         runtimeInfo = null;
       }
     }
-    const hasHardwareKeyboardConnected =
-      runtimeInfo?.hardwareKeyboardConnected !== undefined;
+    const hasHardwareKeyboardConnected = runtimeInfo?.hardwareKeyboardConnected !== undefined;
     const out = {
       platform: active?.platform ?? null,
       activeSession: active !== null,
@@ -1185,36 +1192,28 @@ export class TeaKernel {
   async listApps(rawOpts?: unknown, traceCtx?: TraceCallContext) {
     const session = this.requireSession();
     this.markTouched();
-    const opts = asObject(rawOpts, "listApps");
-    validateAllowedKeys(opts, ["includeSystemApps", "query"], "listApps");
-    const includeSystem = readOptionalBoolean(opts, "includeSystemApps", "listApps") ?? false;
-    const query = readOptionalString(opts, "query", "listApps");
+    const parsed = this.parseObjectWithSchema(ListAppsOptionsSchema, rawOpts, "listApps");
+    const includeSystem = parsed.includeSystemApps ?? false;
+    const query = parsed.query;
     if (traceCtx) {
       traceCtx.args = { includeSystem, ...(query ? { query } : {}) };
     }
 
-    return this.serializeSession(session, async () => {
-      try {
+    return this.serializeSession(session, () =>
+      this.wrapDeviceCall("listApps", async () => {
         const raw = await session.provider.apps(session.connection, includeSystem);
         const filtered = query ? filterAppsByQuery(raw, query) : raw;
-        const list = makeAppList(filtered);
         if (traceCtx) {
-          traceCtx.result = { total: raw.length, matched: list.total };
+          traceCtx.result = { total: raw.length, matched: filtered.length };
         }
         return {
           total: raw.length,
-          matched: list.total,
+          matched: filtered.length,
           ...(query ? { query } : {}),
-          apps: list.apps,
+          apps: filtered,
         };
-      } catch (err) {
-        const devErr =
-          err instanceof DeviceError
-            ? err
-            : DeviceError.command(err instanceof Error ? err.message : String(err));
-        throw this.kernelError(devErr, "listApps");
-      }
-    });
+      }),
+    );
   }
 
   async openApp(rawAppIdOrOpts: unknown, rawOpts?: unknown, traceCtx?: TraceCallContext) {
@@ -1224,39 +1223,30 @@ export class TeaKernel {
     let entry: string | undefined;
     if (typeof rawAppIdOrOpts === "string") {
       appId = rawAppIdOrOpts;
-      const opts = asObject(rawOpts, "openApp");
-      validateAllowedKeys(opts, ["entry"], "openApp");
-      entry = readOptionalString(opts, "entry", "openApp");
+      const opts = this.asObject(rawOpts, "openApp");
+      this.validateAllowedKeys(opts, ["entry"], "openApp");
+      entry = this.readOptionalString(opts, "entry", "openApp");
     } else {
       if (rawOpts !== undefined) {
-        throw this.kernelError(
-          DeviceError.failure(
-            "invalid_argument",
-            session.provider.capabilities().supportsAppEntry
-              ? "openApp accepts a second options argument only with the string shorthand `tea.openApp(appId, { entry })`."
-              : `openApp does not accept a second options argument on ${session.platform}; call \`tea.openApp(appId)\` or \`tea.openApp({ appId })\`.`,
-          ),
+        throw this.invalidArg(
           "openApp",
+          session.provider.capabilities().supportsAppEntry
+            ? "openApp accepts a second options argument only with the string shorthand `tea.openApp(appId, { entry })`."
+            : `openApp does not accept a second options argument on ${session.platform}; call \`tea.openApp(appId)\` or \`tea.openApp({ appId })\`.`,
         );
       }
-      const opts = asObject(rawAppIdOrOpts, "openApp");
-      validateAllowedKeys(opts, ["appId", "entry"], "openApp");
-      appId = readOptionalString(opts, "appId", "openApp");
-      entry = readOptionalString(opts, "entry", "openApp");
+      const opts = this.asObject(rawAppIdOrOpts, "openApp");
+      this.validateAllowedKeys(opts, ["appId", "entry"], "openApp");
+      appId = this.readOptionalString(opts, "appId", "openApp");
+      entry = this.readOptionalString(opts, "entry", "openApp");
     }
     if (!appId || !appId.trim()) {
-      throw this.kernelError(
-        DeviceError.failure("invalid_argument", "openApp requires a non-empty `appId` identifier."),
-        "openApp",
-      );
+      throw this.invalidArg("openApp", "openApp requires a non-empty `appId` identifier.");
     }
     if (entry !== undefined && !session.provider.capabilities().supportsAppEntry) {
-      throw this.kernelError(
-        DeviceError.failure(
-          "invalid_argument",
-          `openApp \`entry\` is not supported on ${session.platform} (supportsAppEntry=false).`,
-        ),
+      throw this.invalidArg(
         "openApp",
+        `openApp \`entry\` is not supported on ${session.platform} (supportsAppEntry=false).`,
       );
     }
     const trimmedAppId = appId.trim();
@@ -1269,11 +1259,7 @@ export class TeaKernel {
         session,
         "openApp",
         `openApp(${trimmedAppId})`,
-        {
-          kind: "launch",
-          appId: trimmedAppId,
-          ...(entry ? { entry } : {}),
-        },
+        { kind: "launch", appId: trimmedAppId, ...(entry ? { entry } : {}) },
         undefined,
         traceCtx,
       );
@@ -1285,29 +1271,19 @@ export class TeaKernel {
   async closeApp(rawAppIdOrOpts: unknown, traceCtx?: TraceCallContext) {
     const session = this.requireSession();
     this.markTouched();
-    let rawAppId: unknown;
-    if (typeof rawAppIdOrOpts === "string") {
-      rawAppId = rawAppIdOrOpts;
-    } else {
-      const opts = asObject(rawAppIdOrOpts, "closeApp");
-      validateAllowedKeys(opts, ["appId"], "closeApp");
-      rawAppId = opts.appId;
-    }
-    const normalizedAppId = typeof rawAppId === "string" ? rawAppId.trim() : rawAppId;
-    const parsed = parseWithSchema(CloseAppParamsSchema, { appId: normalizedAppId }, "closeApp");
-    if (traceCtx) {
-      traceCtx.args = { appId: parsed.appId };
-    }
+    const rawObj = typeof rawAppIdOrOpts === "string" ? { appId: rawAppIdOrOpts } : rawAppIdOrOpts;
+    const obj = this.asObject(rawObj, "closeApp");
+    this.validateAllowedKeys(obj, Object.keys(CloseAppParamsSchema.shape), "closeApp");
+    const normalizedAppId = typeof obj.appId === "string" ? obj.appId.trim() : obj.appId;
+    const parsed = this.parseWithSchema(CloseAppParamsSchema, { appId: normalizedAppId }, "closeApp");
+    if (traceCtx) traceCtx.args = { appId: parsed.appId };
 
     return this.serializeSession(session, async () => {
       const out = await this.runAction(
         session,
         "closeApp",
         `closeApp(${parsed.appId})`,
-        {
-          kind: "stop",
-          appId: parsed.appId,
-        },
+        { kind: "stop", appId: parsed.appId },
         undefined,
         traceCtx,
       );
@@ -1319,28 +1295,27 @@ export class TeaKernel {
   async openUrl(rawOpts: unknown, traceCtx?: TraceCallContext) {
     const session = this.requireSession();
     this.markTouched();
-    let urlInput: unknown;
-    if (typeof rawOpts === "string") {
-      urlInput = rawOpts;
-    } else {
-      const opts = asObject(rawOpts, "openUrl");
-      validateAllowedKeys(opts, ["url"], "openUrl");
-      urlInput = opts.url;
+    const rawObj = typeof rawOpts === "string" ? { url: rawOpts } : rawOpts;
+    const parsed = this.parseObjectWithSchema(OpenUrlParamsSchema, rawObj, "openUrl");
+    let validatedUrl: string;
+    try {
+      validatedUrl = validateOpenUrl(parsed.url);
+    } catch (err) {
+      throw this.kernelError(
+        err instanceof DeviceError
+          ? err
+          : DeviceError.failure("invalid_argument", err instanceof Error ? err.message : String(err)),
+        "openUrl",
+      );
     }
-    const parsed = parseWithSchema(OpenUrlParamsSchema, { url: urlInput }, "openUrl");
-    if (traceCtx) {
-      traceCtx.args = { url: parsed.url };
-    }
+    if (traceCtx) traceCtx.args = { url: validatedUrl };
 
     return this.serializeSession(session, async () => {
       const out = await this.runAction(
         session,
         "openUrl",
-        `openUrl(${JSON.stringify(parsed.url)})`,
-        {
-          kind: "open_url",
-          url: parsed.url,
-        },
+        `openUrl(${JSON.stringify(validatedUrl)})`,
+        { kind: "open_url", url: validatedUrl },
         undefined,
         traceCtx,
       );
@@ -1352,21 +1327,15 @@ export class TeaKernel {
   async isAccessibilityReady(args: readonly unknown[], traceCtx?: TraceCallContext) {
     const session = this.requireSession();
     if (!isIosPlatform(session.platform)) {
-      throw this.kernelError(
-        DeviceError.failure(
-          "invalid_argument",
-          "`isAccessibilityReady()` is only supported on iOS platforms.",
-        ),
+      throw this.invalidArg(
         "isAccessibilityReady",
+        "`isAccessibilityReady()` is only supported on iOS platforms.",
       );
     }
     if (args.slice(1).some((arg) => arg !== undefined)) {
-      throw this.kernelError(
-        DeviceError.failure(
-          "invalid_argument",
-          "`isAccessibilityReady()` accepts at most one optional argument: `appId` string or `{ appId?: string }`.",
-        ),
+      throw this.invalidArg(
         "isAccessibilityReady",
+        "`isAccessibilityReady()` accepts at most one optional argument: `appId` string or `{ appId?: string }`.",
       );
     }
     const rawArg = args[0];
@@ -1377,35 +1346,20 @@ export class TeaKernel {
         rawAppId = rawArg;
       } else if (rawArg !== null && typeof rawArg === "object" && !Array.isArray(rawArg)) {
         const obj = rawArg as Record<string, unknown>;
-        validateAllowedKeys(obj, ["appId"], "isAccessibilityReady");
+        this.validateAllowedKeys(obj, ["appId"], "isAccessibilityReady");
         rawAppId = obj.appId;
       } else {
-        throw this.kernelError(
-          DeviceError.failure(
-            "invalid_argument",
-            "`isAccessibilityReady()` expects an optional `appId` string or `{ appId?: string }` object.",
-          ),
+        throw this.invalidArg(
           "isAccessibilityReady",
+          "`isAccessibilityReady()` expects an optional `appId` string or `{ appId?: string }` object.",
         );
       }
       if (rawAppId !== undefined) {
-        if (typeof rawAppId !== "string") {
-          throw this.kernelError(
-            DeviceError.failure(
-              "invalid_argument",
-              "isAccessibilityReady `appId` must be a non-empty string without whitespace.",
-            ),
+        const trimmed = typeof rawAppId === "string" ? rawAppId.trim() : "";
+        if (typeof rawAppId !== "string" || trimmed.length === 0 || /\s/.test(trimmed)) {
+          throw this.invalidArg(
             "isAccessibilityReady",
-          );
-        }
-        const trimmed = rawAppId.trim();
-        if (trimmed.length === 0 || /\s/.test(trimmed)) {
-          throw this.kernelError(
-            DeviceError.failure(
-              "invalid_argument",
-              "isAccessibilityReady `appId` must be a non-empty string without whitespace.",
-            ),
-            "isAccessibilityReady",
+            "isAccessibilityReady `appId` must be a non-empty string without whitespace.",
           );
         }
         targetApp = trimmed;
@@ -1420,11 +1374,9 @@ export class TeaKernel {
     }
     this.markTouched();
 
-    return this.serializeSession(session, async () => {
-      if (traceCtx) {
-        traceCtx.args = targetApp !== null ? { appId: targetApp } : {};
-      }
-      try {
+    return this.serializeSession(session, () => {
+      if (traceCtx) traceCtx.args = targetApp !== null ? { appId: targetApp } : {};
+      return this.wrapDeviceCall("isAccessibilityReady", async () => {
         const result = await providerFn.call(session.provider, session.connection, targetApp);
         if (result.ready && result.app !== null) {
           session.observePage(result.app);
@@ -1448,45 +1400,31 @@ export class TeaKernel {
                 : "ready=false";
         }
         return out;
-      } catch (err) {
-        const devErr =
-          err instanceof DeviceError
-            ? err
-            : DeviceError.command(err instanceof Error ? err.message : String(err));
-        throw this.kernelError(devErr, "isAccessibilityReady");
-      }
+      });
     });
   }
 
   async uiTree(rawOpts?: unknown, traceCtx?: TraceCallContext) {
     const session = this.requireSession();
     this.markTouched();
-    const opts = asObject(rawOpts, "uiTree");
-    validateAllowedKeys(opts, ["includeSystemUi"], "uiTree");
-    const includeSystemUi = readOptionalBoolean(opts, "includeSystemUi", "uiTree") ?? false;
-    if (traceCtx) {
-      traceCtx.args = { includeSystemUi };
-    }
+    const parsed = this.parseObjectWithSchema(UiTreeOptionsSchema, rawOpts, "uiTree");
+    const includeSystemUi = parsed.includeSystemUi ?? false;
+    if (traceCtx) traceCtx.args = { includeSystemUi };
 
-    return this.serializeSession(session, async () => {
-      try {
+    return this.serializeSession(session, () =>
+      this.wrapDeviceCall("uiTree", async () => {
         let delayedMs = 0;
         if (this.uiTreeMinIntervalMs > 0 && session.lastUiTreeFinishedAtMs !== null) {
-          const elapsed = Date.now() - session.lastUiTreeFinishedAtMs;
-          const remaining = this.uiTreeMinIntervalMs - elapsed;
+          const remaining = this.uiTreeMinIntervalMs - (Date.now() - session.lastUiTreeFinishedAtMs);
           if (remaining > 0) {
             const waitStart = Date.now();
             await sleep(remaining, this.activeScope?.signal);
             delayedMs = Math.max(1, Date.now() - waitStart);
-            if (traceCtx) {
-              traceCtx.delayedMs = delayedMs;
-            }
+            if (traceCtx) traceCtx.delayedMs = delayedMs;
             this.activeScope?.recordUiTreeThrottle(delayedMs, this.uiTreeMinIntervalMs);
           }
         }
-        const treeCapture = normalizeTreeResult(
-          await session.provider.tree(session.connection, includeSystemUi),
-        );
+        const treeCapture = await session.provider.tree(session.connection, includeSystemUi);
         const tree = treeCapture.tree;
         const page = session.observePage(
           treeCapture.page !== undefined
@@ -1494,18 +1432,14 @@ export class TeaKernel {
             : await session.provider.page(session.connection),
         );
         const dims = parseCompactTreeDimensions(tree);
-        if (dims) {
-          session.observation.recordGeometry(dims.width, dims.height);
-        }
+        if (dims) session.recordGeometry(dims.width, dims.height);
         const saved = session.runDir.saveTree(tree, "uitree");
         session.lastUiTreeFinishedAtMs = Date.now();
         const treeLines = tree ? tree.split(/\r?\n/).length : 0;
         if (traceCtx) {
           traceCtx.page = page;
           traceCtx.tree = saved.runRelPath;
-          traceCtx.result = {
-            tree_lines: treeLines,
-          };
+          traceCtx.result = { tree_lines: treeLines };
           const delaySuffix = delayedMs > 0 ? `, ${formatUiTreeThrottleDelay(delayedMs)}` : "";
           traceCtx.callSummary = `${saved.relPath} (${treeLines} lines${delaySuffix})`;
         }
@@ -1514,117 +1448,80 @@ export class TeaKernel {
           tree,
           savedPath: saved.relPath,
         };
-      } catch (err) {
-        const devErr =
-          err instanceof DeviceError
-            ? err
-            : DeviceError.command(err instanceof Error ? err.message : String(err));
-        throw this.kernelError(devErr, "uiTree");
-      }
-    });
+      }),
+    );
   }
 
   async findElements(rawSelector: unknown, traceCtx?: TraceCallContext) {
     const session = this.requireSession();
     this.markTouched();
-    const obj = asObject(rawSelector, "findElements");
-    validateAllowedKeys(obj, [...SELECTOR_KEYS, "includeSystemUi", "limit"], "findElements");
-    const criteria = extractSelectorOrThrow(obj, "findElements");
-    if (isCriteriaEmpty(criteria)) {
-      throw this.kernelError(
-        new DeviceError(
-          "command",
-          "invalid_selector",
-          "Provide at least one matchText, matchLabel, matchType, or matchId field.",
-        ),
-        "findElements",
-      );
-    }
-    let wired: Record<string, unknown>;
-    try {
-      wired = wireCriteria(criteria);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      const devErr = new DeviceError("command", "invalid_selector", msg);
-      throw this.kernelError(devErr, "findElements", describeCriteria(criteria));
-    }
+    const obj = this.asObject(rawSelector, "findElements");
+    this.validateAllowedKeys(obj, [...SELECTOR_KEYS, "includeSystemUi", "limit"], "findElements");
+    const { criteria, wired, desc } = this.parseAndWireSelector(
+      obj,
+      "findElements",
+      "Provide at least one matchText, matchLabel, matchType, or matchId field.",
+      true,
+    );
 
-    const includeSystemUi = readOptionalBoolean(obj, "includeSystemUi", "findElements") ?? false;
-    const rawLimit = readOptionalNumber(obj, "limit", "findElements") ?? 20;
+    const includeSystemUi = this.readOptionalBoolean(obj, "includeSystemUi", "findElements") ?? false;
+    const rawLimit = this.readOptionalNumber(obj, "limit", "findElements") ?? 20;
     const limit = Math.min(100, Math.max(1, Math.round(rawLimit)));
     if (traceCtx) {
-      traceCtx.args = {
-        selector: sanitizeTraceValue(criteria),
-        includeSystemUi,
-        limit,
-      };
+      traceCtx.args = { selector: sanitizeTraceValue(criteria), includeSystemUi, limit };
     }
 
-    return this.serializeSession(session, async () => {
-      try {
-        const findBody = {
-          selector: wired,
-          include_system_ui: includeSystemUi,
-          limit,
-        };
-        const capture = session.provider.findElements
-          ? await session.provider.findElements(session.connection, findBody)
-          : {
-              matches: await session.provider.perform(
-                session.connection,
-                "find_elements",
-                findBody,
-              ),
-            };
-        const dims = capture.geometry ?? parseCompactTreeDimensions(capture.matches);
-        if (dims && dims.width > 0 && dims.height > 0) {
-          session.observation.recordGeometry(dims.width, dims.height);
-        }
-        const page =
-          capture.page !== undefined
-            ? session.observePage(capture.page)
-            : session.currentPage;
-        const count = countTopLevelMatches(capture.matches);
-        const matches = count === 0 ? "" : capture.matches;
-        if (traceCtx) {
-          traceCtx.page = page;
-          traceCtx.result = { count };
-          traceCtx.callSummary = `${describeCriteria(criteria)} -> ${count} matched`;
-        }
-        return {
-          ...foregroundField(session.platform, page),
-          matches,
-          count,
-        };
-      } catch (err) {
-        const devErr =
-          err instanceof DeviceError
-            ? err
-            : DeviceError.command(err instanceof Error ? err.message : String(err));
-        throw this.kernelError(devErr, "findElements", describeCriteria(criteria));
-      }
-    });
+    return this.serializeSession(session, () =>
+      this.wrapDeviceCall(
+        "findElements",
+        async () => {
+          const capture = await this.queryElements(session, {
+            selector: wired,
+            include_system_ui: includeSystemUi,
+            limit,
+          });
+          const dims = capture.geometry ?? parseCompactTreeDimensions(capture.matches);
+          if (dims && dims.width > 0 && dims.height > 0) {
+            session.recordGeometry(dims.width, dims.height);
+          }
+          const page =
+            capture.page !== undefined
+              ? session.observePage(capture.page)
+              : session.currentPage;
+          const count = countTopLevelMatches(capture.matches);
+          const matches = count === 0 ? "" : capture.matches;
+          if (traceCtx) {
+            traceCtx.page = page;
+            traceCtx.result = { count };
+            traceCtx.callSummary = `${desc} -> ${count} matched`;
+          }
+          return {
+            ...foregroundField(session.platform, page),
+            matches,
+            count,
+          };
+        },
+        { selectorNote: desc },
+      ),
+    );
   }
 
   async screenshot(rawOpts?: unknown, traceCtx?: TraceCallContext): Promise<ScreenshotHandle> {
     const session = this.requireSession();
     this.markTouched();
     if (rawOpts !== undefined) {
-      const opts = asObject(rawOpts, "screenshot");
-      validateAllowedKeys(opts, [], "screenshot");
+      const opts = this.asObject(rawOpts, "screenshot");
+      this.validateAllowedKeys(opts, [], "screenshot");
     }
-    if (traceCtx) {
-      traceCtx.args = {};
-    }
+    if (traceCtx) traceCtx.args = {};
 
-    return this.serializeSession(session, async () => {
-      try {
+    return this.serializeSession(session, () =>
+      this.wrapDeviceCall("screenshot", async () => {
         const frame = await session.provider.shot(session.connection);
-        session.observation.recordGeometry(frame.meta.width, frame.meta.height);
-
+        session.recordGeometry(frame.meta.width, frame.meta.height);
         const saved = session.runDir.saveShot(frame.bytes, frame.meta.format, "screenshot");
         const imageId = randomUUID();
-        const shotMeta = {
+        session.recordIssuedShot(imageId, {
           mimeType: mimeForFormat(frame.meta.format),
           width: frame.meta.width,
           height: frame.meta.height,
@@ -1632,9 +1529,7 @@ export class TeaKernel {
           savedPath: saved.absPath,
           relPath: saved.relPath,
           runRelPath: saved.runRelPath,
-        };
-        session.recordIssuedShot(imageId, shotMeta);
-
+        });
         if (traceCtx) {
           traceCtx.shot = saved.runRelPath;
           traceCtx.result = {
@@ -1644,7 +1539,6 @@ export class TeaKernel {
           };
           traceCtx.callSummary = `${saved.relPath} (${frame.meta.width}x${frame.meta.height})`;
         }
-
         return {
           __teaImageId: imageId,
           __teaRelPath: saved.relPath,
@@ -1653,14 +1547,8 @@ export class TeaKernel {
           format: frame.meta.format,
           savedPath: saved.relPath,
         };
-      } catch (err) {
-        const devErr =
-          err instanceof DeviceError
-            ? err
-            : DeviceError.command(err instanceof Error ? err.message : String(err));
-        throw this.kernelError(devErr, "screenshot");
-      }
-    });
+      }),
+    );
   }
 
   async click(rawTarget: unknown, rawOpts?: unknown, traceCtx?: TraceCallContext) {
@@ -1669,29 +1557,18 @@ export class TeaKernel {
 
     if (Array.isArray(rawTarget)) {
       if (rawTarget.length !== 2) {
-        throw makeKernelError(
-          DeviceError.failure("invalid_argument", "Coordinate tuple must be [x, y]."),
-          "click",
-        );
+        throw this.invalidArg("click", "Coordinate tuple must be [x, y].");
       }
       const [x, y] = rawTarget as [unknown, unknown];
-      if (
-        typeof x !== "number" ||
-        !Number.isFinite(x) ||
-        typeof y !== "number" ||
-        !Number.isFinite(y)
-      ) {
-        throw makeKernelError(
-          DeviceError.failure("invalid_argument", "Coordinate tuple [x, y] requires finite numbers."),
-          "click",
-        );
+      if (!isFiniteNumber(x) || !isFiniteNumber(y)) {
+        throw this.invalidArg("click", "Coordinate tuple [x, y] requires finite numbers.");
       }
-      const opts = asObject(rawOpts, "click");
-      validateAllowedKeys(opts, COORD_OPT_KEYS, "click");
+      const opts = this.asObject(rawOpts, "click");
+      this.validateAllowedKeys(opts, COORD_OPT_KEYS, "click");
       return this.dispatchCoordinateClick(session, x, y, opts, traceCtx);
     }
 
-    const obj = asObject(rawTarget, "click");
+    const obj = this.asObject(rawTarget, "click");
     let locatedTarget: ReturnType<typeof extractLocateClickTarget> = null;
     try {
       locatedTarget = extractLocateClickTarget(obj);
@@ -1700,11 +1577,11 @@ export class TeaKernel {
         err instanceof DeviceError
           ? err
           : DeviceError.failure("vision_target_not_found", err instanceof Error ? err.message : String(err));
-      throw makeKernelError(devErr, "click");
+      throw this.kernelError(devErr, "click");
     }
     if (locatedTarget) {
-      const extraOpts = asObject(rawOpts, "click");
-      validateAllowedKeys(extraOpts, COORD_OPT_KEYS, "click");
+      const extraOpts = this.asObject(rawOpts, "click");
+      this.validateAllowedKeys(extraOpts, COORD_OPT_KEYS, "click");
       return this.dispatchCoordinateClick(
         session,
         locatedTarget.x,
@@ -1728,63 +1605,36 @@ export class TeaKernel {
 
     if (obj.ref !== undefined) {
       if (!session.provider.capabilities().supportsElementRef) {
-        throw makeKernelError(
-          DeviceError.failure(
-            "invalid_argument",
-            "ref targeting is only supported on iOS platforms.",
-          ),
-          "click",
-        );
+        throw this.invalidArg("click", "ref targeting is only supported on iOS platforms.");
       }
       if (rawX !== undefined || rawY !== undefined) {
-        throw makeKernelError(
-          DeviceError.failure(
-            "invalid_argument",
-            "Provide either ref or coordinates (x, y), not both.",
-          ),
-          "click",
-        );
+        throw this.invalidArg("click", "Provide either ref or coordinates (x, y), not both.");
       }
       if (SELECTOR_KEYS.some((k) => obj[k] !== undefined)) {
-        throw makeKernelError(
-          DeviceError.failure(
-            "invalid_argument",
-            "ref cannot be combined with selector fields (matchText, matchLabel, matchType, matchId, anchorText, matchIndex, matchMode).",
-          ),
+        throw this.invalidArg(
           "click",
+          "ref cannot be combined with selector fields (matchText, matchLabel, matchType, matchId, anchorText, matchIndex, matchMode).",
         );
       }
       if (rawOpts !== undefined) {
-        throw makeKernelError(
-          DeviceError.failure(
-            "invalid_argument",
-            "Element ref click options (longPress, timeoutMs) belong on the target object; the second argument is only for coordinate/located clicks.",
-          ),
+        throw this.invalidArg(
           "click",
+          "Element ref click options (longPress, timeoutMs) belong on the target object; the second argument is only for coordinate/located clicks.",
         );
       }
-      validateAllowedKeys(obj, REF_CLICK_OPT_KEYS, "click");
-      if (typeof obj.ref !== "string" || !ELEMENT_REF_PATTERN.test(obj.ref)) {
-        throw makeKernelError(
-          DeviceError.failure(
-            "invalid_argument",
-            'ref must be a string matching "@e<positive-int>" (e.g. "@e9").',
-          ),
-          "click",
-        );
-      }
-      const ref = obj.ref;
-      const longPress = readOptionalBoolean(obj, "longPress", "click") ?? false;
-      const { explicit: explicitTimeout, timeoutMs } = readStrictClickTimeoutMs(obj);
-
+      this.validateAllowedKeys(obj, REF_CLICK_OPT_KEYS, "click");
+      const ref = this.parseElementRef(
+        session,
+        obj.ref,
+        "click",
+        'ref must be a string matching "@e<positive-int>" (e.g. "@e9").',
+      );
+      const longPress = this.readOptionalBoolean(obj, "longPress", "click") ?? false;
+      const { explicit: explicitTimeout, timeoutMs } = this.readStrictClickTimeoutMs(obj);
       const op = longPress ? "long_press" : "click_element";
       const label = `${longPress ? "longPress" : "click"}(ref=${JSON.stringify(ref)})`;
       if (traceCtx) {
-        traceCtx.args = {
-          ref,
-          longPress,
-          ...(explicitTimeout ? { timeoutMs } : {}),
-        };
+        traceCtx.args = { ref, longPress, ...(explicitTimeout ? { timeoutMs } : {}) };
       }
 
       return this.serializeSession(session, async () => {
@@ -1795,11 +1645,7 @@ export class TeaKernel {
           {
             kind: "device",
             op,
-            body: {
-              ref,
-              timeout_ms: timeoutMs,
-              ...(longPress ? { duration_ms: HOLD_MS } : {}),
-            },
+            body: { ref, timeout_ms: timeoutMs, ...(longPress ? { duration_ms: HOLD_MS } : {}) },
           },
           ref,
           traceCtx,
@@ -1810,79 +1656,39 @@ export class TeaKernel {
     }
 
     if (rawX !== undefined || rawY !== undefined) {
-      const hasSelectorKeys = SELECTOR_KEYS.some((k) => obj[k] !== undefined);
-      if (hasSelectorKeys) {
-        throw makeKernelError(
-          DeviceError.failure(
-            "invalid_argument",
-            "Provide either coordinates (x, y) or a selector (matchText/...), not both.",
-          ),
+      if (SELECTOR_KEYS.some((k) => obj[k] !== undefined)) {
+        throw this.invalidArg(
           "click",
+          "Provide either coordinates (x, y) or a selector (matchText/...), not both.",
         );
       }
-      validateAllowedKeys(obj, ["x", "y", ...COORD_OPT_KEYS], "click");
-      if (
-        typeof rawX !== "number" ||
-        !Number.isFinite(rawX) ||
-        typeof rawY !== "number" ||
-        !Number.isFinite(rawY)
-      ) {
-        throw makeKernelError(
-          DeviceError.failure("invalid_argument", "Coordinate click requires finite numeric x and y."),
-          "click",
-        );
+      this.validateAllowedKeys(obj, ["x", "y", ...COORD_OPT_KEYS], "click");
+      if (!isFiniteNumber(rawX) || !isFiniteNumber(rawY)) {
+        throw this.invalidArg("click", "Coordinate click requires finite numeric x and y.");
       }
-      const extraOpts = asObject(rawOpts, "click");
-      validateAllowedKeys(extraOpts, COORD_OPT_KEYS, "click");
+      const extraOpts = this.asObject(rawOpts, "click");
+      this.validateAllowedKeys(extraOpts, COORD_OPT_KEYS, "click");
       return this.dispatchCoordinateClick(session, rawX, rawY, { ...extraOpts, ...obj }, traceCtx);
     }
 
     if (rawOpts !== undefined) {
-      throw makeKernelError(
-        DeviceError.failure(
-          "invalid_argument",
-          "Selector click options (includeSystemUi, longPress, timeoutMs) belong on the selector object; the second argument is only for coordinate/located clicks.",
-        ),
+      throw this.invalidArg(
         "click",
+        "Selector click options (includeSystemUi, longPress, timeoutMs) belong on the selector object; the second argument is only for coordinate/located clicks.",
       );
     }
-    validateAllowedKeys(
+    this.validateAllowedKeys(obj, [...SELECTOR_KEYS, "includeSystemUi", "longPress", "timeoutMs"], "click");
+    const { criteria, wired, desc } = this.parseAndWireSelector(
       obj,
-      [...SELECTOR_KEYS, "includeSystemUi", "longPress", "timeoutMs"],
       "click",
+      "click requires coordinates ([x, y] / { x, y }) or at least one matchText, matchLabel, matchType, or matchId field.",
     );
-    const criteria = extractSelectorOrThrow(obj, "click");
 
-    if (isCriteriaEmpty(criteria)) {
-      throw makeKernelError(
-        new DeviceError(
-          "command",
-          "invalid_selector",
-          "click requires coordinates ([x, y] / { x, y }) or at least one matchText, matchLabel, matchType, or matchId field.",
-        ),
-        "click",
-      );
-    }
-
-    let wired: Record<string, unknown>;
-    try {
-      wired = wireCriteria(criteria);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      throw makeKernelError(new DeviceError("command", "invalid_selector", msg), "click");
-    }
-
-    const includeSystemUi = readOptionalBoolean(obj, "includeSystemUi", "click") ?? false;
-    const longPress = readOptionalBoolean(obj, "longPress", "click") ?? false;
-    const { explicit: explicitTimeout, timeoutMs } = readStrictClickTimeoutMs(obj);
-
+    const includeSystemUi = this.readOptionalBoolean(obj, "includeSystemUi", "click") ?? false;
+    const longPress = this.readOptionalBoolean(obj, "longPress", "click") ?? false;
+    const { explicit: explicitTimeout, timeoutMs } = this.readStrictClickTimeoutMs(obj);
     const op = longPress ? "long_press" : "click_element";
-    const desc = describeCriteria(criteria);
     const label = `${longPress ? "longPress" : "click"}(${desc})`;
-    const selector = {
-      ...wired,
-      include_system_ui: includeSystemUi,
-    };
     if (traceCtx) {
       traceCtx.args = {
         selector: sanitizeTraceValue(criteria),
@@ -1901,7 +1707,7 @@ export class TeaKernel {
           kind: "device",
           op,
           body: {
-            selector,
+            selector: { ...wired, include_system_ui: includeSystemUi },
             timeout_ms: timeoutMs,
             ...(longPress ? { duration_ms: HOLD_MS } : {}),
           },
@@ -1921,69 +1727,37 @@ export class TeaKernel {
     opts: Record<string, unknown>,
     traceCtx?: TraceCallContext,
   ) {
-    const rawUnit = readOptionalString(opts, "unit", "click");
-    let unit: "px" | "percent" | undefined;
-    if (rawUnit !== undefined) {
-      const normalized = rawUnit.trim().toLowerCase();
-      if (normalized !== "px" && normalized !== "percent") {
-        throw makeKernelError(
-          DeviceError.failure("invalid_argument", 'unit must be "px" or "percent".'),
-          "click",
-        );
-      }
-      unit = normalized;
-    }
+    const unit = this.parseCoordUnit(opts, "click", 'unit must be "px" or "percent".');
+    this.assertCoordRange(
+      [x, y],
+      unit,
+      "click",
+      "Percent coordinates x and y must be within 0..100.",
+      "Pixel coordinates x and y must be non-negative.",
+    );
 
-    if (unit === "percent") {
-      if (x < 0 || x > 100 || y < 0 || y > 100) {
-        throw makeKernelError(
-          DeviceError.failure("invalid_argument", "Percent coordinates x and y must be within 0..100."),
-          "click",
-        );
-      }
-    } else if (x < 0 || y < 0) {
-      throw makeKernelError(
-        DeviceError.failure("invalid_argument", "Pixel coordinates x and y must be non-negative."),
-        "click",
-      );
-    }
-
-    const longPress = readOptionalBoolean(opts, "longPress", "click") ?? false;
-    const rawDuration = readOptionalNumber(opts, "durationMs", "click");
+    const longPress = this.readOptionalBoolean(opts, "longPress", "click") ?? false;
+    const rawDuration = this.readOptionalNumber(opts, "durationMs", "click");
     let resolvedDurationMs: number | undefined;
     if (rawDuration !== undefined) {
       if (rawDuration < 40 || rawDuration > 10_000) {
-        throw makeKernelError(
-          DeviceError.failure("invalid_argument", "durationMs must be between 40 and 10000 ms."),
-          "click",
-        );
+        throw this.invalidArg("click", "durationMs must be between 40 and 10000 ms.");
       }
       resolvedDurationMs = Math.round(rawDuration);
     } else if (longPress) {
       resolvedDurationMs = HOLD_MS;
     }
 
-    const expW = readOptionalNumber(opts, "expectedWidth", "click");
-    const expH = readOptionalNumber(opts, "expectedHeight", "click");
+    const expW = this.readOptionalNumber(opts, "expectedWidth", "click");
+    const expH = this.readOptionalNumber(opts, "expectedHeight", "click");
     if ((expW !== undefined) !== (expH !== undefined)) {
-      throw makeKernelError(
-        DeviceError.failure("invalid_argument", "Provide both expectedWidth and expectedHeight together."),
-        "click",
-      );
+      throw this.invalidArg("click", "Provide both expectedWidth and expectedHeight together.");
     }
-    let expectedWidth = expW !== undefined ? Math.round(expW) : session.observation.geometry?.width;
-    let expectedHeight = expH !== undefined ? Math.round(expH) : session.observation.geometry?.height;
+    let expectedWidth = expW !== undefined ? Math.round(expW) : session.geometry?.width;
+    let expectedHeight = expH !== undefined ? Math.round(expH) : session.geometry?.height;
     if (expectedWidth !== undefined && expectedHeight !== undefined) {
-      if (
-        !Number.isFinite(expectedWidth) ||
-        !Number.isFinite(expectedHeight) ||
-        expectedWidth <= 0 ||
-        expectedHeight <= 0
-      ) {
-        throw makeKernelError(
-          DeviceError.failure("invalid_argument", "expectedWidth and expectedHeight must be positive integers."),
-          "click",
-        );
+      if (!isFiniteNumber(expectedWidth) || !isFiniteNumber(expectedHeight) || expectedWidth <= 0 || expectedHeight <= 0) {
+        throw this.invalidArg("click", "expectedWidth and expectedHeight must be positive integers.");
       }
     } else {
       expectedWidth = undefined;
@@ -1991,11 +1765,8 @@ export class TeaKernel {
     }
 
     const coordText = `${Math.round(x * 100) / 100},${Math.round(y * 100) / 100}${unit === "percent" ? "%" : ""}`;
-    const rawDesc = readOptionalString(opts, "description", "click");
-    const description =
-      rawDesc && rawDesc.trim().length > 0
-        ? rawDesc.trim()
-        : `point (${coordText})`;
+    const rawDesc = this.readOptionalString(opts, "description", "click");
+    const description = rawDesc && rawDesc.trim().length > 0 ? rawDesc.trim() : `point (${coordText})`;
     const label = `${longPress ? "longPress" : "click"}(${coordText})`;
     if (traceCtx) {
       traceCtx.args = {
@@ -2033,100 +1804,71 @@ export class TeaKernel {
     });
   }
 
-  async typeText(
-    rawTextOrOpts: unknown,
-    rawOpts?: unknown,
-    traceCtx?: TraceCallContext,
-  ) {
+  async typeText(rawTextOrOpts: unknown, rawOpts?: unknown, traceCtx?: TraceCallContext) {
     const session = this.requireSession();
     this.markTouched();
     const caps = session.provider.capabilities();
 
     let textInput: unknown;
-    let rawAppend: boolean | undefined;
+    let optsObj: Record<string, unknown> | undefined;
+    let allowedKeys: readonly string[];
 
     if (typeof rawTextOrOpts === "string") {
       textInput = rawTextOrOpts;
       if (rawOpts !== undefined) {
-        const opts = asObject(rawOpts, "typeText");
-        if (!caps.supportsInputAppend && opts.append !== undefined) {
-          throw makeKernelError(
-            DeviceError.failure(
-              "invalid_argument",
-              `typeText \`append\` is not supported on ${session.platform}; ${session.platform} typeText dispatches keyboard input to the focused field without an \`append\` option.`,
-            ),
-            "typeText",
-          );
-        }
-        validateAllowedKeys(opts, caps.supportsInputAppend ? ["append"] : [], "typeText");
-        rawAppend = readOptionalBoolean(opts, "append", "typeText");
+        optsObj = this.asObject(rawOpts, "typeText");
       }
+      allowedKeys = caps.supportsInputAppend ? ["append"] : [];
     } else {
       if (rawOpts !== undefined) {
-        throw makeKernelError(
-          DeviceError.failure(
-            "invalid_argument",
-            caps.supportsInputAppend
-              ? "typeText accepts a second options argument only with the string shorthand `tea.typeText(text, { append })`."
-              : `typeText does not accept a second options argument on ${session.platform}; call \`tea.typeText(text)\` or \`tea.typeText({ text })\`.`,
-          ),
+        throw this.invalidArg(
           "typeText",
+          caps.supportsInputAppend
+            ? "typeText accepts a second options argument only with the string shorthand `tea.typeText(text, { append })`."
+            : `typeText does not accept a second options argument on ${session.platform}; call \`tea.typeText(text)\` or \`tea.typeText({ text })\`.`,
         );
       }
-      const obj = asObject(rawTextOrOpts, "typeText");
-      if (!caps.supportsInputAppend && obj.append !== undefined) {
-        throw makeKernelError(
-          DeviceError.failure(
-            "invalid_argument",
-            `typeText \`append\` is not supported on ${session.platform}; ${session.platform} typeText dispatches keyboard input to the focused field without an \`append\` option.`,
-          ),
-          "typeText",
-        );
-      }
-      validateAllowedKeys(
-        obj,
-        caps.supportsInputAppend ? ["text", "append"] : ["text"],
-        "typeText",
-      );
-      textInput = obj.text;
-      rawAppend = readOptionalBoolean(obj, "append", "typeText");
+      optsObj = this.asObject(rawTextOrOpts, "typeText");
+      textInput = optsObj.text;
+      allowedKeys = caps.supportsInputAppend ? ["text", "append"] : ["text"];
     }
 
-    if (typeof textInput !== "string") {
-      throw makeKernelError(
-        DeviceError.failure("invalid_argument", "typeText requires a string `text`."),
-        "typeText",
-      );
+    if (optsObj) {
+      if (!caps.supportsInputAppend && optsObj.append !== undefined) {
+        throw this.invalidArg(
+          "typeText",
+          `typeText \`append\` is not supported on ${session.platform}; ${session.platform} typeText dispatches keyboard input to the focused field without an \`append\` option.`,
+        );
+      }
+      this.validateAllowedKeys(optsObj, allowedKeys, "typeText");
     }
-    const text = textInput;
-    if (text.length === 0 && isIosPlatform(session.platform)) {
-      throw makeKernelError(
-        DeviceError.failure(
-          "invalid_argument",
-          `typeText requires a non-empty \`text\` string on ${session.platform}; an empty string does not clear existing text on iOS. Tap a clear button or call \`tea.pressKey("backspace", { count })\` instead.`,
-        ),
+    const rawAppend = optsObj ? this.readOptionalBoolean(optsObj, "append", "typeText") : undefined;
+
+    if (typeof textInput !== "string") {
+      throw this.invalidArg("typeText", "typeText requires a string `text`.");
+    }
+    if (textInput.length === 0 && isIosPlatform(session.platform)) {
+      throw this.invalidArg(
         "typeText",
+        `typeText requires a non-empty \`text\` string on ${session.platform}; an empty string does not clear existing text on iOS. Tap a clear button or call \`tea.pressKey("backspace", { count })\` instead.`,
       );
     }
 
     const append = rawAppend ?? false;
     if (traceCtx) {
-      traceCtx.args = {
-        text,
-        ...(caps.supportsInputAppend ? { append } : {}),
-      };
+      traceCtx.args = { text: textInput, ...(caps.supportsInputAppend ? { append } : {}) };
     }
 
     return this.serializeSession(session, async () => {
-      const body: Record<string, unknown> = {
-        text,
-        ...(caps.supportsInputAppend ? { append } : {}),
-      };
       const out = await this.runAction(
         session,
         "typeText",
-        `typeText(${JSON.stringify(text)})`,
-        { kind: "device", op: "type_text", body },
+        `typeText(${JSON.stringify(textInput)})`,
+        {
+          kind: "device",
+          op: "type_text",
+          body: { text: textInput, ...(caps.supportsInputAppend ? { append } : {}) },
+        },
         undefined,
         traceCtx,
       );
@@ -2138,28 +1880,16 @@ export class TeaKernel {
   async setClipboard(rawOpts: unknown, traceCtx?: TraceCallContext) {
     const session = this.requireSession();
     this.markTouched();
-    let rawText: unknown;
-    if (typeof rawOpts === "string") {
-      rawText = rawOpts;
-    } else {
-      const obj = asObject(rawOpts, "setClipboard");
-      validateAllowedKeys(obj, ["text"], "setClipboard");
-      rawText = obj.text;
-    }
-    const parsed = parseWithSchema(SetClipboardParamsSchema, { text: rawText }, "setClipboard");
-    if (traceCtx) {
-      traceCtx.args = { text: parsed.text };
-    }
+    const rawObj = typeof rawOpts === "string" ? { text: rawOpts } : rawOpts;
+    const parsed = this.parseObjectWithSchema(SetClipboardParamsSchema, rawObj, "setClipboard");
+    if (traceCtx) traceCtx.args = { text: parsed.text };
 
     return this.serializeSession(session, async () => {
       const out = await this.runAction(
         session,
         "setClipboard",
         `setClipboard(${JSON.stringify(parsed.text)})`,
-        {
-          kind: "set_clipboard",
-          text: parsed.text,
-        },
+        { kind: "set_clipboard", text: parsed.text },
         undefined,
         traceCtx,
       );
@@ -2177,7 +1907,7 @@ export class TeaKernel {
         return { width: metrics.width, height: metrics.height };
       }
     }
-    const cached = session.observation.geometry;
+    const cached = session.geometry;
     if (cached && cached.width > 0 && cached.height > 0) {
       return cached;
     }
@@ -2190,17 +1920,14 @@ export class TeaKernel {
   async swipe(rawOpts: unknown, traceCtx?: TraceCallContext) {
     const session = this.requireSession();
     this.markTouched();
-    const obj = asObject(rawOpts, "swipe");
-    validateAllowedKeys(obj, ALL_SWIPE_KEYS, "swipe");
+    const obj = this.asObject(rawOpts, "swipe");
+    this.validateAllowedKeys(obj, ALL_SWIPE_KEYS, "swipe");
 
-    const rawDuration = readOptionalNumber(obj, "durationMs", "swipe");
+    const rawDuration = this.readOptionalNumber(obj, "durationMs", "swipe");
     let explicitDurationMs: number | undefined;
     if (rawDuration !== undefined) {
       if (rawDuration < 50 || rawDuration > 5000) {
-        throw makeKernelError(
-          DeviceError.failure("invalid_argument", "swipe durationMs must be between 50 and 5000."),
-          "swipe",
-        );
+        throw this.invalidArg("swipe", "swipe durationMs must be between 50 and 5000.");
       }
       explicitDurationMs = Math.round(rawDuration);
     }
@@ -2210,88 +1937,43 @@ export class TeaKernel {
     const hasTo = obj.to !== undefined;
 
     if (hasDirection && (hasFrom || hasTo)) {
-      throw makeKernelError(
-        DeviceError.failure(
-          "invalid_argument",
-          "Provide either `direction` (directional swipe) OR `from` and `to` (explicit drag), not both.",
-        ),
+      throw this.invalidArg(
         "swipe",
+        "Provide either `direction` (directional swipe) OR `from` and `to` (explicit drag), not both.",
       );
     }
-
     if (!hasDirection && !hasFrom && !hasTo) {
-      throw makeKernelError(
-        DeviceError.failure(
-          "invalid_argument",
-          "swipe requires either `direction` (\"up\" | \"down\" | \"left\" | \"right\") or `from: [x1, y1]` and `to: [x2, y2]`.",
-        ),
+      throw this.invalidArg(
         "swipe",
+        'swipe requires either `direction` ("up" | "down" | "left" | "right") or `from: [x1, y1]` and `to: [x2, y2]`.',
       );
     }
 
     // Mode 2: explicit drag ({ from: [x1, y1], to: [x2, y2], unit?, durationMs? })
     if (hasFrom || hasTo) {
       if (obj.within !== undefined || obj.distance !== undefined) {
-        throw makeKernelError(
-          DeviceError.failure(
-            "invalid_argument",
-            "`within` and `distance` only apply to directional `swipe({ direction, ... })`.",
-          ),
+        throw this.invalidArg(
           "swipe",
+          "`within` and `distance` only apply to directional `swipe({ direction, ... })`.",
         );
       }
-      validateAllowedKeys(obj, SWIPE_DRAG_KEYS, "swipe", "swipe (explicit drag)");
+      this.validateAllowedKeys(obj, SWIPE_DRAG_KEYS, "swipe", "swipe (explicit drag)");
       if (!Array.isArray(obj.from) || obj.from.length !== 2 || !Array.isArray(obj.to) || obj.to.length !== 2) {
-        throw makeKernelError(
-          DeviceError.failure("invalid_argument", "swipe `from` and `to` must both be [x, y] coordinate tuples."),
-          "swipe",
-        );
+        throw this.invalidArg("swipe", "swipe `from` and `to` must both be [x, y] coordinate tuples.");
       }
       const [fx, fy] = obj.from as [unknown, unknown];
       const [tx, ty] = obj.to as [unknown, unknown];
-      if (
-        typeof fx !== "number" ||
-        !Number.isFinite(fx) ||
-        typeof fy !== "number" ||
-        !Number.isFinite(fy) ||
-        typeof tx !== "number" ||
-        !Number.isFinite(tx) ||
-        typeof ty !== "number" ||
-        !Number.isFinite(ty)
-      ) {
-        throw makeKernelError(
-          DeviceError.failure("invalid_argument", "swipe `from` and `to` coordinates must be finite numbers."),
-          "swipe",
-        );
+      if (!isFiniteNumber(fx) || !isFiniteNumber(fy) || !isFiniteNumber(tx) || !isFiniteNumber(ty)) {
+        throw this.invalidArg("swipe", "swipe `from` and `to` coordinates must be finite numbers.");
       }
-
-      const rawUnit = readOptionalString(obj, "unit", "swipe");
-      let unit: "px" | "percent" = "px";
-      if (rawUnit !== undefined) {
-        const normalized = rawUnit.trim().toLowerCase();
-        if (normalized !== "px" && normalized !== "percent") {
-          throw makeKernelError(
-            DeviceError.failure("invalid_argument", 'swipe `unit` must be "px" or "percent".'),
-            "swipe",
-          );
-        }
-        unit = normalized;
-      }
-
-      if (unit === "percent") {
-        if (fx < 0 || fx > 100 || fy < 0 || fy > 100 || tx < 0 || tx > 100 || ty < 0 || ty > 100) {
-          throw makeKernelError(
-            DeviceError.failure("invalid_argument", "Percent swipe coordinates must be within 0..100."),
-            "swipe",
-          );
-        }
-      } else if (fx < 0 || fy < 0 || tx < 0 || ty < 0) {
-        throw makeKernelError(
-          DeviceError.failure("invalid_argument", "Pixel swipe coordinates must be non-negative."),
-          "swipe",
-        );
-      }
-
+      const unit = this.parseCoordUnit(obj, "swipe", 'swipe `unit` must be "px" or "percent".') ?? "px";
+      this.assertCoordRange(
+        [fx, fy, tx, ty],
+        unit,
+        "swipe",
+        "Percent swipe coordinates must be within 0..100.",
+        "Pixel swipe coordinates must be non-negative.",
+      );
       if (traceCtx) {
         traceCtx.args = {
           from: [fx, fy],
@@ -2303,17 +1985,9 @@ export class TeaKernel {
 
       const signal = this.activeScope?.signal;
       return this.serializeSession(session, async () => {
-        let rx1: number;
-        let ry1: number;
-        let rx2: number;
-        let ry2: number;
-        let duration: number;
-        try {
+        const coords = await this.wrapDeviceCall("swipe", async () => {
           throwIfCancelled(signal, session);
-          let x1 = fx;
-          let y1 = fy;
-          let x2 = tx;
-          let y2 = ty;
+          let [x1, y1, x2, y2] = [fx, fy, tx, ty];
           if (unit === "percent") {
             const dims = await this.ensureDisplayGeometry(session);
             x1 = (fx / 100) * dims.width;
@@ -2321,32 +1995,27 @@ export class TeaKernel {
             x2 = (tx / 100) * dims.width;
             y2 = (ty / 100) * dims.height;
           }
-          rx1 = Math.round(x1);
-          ry1 = Math.round(y1);
-          rx2 = Math.round(x2);
-          ry2 = Math.round(y2);
-          duration = explicitDurationMs ?? adaptiveSwipeDurationMs(Math.hypot(rx2 - rx1, ry2 - ry1));
+          const rx1 = Math.round(x1);
+          const ry1 = Math.round(y1);
+          const rx2 = Math.round(x2);
+          const ry2 = Math.round(y2);
+          const duration = explicitDurationMs ?? adaptiveSwipeDurationMs(Math.hypot(rx2 - rx1, ry2 - ry1));
           throwIfCancelled(signal, session);
-        } catch (err) {
-          const devErr =
-            err instanceof DeviceError
-              ? err
-              : DeviceError.command(err instanceof Error ? err.message : String(err));
-          throw this.kernelError(devErr, "swipe");
-        }
+          return { rx1, ry1, rx2, ry2, duration };
+        });
         const out = await this.runAction(
           session,
           "swipe",
-          `swipe(${rx1},${ry1}->${rx2},${ry2})`,
+          `swipe(${coords.rx1},${coords.ry1}->${coords.rx2},${coords.ry2})`,
           {
             kind: "device",
             op: "swipe",
             body: {
-              x1: rx1,
-              y1: ry1,
-              x2: rx2,
-              y2: ry2,
-              duration,
+              x1: coords.rx1,
+              y1: coords.ry1,
+              x2: coords.rx2,
+              y2: coords.ry2,
+              duration: coords.duration,
             },
           },
           undefined,
@@ -2358,31 +2027,25 @@ export class TeaKernel {
     }
 
     // Mode 1: directional swipe ({ direction, within?, distance?, durationMs?, includeSystemUi? })
-    validateAllowedKeys(obj, SWIPE_DIRECTION_KEYS, "swipe", "swipe (directional)");
+    this.validateAllowedKeys(obj, SWIPE_DIRECTION_KEYS, "swipe", "swipe (directional)");
     let direction: SwipeDirection;
     try {
       direction = SwipeDirectionSchema.parse(obj.direction);
     } catch {
-      throw makeKernelError(
-        DeviceError.failure("invalid_argument", 'swipe `direction` must be "up", "down", "left", or "right".'),
-        "swipe",
-      );
+      throw this.invalidArg("swipe", 'swipe `direction` must be "up", "down", "left", or "right".');
     }
 
-    const rawDistance = readOptionalNumber(obj, "distance", "swipe");
+    const rawDistance = this.readOptionalNumber(obj, "distance", "swipe");
     let distance = 50;
     if (rawDistance !== undefined) {
       if (rawDistance < 10 || rawDistance > 90) {
-        throw makeKernelError(
-          DeviceError.failure("invalid_argument", "swipe `distance` must be a percentage between 10 and 90."),
-          "swipe",
-        );
+        throw this.invalidArg("swipe", "swipe `distance` must be a percentage between 10 and 90.");
       }
       distance = rawDistance;
     }
 
     const includeSystemUiExplicit = obj.includeSystemUi !== undefined;
-    const includeSystemUi = readOptionalBoolean(obj, "includeSystemUi", "swipe") ?? false;
+    const includeSystemUi = this.readOptionalBoolean(obj, "includeSystemUi", "swipe") ?? false;
 
     type ParsedWithin =
       | { kind: "fullscreen" }
@@ -2392,7 +2055,7 @@ export class TeaKernel {
 
     let parsedWithin: ParsedWithin = { kind: "fullscreen" };
     if (obj.within !== undefined) {
-      const withinObj = asObject(obj.within, "swipe", "swipe.within");
+      const withinObj = this.asObject(obj.within, "swipe", "swipe.within");
       const hasRefKey = withinObj.ref !== undefined;
       const hasRectKeys =
         withinObj.left !== undefined ||
@@ -2403,134 +2066,75 @@ export class TeaKernel {
 
       if (hasRefKey) {
         if (!session.provider.capabilities().supportsElementRef) {
-          throw makeKernelError(
-            DeviceError.failure(
-              "invalid_argument",
-              "ref targeting is only supported on iOS platforms.",
-            ),
-            "swipe",
-          );
+          throw this.invalidArg("swipe", "ref targeting is only supported on iOS platforms.");
         }
         if (hasRectKeys || hasSelectorKeys) {
-          throw makeKernelError(
-            DeviceError.failure(
-              "invalid_argument",
-              "swipe `within` ref cannot be combined with selector fields or rect coordinates.",
-            ),
+          throw this.invalidArg(
             "swipe",
+            "swipe `within` ref cannot be combined with selector fields or rect coordinates.",
           );
         }
         if (includeSystemUiExplicit) {
-          throw makeKernelError(
-            DeviceError.failure(
-              "invalid_argument",
-              "includeSystemUi is not supported with swipe `within.ref`; ref uses the window scope of the latest uiTree snapshot.",
-            ),
+          throw this.invalidArg(
             "swipe",
+            "includeSystemUi is not supported with swipe `within.ref`; ref uses the window scope of the latest uiTree snapshot.",
           );
         }
-        validateAllowedKeys(withinObj, ["ref"], "swipe", "swipe.within (ref)");
-        if (typeof withinObj.ref !== "string" || !ELEMENT_REF_PATTERN.test(withinObj.ref)) {
-          throw makeKernelError(
-            DeviceError.failure(
-              "invalid_argument",
-              'swipe `within.ref` must be a string matching "@e<positive-int>" (e.g. "@e31").',
-            ),
-            "swipe",
-          );
-        }
-        parsedWithin = { kind: "ref", ref: withinObj.ref };
-      } else if (hasRectKeys && hasSelectorKeys) {
-        throw makeKernelError(
-          DeviceError.failure(
-            "invalid_argument",
-            "swipe `within` must be either a container Selector, { ref }, or a { left, top, right, bottom, unit? } rect, not a mix.",
-          ),
+        this.validateAllowedKeys(withinObj, ["ref"], "swipe", "swipe.within (ref)");
+        const ref = this.parseElementRef(
+          session,
+          withinObj.ref,
           "swipe",
+          'swipe `within.ref` must be a string matching "@e<positive-int>" (e.g. "@e31").',
+        );
+        parsedWithin = { kind: "ref", ref };
+      } else if (hasRectKeys && hasSelectorKeys) {
+        throw this.invalidArg(
+          "swipe",
+          "swipe `within` must be either a container Selector, { ref }, or a { left, top, right, bottom, unit? } rect, not a mix.",
         );
       } else if (hasRectKeys) {
-        validateAllowedKeys(
+        this.validateAllowedKeys(
           withinObj,
           ["left", "top", "right", "bottom", "unit"],
           "swipe",
           "swipe.within (rect)",
         );
         const { left, top, right, bottom } = withinObj;
-        if (
-          typeof left !== "number" ||
-          !Number.isFinite(left) ||
-          typeof top !== "number" ||
-          !Number.isFinite(top) ||
-          typeof right !== "number" ||
-          !Number.isFinite(right) ||
-          typeof bottom !== "number" ||
-          !Number.isFinite(bottom)
-        ) {
-          throw makeKernelError(
-            DeviceError.failure(
-              "invalid_argument",
-              "swipe `within` rect requires finite numeric left, top, right, and bottom.",
-            ),
+        if (!isFiniteNumber(left) || !isFiniteNumber(top) || !isFiniteNumber(right) || !isFiniteNumber(bottom)) {
+          throw this.invalidArg(
             "swipe",
+            "swipe `within` rect requires finite numeric left, top, right, and bottom.",
           );
         }
-        const rawUnit = readOptionalString(withinObj, "unit", "swipe");
-        let unit: "px" | "percent" = "px";
-        if (rawUnit !== undefined) {
-          const normalized = rawUnit.trim().toLowerCase();
-          if (normalized !== "px" && normalized !== "percent") {
-            throw makeKernelError(
-              DeviceError.failure("invalid_argument", 'swipe `within.unit` must be "px" or "percent".'),
-              "swipe",
-            );
-          }
-          unit = normalized;
-        }
+        const unit =
+          this.parseCoordUnit(withinObj, "swipe", 'swipe `within.unit` must be "px" or "percent".') ?? "px";
         if (left >= right || top >= bottom) {
-          throw makeKernelError(
-            DeviceError.failure("invalid_argument", "swipe `within` rect must satisfy left < right and top < bottom."),
+          throw this.invalidArg(
             "swipe",
+            "swipe `within` rect must satisfy left < right and top < bottom.",
           );
         }
-        if (unit === "percent") {
-          if (left < 0 || right > 100 || top < 0 || bottom > 100) {
-            throw makeKernelError(
-              DeviceError.failure("invalid_argument", "swipe `within` percent rect must be within 0..100."),
-              "swipe",
-            );
-          }
-        } else if (left < 0 || top < 0) {
-          throw makeKernelError(
-            DeviceError.failure("invalid_argument", "swipe `within` pixel rect must be non-negative."),
-            "swipe",
-          );
-        }
+        this.assertCoordRange(
+          [left, top, right, bottom],
+          unit,
+          "swipe",
+          "swipe `within` percent rect must be within 0..100.",
+          "swipe `within` pixel rect must be non-negative.",
+        );
         parsedWithin = { kind: "rect", rect: { left, top, right, bottom }, unit };
       } else {
-        validateAllowedKeys(withinObj, SELECTOR_KEYS, "swipe", "swipe.within (selector)");
-        const withinCriteria = extractSelectorOrThrow(withinObj, "swipe");
-        if (isCriteriaEmpty(withinCriteria)) {
-          throw makeKernelError(
-            new DeviceError(
-              "command",
-              "invalid_selector",
-              "swipe `within` selector requires at least one matchText, matchLabel, matchType, or matchId field.",
-            ),
-            "swipe",
-          );
-        }
-        let wired: Record<string, unknown>;
-        try {
-          wired = wireCriteria(withinCriteria);
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          throw makeKernelError(new DeviceError("command", "invalid_selector", msg), "swipe");
-        }
+        this.validateAllowedKeys(withinObj, SELECTOR_KEYS, "swipe", "swipe.within (selector)");
+        const { criteria, wired, desc } = this.parseAndWireSelector(
+          withinObj,
+          "swipe",
+          "swipe `within` selector requires at least one matchText, matchLabel, matchType, or matchId field.",
+        );
         parsedWithin = {
           kind: "selector",
           wired,
-          desc: describeCriteria(withinCriteria),
-          hasExplicitIndex: withinCriteria.matchIndex !== undefined,
+          desc,
+          hasExplicitIndex: criteria.matchIndex !== undefined,
         };
       }
     }
@@ -2551,177 +2155,149 @@ export class TeaKernel {
     }
 
     const signal = this.activeScope?.signal;
+    const selectorNote =
+      parsedWithin.kind === "ref"
+        ? parsedWithin.ref
+        : parsedWithin.kind === "selector"
+          ? parsedWithin.desc
+          : undefined;
+
     return this.serializeSession(session, async () => {
-      let x1: number;
-      let y1: number;
-      let x2: number;
-      let y2: number;
-      let duration: number;
-      let label: string;
-      let withinWarning: string | undefined;
-      try {
-        throwIfCancelled(signal, session);
-        let box: CompactBounds;
-        if (parsedWithin.kind === "fullscreen") {
-          const dims = await this.ensureDisplayGeometry(session);
-          box = { left: 0, top: 0, right: dims.width, bottom: dims.height };
-        } else if (parsedWithin.kind === "rect") {
-          if (parsedWithin.unit === "percent") {
+      const plan = await this.wrapDeviceCall(
+        "swipe",
+        async () => {
+          throwIfCancelled(signal, session);
+          let box: CompactBounds;
+          let withinWarning: string | undefined;
+          if (parsedWithin.kind === "fullscreen") {
             const dims = await this.ensureDisplayGeometry(session);
-            box = {
-              left: (parsedWithin.rect.left / 100) * dims.width,
-              top: (parsedWithin.rect.top / 100) * dims.height,
-              right: (parsedWithin.rect.right / 100) * dims.width,
-              bottom: (parsedWithin.rect.bottom / 100) * dims.height,
-            };
+            box = { left: 0, top: 0, right: dims.width, bottom: dims.height };
+          } else if (parsedWithin.kind === "rect") {
+            if (parsedWithin.unit === "percent") {
+              const dims = await this.ensureDisplayGeometry(session);
+              box = {
+                left: (parsedWithin.rect.left / 100) * dims.width,
+                top: (parsedWithin.rect.top / 100) * dims.height,
+                right: (parsedWithin.rect.right / 100) * dims.width,
+                bottom: (parsedWithin.rect.bottom / 100) * dims.height,
+              };
+            } else {
+              box = parsedWithin.rect;
+            }
+          } else if (parsedWithin.kind === "ref") {
+            const rawResolved = await session.provider.perform(session.connection, "resolve_ref", {
+              ref: parsedWithin.ref,
+            });
+            let b: Record<string, unknown> | null = null;
+            try {
+              const payload = JSON.parse(rawResolved) as { bounds?: unknown };
+              if (payload?.bounds && typeof payload.bounds === "object") {
+                b = payload.bounds as Record<string, unknown>;
+              }
+            } catch {
+              b = null;
+            }
+            if (
+              !b ||
+              !isFiniteNumber(b.left) ||
+              !isFiniteNumber(b.top) ||
+              !isFiniteNumber(b.right) ||
+              !isFiniteNumber(b.bottom)
+            ) {
+              throw DeviceError.command(
+                `Helper /resolve_ref returned invalid bounds for ${parsedWithin.ref}.`,
+              );
+            }
+            box = { left: b.left, top: b.top, right: b.right, bottom: b.bottom };
           } else {
-            box = parsedWithin.rect;
+            const capture = await this.queryElements(session, {
+              selector: parsedWithin.wired,
+              include_system_ui: includeSystemUi,
+              limit: parsedWithin.hasExplicitIndex ? 1 : 100,
+              visible_only: true,
+            });
+            const resolved = resolveWithinMatchBounds(capture.matches);
+            if (!resolved) {
+              throw DeviceError.failure(
+                "element_not_found",
+                `swipe within selector (${parsedWithin.desc}) matched no visible container bounds.`,
+              );
+            }
+            if (!parsedWithin.hasExplicitIndex && resolved.totalMatches > 1) {
+              withinWarning =
+                `ambiguous: matched ${resolved.totalMatches} elements (${parsedWithin.desc}); ` +
+                `acted on matchIndex=${resolved.pickedIndex} by default. ` +
+                `Narrow selector or specify matchIndex if another target was intended.`;
+            }
+            box = resolved.bounds;
           }
-        } else if (parsedWithin.kind === "ref") {
-          const rawResolved = await session.provider.perform(session.connection, "resolve_ref", {
-            ref: parsedWithin.ref,
-          });
-          let parsedBounds: unknown;
-          try {
-            const payload = JSON.parse(rawResolved) as { bounds?: unknown };
-            parsedBounds = payload?.bounds;
-          } catch {
-            parsedBounds = null;
-          }
-          const b =
-            parsedBounds && typeof parsedBounds === "object"
-              ? (parsedBounds as Record<string, unknown>)
-              : null;
-          if (
-            !b ||
-            typeof b.left !== "number" ||
-            typeof b.top !== "number" ||
-            typeof b.right !== "number" ||
-            typeof b.bottom !== "number" ||
-            !Number.isFinite(b.left) ||
-            !Number.isFinite(b.top) ||
-            !Number.isFinite(b.right) ||
-            !Number.isFinite(b.bottom)
-          ) {
-            throw DeviceError.command(
-              `Helper /resolve_ref returned invalid bounds for ${parsedWithin.ref}.`,
-            );
-          }
-          box = {
-            left: b.left,
-            top: b.top,
-            right: b.right,
-            bottom: b.bottom,
-          };
-        } else {
-          const matches = await session.provider.perform(session.connection, "find_elements", {
-            selector: parsedWithin.wired,
-            include_system_ui: includeSystemUi,
-            limit: parsedWithin.hasExplicitIndex ? 1 : 100,
-            visible_only: true,
-          });
-          const resolved = resolveWithinMatchBounds(matches);
-          if (!resolved) {
+
+          const w = box.right - box.left;
+          const h = box.bottom - box.top;
+          if (w < 2 || h < 2) {
             throw DeviceError.failure(
-              "element_not_found",
-              `swipe within selector (${parsedWithin.desc}) matched no visible container bounds.`,
+              "invalid_argument",
+              `swipe container is too small to swipe (${Math.round(w)}x${Math.round(h)}px).`,
             );
           }
-          if (!parsedWithin.hasExplicitIndex && resolved.totalMatches > 1) {
-            withinWarning =
-              `ambiguous: matched ${resolved.totalMatches} elements (${parsedWithin.desc}); ` +
-              `acted on matchIndex=${resolved.pickedIndex} by default. ` +
-              `Narrow selector or specify matchIndex if another target was intended.`;
-          }
-          box = resolved.bounds;
-        }
 
-        const w = box.right - box.left;
-        const h = box.bottom - box.top;
-        if (w < 2 || h < 2) {
-          throw DeviceError.failure(
-            "invalid_argument",
-            `swipe container is too small to swipe (${Math.round(w)}x${Math.round(h)}px).`,
-          );
-        }
+          const frac = distance / 100;
+          const [minX, maxX, minY, maxY] = [
+            Math.ceil(box.left),
+            Math.floor(box.right),
+            Math.ceil(box.top),
+            Math.floor(box.bottom),
+          ];
+          let x1: number;
+          let y1: number;
+          let x2: number;
+          let y2: number;
 
-        const frac = distance / 100;
-        const minX = Math.ceil(box.left);
-        const maxX = Math.floor(box.right);
-        const minY = Math.ceil(box.top);
-        const maxY = Math.floor(box.bottom);
-
-        if (direction === "up" || direction === "down") {
-          const x = clampCoord(box.left + w * 0.6, minX, maxX);
-          const cy = box.top + h * 0.5;
-          const halfSpan = (h * frac) / 2;
-          x1 = x;
-          x2 = x;
-          if (direction === "up") {
-            y1 = clampCoord(cy + halfSpan, minY, maxY);
-            y2 = clampCoord(cy - halfSpan, minY, maxY);
+          if (direction === "up" || direction === "down") {
+            const x = clampCoord(box.left + w * 0.6, minX, maxX);
+            const cy = box.top + h * 0.5;
+            const halfSpan = (h * frac) / 2;
+            x1 = x;
+            x2 = x;
+            y1 = clampCoord(direction === "up" ? cy + halfSpan : cy - halfSpan, minY, maxY);
+            y2 = clampCoord(direction === "up" ? cy - halfSpan : cy + halfSpan, minY, maxY);
           } else {
-            y1 = clampCoord(cy - halfSpan, minY, maxY);
-            y2 = clampCoord(cy + halfSpan, minY, maxY);
+            const y = clampCoord(box.top + h * 0.5, minY, maxY);
+            const cx = box.left + w * 0.5;
+            const halfSpan = (w * frac) / 2;
+            y1 = y;
+            y2 = y;
+            x1 = clampCoord(direction === "left" ? cx + halfSpan : cx - halfSpan, minX, maxX);
+            x2 = clampCoord(direction === "left" ? cx - halfSpan : cx + halfSpan, minX, maxX);
           }
-        } else {
-          const y = clampCoord(box.top + h * 0.5, minY, maxY);
-          const cx = box.left + w * 0.5;
-          const halfSpan = (w * frac) / 2;
-          y1 = y;
-          y2 = y;
-          if (direction === "left") {
-            x1 = clampCoord(cx + halfSpan, minX, maxX);
-            x2 = clampCoord(cx - halfSpan, minX, maxX);
-          } else {
-            x1 = clampCoord(cx - halfSpan, minX, maxX);
-            x2 = clampCoord(cx + halfSpan, minX, maxX);
-          }
-        }
 
-        duration = explicitDurationMs ?? adaptiveSwipeDurationMs(Math.hypot(x2 - x1, y2 - y1));
-        throwIfCancelled(signal, session);
-        label =
-          parsedWithin.kind === "ref"
-            ? `swipe(${direction}, within=ref=${JSON.stringify(parsedWithin.ref)})`
-            : parsedWithin.kind === "selector"
-              ? `swipe(${direction}, within=${parsedWithin.desc})`
-              : parsedWithin.kind === "rect"
-                ? `swipe(${direction}, ${x1},${y1}->${x2},${y2})`
-                : `swipe(${direction})`;
-      } catch (err) {
-        const devErr =
-          err instanceof DeviceError
-            ? err
-            : DeviceError.command(err instanceof Error ? err.message : String(err));
-        throw this.kernelError(
-          devErr,
-          "swipe",
-          parsedWithin.kind === "ref"
-            ? parsedWithin.ref
-            : parsedWithin.kind === "selector"
-              ? parsedWithin.desc
-              : undefined,
-        );
-      }
+          const duration = explicitDurationMs ?? adaptiveSwipeDurationMs(Math.hypot(x2 - x1, y2 - y1));
+          throwIfCancelled(signal, session);
+          const label =
+            parsedWithin.kind === "ref"
+              ? `swipe(${direction}, within=ref=${JSON.stringify(parsedWithin.ref)})`
+              : parsedWithin.kind === "selector"
+                ? `swipe(${direction}, within=${parsedWithin.desc})`
+                : parsedWithin.kind === "rect"
+                  ? `swipe(${direction}, ${x1},${y1}->${x2},${y2})`
+                  : `swipe(${direction})`;
+          return { x1, y1, x2, y2, duration, label, withinWarning };
+        },
+        { selectorNote },
+      );
+
       const out = await this.runAction(
         session,
         "swipe",
-        label,
+        plan.label,
         {
           kind: "device",
           op: "swipe",
-          body: {
-            x1,
-            y1,
-            x2,
-            y2,
-            duration,
-          },
+          body: { x1: plan.x1, y1: plan.y1, x2: plan.x2, y2: plan.y2, duration: plan.duration },
         },
         parsedWithin.kind === "selector" ? parsedWithin.desc : undefined,
         traceCtx,
-        withinWarning,
+        plan.withinWarning,
       );
       if (traceCtx) traceCtx.result = sanitizeTraceValue(out);
       return out;
@@ -2731,42 +2307,28 @@ export class TeaKernel {
   async pressKey(rawKey: unknown, rawOpts?: unknown, traceCtx?: TraceCallContext) {
     const session = this.requireSession();
     this.markTouched();
-    let keyInput: unknown;
-    let countInput: unknown;
+    let payload: Record<string, unknown>;
     if (typeof rawKey === "string") {
-      keyInput = rawKey;
-      const opts = asObject(rawOpts, "pressKey");
-      validateAllowedKeys(opts, ["count"], "pressKey");
-      countInput = opts.count;
+      const opts = this.asObject(rawOpts, "pressKey");
+      this.validateAllowedKeys(opts, ["count"], "pressKey");
+      payload = { key: rawKey, ...(opts.count !== undefined ? { count: opts.count } : {}) };
     } else {
       if (rawOpts !== undefined) {
-        throw this.kernelError(
-          DeviceError.failure(
-            "invalid_argument",
-            "pressKey accepts a second options argument only with the string shorthand `tea.pressKey(key, { count })`.",
-          ),
+        throw this.invalidArg(
           "pressKey",
+          "pressKey accepts a second options argument only with the string shorthand `tea.pressKey(key, { count })`.",
         );
       }
-      const obj = asObject(rawKey, "pressKey");
-      validateAllowedKeys(obj, ["key", "count"], "pressKey");
-      keyInput = obj.key;
-      countInput = obj.count;
+      const obj = this.asObject(rawKey, "pressKey");
+      this.validateAllowedKeys(obj, Object.keys(PressKeyParamsSchema.shape), "pressKey");
+      payload = obj;
     }
-    const parsed = parseWithSchema(
-      PressKeyParamsSchema,
-      {
-        key: keyInput,
-        ...(countInput !== undefined ? { count: countInput } : {}),
-      },
-      "pressKey",
-    );
+    const parsed = this.parseWithSchema(PressKeyParamsSchema, payload, "pressKey");
     const key: PressKey = parsed.key;
     const count = parsed.count ?? 1;
     const label = count > 1 ? `pressKey(${key}, count=${count})` : `pressKey(${key})`;
-    if (traceCtx) {
-      traceCtx.args = { key, count };
-    }
+    if (traceCtx) traceCtx.args = { key, count };
+
     const supportedKeys = session.provider.capabilities().supportedKeys;
     if (!supportedKeys.includes(key)) {
       throw this.kernelError(
@@ -2783,11 +2345,7 @@ export class TeaKernel {
         session,
         "pressKey",
         label,
-        {
-          kind: "press_key",
-          key,
-          count,
-        },
+        { kind: "press_key", key, count },
         undefined,
         traceCtx,
       );
@@ -2809,7 +2367,6 @@ export class TeaKernel {
         "Unknown or expired ScreenshotHandle; capture a fresh screenshot via tea.screenshot() in the active session.",
       );
     }
-
     try {
       const bytes = await readFile(issued.savedPath);
       return {
@@ -2832,35 +2389,31 @@ export class TeaKernel {
     rawArg3?: unknown,
     traceCtx?: TraceCallContext,
   ) {
-    try {
-      const { output, meta } = await executeFastFindByImage(
-        this.server,
-        rawArg1,
-        rawArg2,
-        rawArg3,
-        (handle) => this.resolveShotHandle(handle),
-        this.activeScope?.signal,
-      );
-      if (traceCtx) {
-        traceCtx.args = {
-          mode: meta.mode,
-          targetKeys: meta.targetKeys,
-          ...(meta.shotRelPath ? { shot: meta.shotRelPath } : {}),
-        };
-        if (meta.shotRelPath) {
-          traceCtx.shot = meta.shotRelPath;
+    return this.wrapDeviceCall(
+      "fastFindByImage",
+      async () => {
+        const { output, meta } = await executeFastFindByImage(
+          this.server,
+          rawArg1,
+          rawArg2,
+          rawArg3,
+          (handle) => this.resolveShotHandle(handle),
+          this.activeScope?.signal,
+        );
+        if (traceCtx) {
+          traceCtx.args = {
+            mode: meta.mode,
+            targetKeys: meta.targetKeys,
+            ...(meta.shotRelPath ? { shot: meta.shotRelPath } : {}),
+          };
+          if (meta.shotRelPath) traceCtx.shot = meta.shotRelPath;
+          traceCtx.result = sanitizeTraceValue(output);
+          traceCtx.callSummary = summarizeFastFindForTimeline(output, meta.mode);
         }
-        traceCtx.result = sanitizeTraceValue(output);
-        traceCtx.callSummary = summarizeFastFindForTimeline(output, meta.mode);
-      }
-      return output;
-    } catch (err) {
-      const devErr =
-        err instanceof DeviceError
-          ? err
-          : DeviceError.failure("vision_error", err instanceof Error ? err.message : String(err));
-      throw this.kernelError(devErr, "fastFindByImage");
-    }
+        return output;
+      },
+      { defaultError: (msg) => DeviceError.failure("vision_error", msg) },
+    );
   }
 
   async waitTransient(rawOpts: unknown, traceCtx?: TraceCallContext) {
@@ -2868,24 +2421,14 @@ export class TeaKernel {
     this.markTouched();
 
     if (!rawOpts || typeof rawOpts !== "object" || Array.isArray(rawOpts)) {
-      throw makeKernelError(
-        DeviceError.failure(
-          "invalid_argument",
-          "waitTransient expected an options object with `matchText`.",
-        ),
-        "waitTransient",
-      );
+      throw this.invalidArg("waitTransient", "waitTransient expected an options object with `matchText`.");
     }
     const obj = rawOpts as Record<string, unknown>;
-    validateAllowedKeys(obj, ["matchText", "matchMode", "timeoutMs"], "waitTransient");
+    this.validateAllowedKeys(obj, ["matchText", "matchMode", "timeoutMs"], "waitTransient");
 
     if (typeof obj.matchText !== "string" || obj.matchText.trim().length === 0) {
-      throw makeKernelError(
-        new DeviceError(
-          "command",
-          "invalid_selector",
-          "waitTransient requires a non-empty matchText string.",
-        ),
+      throw this.kernelError(
+        new DeviceError("command", "invalid_selector", "waitTransient requires a non-empty matchText string."),
         "waitTransient",
       );
     }
@@ -2893,11 +2436,8 @@ export class TeaKernel {
 
     let matchMode: MatchMode = "contains";
     if (obj.matchMode !== undefined) {
-      if (
-        typeof obj.matchMode !== "string" ||
-        !(MATCH_MODES as readonly string[]).includes(obj.matchMode)
-      ) {
-        throw makeKernelError(
+      if (typeof obj.matchMode !== "string" || !(MATCH_MODES as readonly string[]).includes(obj.matchMode)) {
+        throw this.kernelError(
           new DeviceError(
             "command",
             "invalid_selector",
@@ -2909,16 +2449,9 @@ export class TeaKernel {
       matchMode = obj.matchMode as MatchMode;
     }
 
-    const rawTimeout = readOptionalNumber(obj, "timeoutMs", "waitTransient");
-    const timeoutMs = rawTimeout ?? 3000;
+    const timeoutMs = this.readOptionalNumber(obj, "timeoutMs", "waitTransient") ?? 3000;
     if (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 5000) {
-      throw makeKernelError(
-        DeviceError.failure(
-          "invalid_argument",
-          "waitTransient timeoutMs must be an integer between 100 and 5000.",
-        ),
-        "waitTransient",
-      );
+      throw this.invalidArg("waitTransient", "waitTransient timeoutMs must be an integer between 100 and 5000.");
     }
 
     let wiredPattern: string;
@@ -2929,19 +2462,16 @@ export class TeaKernel {
       }
       wiredPattern = translated;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      throw makeKernelError(
-        new DeviceError("command", "invalid_selector", msg),
+      throw this.kernelError(
+        new DeviceError("command", "invalid_selector", err instanceof Error ? err.message : String(err)),
         "waitTransient",
       );
     }
 
-    if (traceCtx) {
-      traceCtx.args = { matchText, matchMode, timeoutMs };
-    }
+    if (traceCtx) traceCtx.args = { matchText, matchMode, timeoutMs };
 
-    return this.serializeSession(session, async () => {
-      try {
+    return this.serializeSession(session, () =>
+      this.wrapDeviceCall("waitTransient", async () => {
         const res = await session.provider.waitTransient(session.connection, {
           text: wiredPattern,
           match_mode: matchMode,
@@ -2961,110 +2491,57 @@ export class TeaKernel {
             : "timed out";
         }
         return res;
-      } catch (err) {
-        const devErr =
-          err instanceof DeviceError
-            ? err
-            : DeviceError.command(err instanceof Error ? err.message : String(err));
-        throw this.kernelError(devErr, "waitTransient");
-      }
-    });
+      }),
+    );
+  }
+
+  private runMapQuery<T extends z.ZodObject<z.ZodRawShape>>(
+    op: "map.overview" | "map.inspect" | "map.route",
+    schema: T,
+    rawOpts: unknown,
+    runner: (parsed: z.infer<T>) => Record<string, unknown>,
+    traceCtx?: TraceCallContext,
+  ): Record<string, unknown> {
+    const parsed = this.parseObjectWithSchema(schema, rawOpts, op);
+    if (traceCtx) traceCtx.args = sanitizeTraceValue(parsed);
+    let data: Record<string, unknown>;
+    try {
+      data = runner(parsed);
+    } catch (err) {
+      throw this.invalidArg(op, err instanceof Error ? err.message : String(err));
+    }
+    if (traceCtx) traceCtx.result = summarizeMapResult(op, data);
+    return data;
   }
 
   mapOverview(rawOpts?: unknown, traceCtx?: TraceCallContext) {
-    const obj = asObject(rawOpts, "map.overview");
-    validateAllowedKeys(
-      obj,
-      ["workspaceRoot", "project", "root", "maxDepth", "includeAudit"],
+    return this.runMapQuery(
       "map.overview",
+      MapOverviewOptionsSchema,
+      rawOpts,
+      (parsed) => handleMapOverview(this.server.maps, parsed, this.server.mapContext()),
+      traceCtx,
     );
-    const parsed = parseWithSchema(MapOverviewOptionsSchema, obj, "map.overview");
-    const params: MapOverviewParams = {
-      workspace_root: parsed.workspaceRoot,
-      project: parsed.project,
-      root: parsed.root,
-      max_depth: parsed.maxDepth,
-      include_audit: parsed.includeAudit,
-    };
-    if (traceCtx) traceCtx.args = sanitizeTraceValue(params);
-    const res = handleMapOverview(this.server.maps, params, this.server.mapContext());
-    if (!res.ok) {
-      throw makeKernelError(DeviceError.failure("invalid_argument", res.error), "map.overview");
-    }
-    if (traceCtx) {
-      traceCtx.result = summarizeMapResult("map.overview", res.data, res.report.length);
-    }
-    return res.data;
   }
 
   mapInspect(rawOpts: unknown, traceCtx?: TraceCallContext) {
-    const obj = asObject(rawOpts, "map.inspect");
-    validateAllowedKeys(
-      obj,
-      [
-        "workspaceRoot",
-        "project",
-        "node",
-        "query",
-        "route",
-        "kind",
-        "depth",
-        "direction",
-        "edgeTypes",
-        "limit",
-      ],
+    return this.runMapQuery(
       "map.inspect",
+      MapInspectOptionsSchema,
+      rawOpts,
+      (parsed) => handleMapInspect(this.server.maps, parsed, this.server.mapContext()),
+      traceCtx,
     );
-    const parsed = parseWithSchema(MapInspectOptionsSchema, obj, "map.inspect");
-    const params: MapInspectParams = {
-      workspace_root: parsed.workspaceRoot,
-      project: parsed.project,
-      node: parsed.node,
-      query: parsed.query,
-      route: parsed.route,
-      kind: parsed.kind,
-      depth: parsed.depth,
-      direction: parsed.direction,
-      edge_types: parsed.edgeTypes,
-      limit: parsed.limit,
-    };
-    if (traceCtx) traceCtx.args = sanitizeTraceValue(params);
-    const res = handleMapInspect(this.server.maps, params, this.server.mapContext());
-    if (!res.ok) {
-      throw makeKernelError(DeviceError.failure("invalid_argument", res.error), "map.inspect");
-    }
-    if (traceCtx) {
-      traceCtx.result = summarizeMapResult("map.inspect", res.data, res.report.length);
-    }
-    return res.data;
   }
 
   mapRoute(rawOpts: unknown, traceCtx?: TraceCallContext) {
-    const obj = asObject(rawOpts, "map.route");
-    validateAllowedKeys(
-      obj,
-      ["workspaceRoot", "project", "from", "to", "maxHops", "alternatives", "exclude"],
+    return this.runMapQuery(
       "map.route",
+      MapRouteOptionsSchema,
+      rawOpts,
+      (parsed) => handleMapRoute(this.server.maps, parsed, this.server.mapContext()),
+      traceCtx,
     );
-    const parsed = parseWithSchema(MapRouteOptionsSchema, obj, "map.route");
-    const params: MapRouteParams = {
-      workspace_root: parsed.workspaceRoot,
-      project: parsed.project,
-      from: parsed.from,
-      to: parsed.to,
-      max_hops: parsed.maxHops,
-      alternatives: parsed.alternatives,
-      exclude: parsed.exclude,
-    };
-    if (traceCtx) traceCtx.args = sanitizeTraceValue(params);
-    const res = handleMapRoute(this.server.maps, params, this.server.mapContext());
-    if (!res.ok) {
-      throw makeKernelError(DeviceError.failure("invalid_argument", res.error), "map.route");
-    }
-    if (traceCtx) {
-      traceCtx.result = summarizeMapResult("map.route", res.data, res.report.length);
-    }
-    return res.data;
   }
 
   private async runAction(
@@ -3082,92 +2559,80 @@ export class TeaKernel {
     traceCtx?: TraceCallContext,
     extraWarning?: string,
   ) {
-    if (traceCtx) {
-      traceCtx.actionLabel = actionLabel;
-    }
+    if (traceCtx) traceCtx.actionLabel = actionLabel;
 
-    try {
-      let rawResult: string;
-      if (action.kind === "device") {
-        rawResult = await session.provider.perform(
-          session.connection,
-          action.op,
-          action.body,
-        );
-      } else if (action.kind === "set_clipboard") {
-        rawResult = await session.provider.setClipboard(session.connection, action.text);
-      } else if (action.kind === "press_key") {
-        rawResult = await session.provider.pressKey(
-          session.connection,
-          action.key,
-          action.count,
-        );
-      } else if (action.kind === "launch") {
-        if (!isIosPlatform(session.platform)) {
-          session.trackPackage(action.appId);
-        }
-        const started = await session.provider.launch(
-          session.connection,
-          action.appId,
-          action.entry,
-        );
-        rawResult = `launched: ${started}`;
-      } else if (action.kind === "stop") {
-        await session.provider.stop(session.connection, action.appId);
-        rawResult = `stopped: ${action.appId}`;
-      } else {
-        const opened = await session.provider.openUrl(session.connection, action.url);
-        rawResult = `opened: ${opened}`;
-      }
-
-      if (action.kind !== "set_clipboard") {
-        session.lastUiTreeFinishedAtMs = null;
-      }
-
-      const trimmed = rawResult.trim();
-      let detail: string | undefined;
-      let warning: string | undefined;
-      if (trimmed.startsWith("{")) {
-        try {
-          const parsed = JSON.parse(trimmed) as unknown;
-          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-            const rec = parsed as Record<string, unknown>;
-            if (typeof rec.detail === "string" && rec.detail.trim().length > 0) {
-              detail = rec.detail.trim();
-            }
-            if (typeof rec.warning === "string" && rec.warning.trim().length > 0) {
-              warning = rec.warning.trim();
-            }
+    return this.wrapDeviceCall(
+      opName,
+      async () => {
+        let rawResult: string;
+        if (action.kind === "device") {
+          rawResult = await session.provider.perform(session.connection, action.op, action.body);
+        } else if (action.kind === "set_clipboard") {
+          rawResult = await session.provider.setClipboard(session.connection, action.text);
+        } else if (action.kind === "press_key") {
+          rawResult = await session.provider.pressKey(session.connection, action.key, action.count);
+        } else if (action.kind === "launch") {
+          if (!isIosPlatform(session.platform)) {
+            session.trackPackage(action.appId);
           }
-        } catch {
-          // Ignore malformed JSON response body
+          const started = await session.provider.launch(session.connection, action.appId, action.entry);
+          rawResult = `launched: ${started}`;
+        } else if (action.kind === "stop") {
+          await session.provider.stop(session.connection, action.appId);
+          rawResult = `stopped: ${action.appId}`;
+        } else {
+          const opened = await session.provider.openUrl(session.connection, action.url);
+          rawResult = `opened: ${opened}`;
         }
-      } else if (trimmed.length > 0) {
-        detail = trimmed;
-      }
 
-      const mergedWarnings = [extraWarning?.trim(), warning]
-        .filter((w): w is string => typeof w === "string" && w.length > 0);
-      const finalWarning = mergedWarnings.length > 0 ? mergedWarnings.join(" | ") : undefined;
+        if (action.kind !== "set_clipboard") {
+          session.lastUiTreeFinishedAtMs = null;
+        }
 
-      if (traceCtx && finalWarning !== undefined) {
-        traceCtx.actionWarning = finalWarning;
-      }
+        const trimmed = rawResult.trim();
+        let detail: string | undefined;
+        let warning: string | undefined;
+        if (trimmed.startsWith("{")) {
+          try {
+            const parsed = JSON.parse(trimmed) as unknown;
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              const rec = parsed as Record<string, unknown>;
+              if (typeof rec.detail === "string" && rec.detail.trim().length > 0) {
+                detail = rec.detail.trim();
+              }
+              if (typeof rec.warning === "string" && rec.warning.trim().length > 0) {
+                warning = rec.warning.trim();
+              }
+            }
+          } catch {
+            // Ignore malformed JSON response body
+          }
+        } else if (trimmed.length > 0) {
+          detail = trimmed;
+        }
 
-      return {
-        dispatched: true as const,
-        ...(detail !== undefined ? { detail } : {}),
-        ...(finalWarning !== undefined ? { warning: finalWarning } : {}),
-      };
-    } catch (err) {
-      const devErr =
-        err instanceof DeviceError
-          ? err
-          : DeviceError.command(err instanceof Error ? err.message : String(err));
-      if (devErr.code === "screen_geometry_changed") {
-        session.observation.clearGeometry();
-      }
-      throw this.kernelError(devErr, opName, selectorNote);
-    }
+        const mergedWarnings = [extraWarning?.trim(), warning].filter(
+          (w): w is string => typeof w === "string" && w.length > 0,
+        );
+        const finalWarning = mergedWarnings.length > 0 ? mergedWarnings.join(" | ") : undefined;
+        if (traceCtx && finalWarning !== undefined) {
+          traceCtx.actionWarning = finalWarning;
+        }
+
+        return {
+          dispatched: true as const,
+          ...(detail !== undefined ? { detail } : {}),
+          ...(finalWarning !== undefined ? { warning: finalWarning } : {}),
+        };
+      },
+      {
+        selectorNote,
+        onError: (devErr) => {
+          if (devErr.code === "screen_geometry_changed") {
+            session.clearGeometry();
+          }
+        },
+      },
+    );
   }
 }

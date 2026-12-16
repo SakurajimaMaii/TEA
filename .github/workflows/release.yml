@@ -162,10 +162,11 @@ jobs:
           ditto -x -k "$PKG_DIR/$ZIP_NAME" "$UNPACK_DIR"
 
           ls -la "$UNPACK_DIR"/Build/Products/*.xctestrun
-          HOST_APP="$UNPACK_DIR/Build/Products/Release-iphonesimulator/TeaHelperHost.app"
           RUNNER_APP="$UNPACK_DIR/Build/Products/Release-iphonesimulator/TeaHelperUITests-Runner.app"
-          test -d "$HOST_APP"
           test -d "$RUNNER_APP"
+          test -f "$RUNNER_APP/en.lproj/InfoPlist.strings"
+          test -f "$RUNNER_APP/zh-Hans.lproj/InfoPlist.strings"
+          test -f "$RUNNER_APP/zh-Hant.lproj/InfoPlist.strings"
 
           SIM_INFO="$(xcrun simctl list devices available -j | node -e '
             const fs = require("node:fs");
@@ -198,7 +199,6 @@ jobs:
           fi
           xcrun simctl bootstatus "$UDID" -b
 
-          xcrun simctl install "$UDID" "$HOST_APP"
           xcrun simctl install "$UDID" "$RUNNER_APP"
 
           TEA_IOS_HELPER_CACHE_DIR="$UNPACK_DIR" node apps/ios-helper/scripts/smoke-simulator.mjs --device "$UDID"
@@ -276,7 +276,8 @@ jobs:
           ENTRIES="$(tar -tzf "$TGZ")"
           for required in \
             "package/dist/main.js" \
-            "package/dist/jev/adapter/index.js" \
+            "package/dist/jev/service.js" \
+            "package/dist/jev/providers.js" \
             "package/apks/app-release.apk" \
             "package/apks/output-metadata.json" \
             "package/README.md" \
@@ -326,7 +327,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" \
-            release-assets/* \
-            --title "TEA $GITHUB_REF_NAME" \
-            --generate-notes
+          TAG_TYPE="$(git for-each-ref --format='%(objecttype)' "refs/tags/$GITHUB_REF_NAME")"
+          TAG_NOTES=""
+          if [ "$TAG_TYPE" = "tag" ]; then
+            TAG_NOTES="$(git for-each-ref --format='%(contents)' "refs/tags/$GITHUB_REF_NAME" | sed -e 's/[[:space:]]*$//')"
+          fi
+          if [ -n "$TAG_NOTES" ]; then
+            gh release create "$GITHUB_REF_NAME" \
+              release-assets/* \
+              --title "TEA $GITHUB_REF_NAME" \
+              --notes="$TAG_NOTES" \
+              --generate-notes
+          else
+            gh release create "$GITHUB_REF_NAME" \
+              release-assets/* \
+              --title "TEA $GITHUB_REF_NAME" \
+              --generate-notes
+          fi

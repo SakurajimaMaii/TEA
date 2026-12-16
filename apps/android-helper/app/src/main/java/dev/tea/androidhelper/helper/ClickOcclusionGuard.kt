@@ -41,19 +41,13 @@ internal object ClickOcclusionGuard {
         screenWidth: Int,
         screenHeight: Int,
     ): TargetTapResolution {
-        val defaultX = clampPoint(
-            (targetBounds.left + targetBounds.right) / 2f,
-            targetBounds.left,
-            targetBounds.right,
-        )
-        val defaultY = clampPoint(
-            (targetBounds.top + targetBounds.bottom) / 2f,
-            targetBounds.top,
-            targetBounds.bottom,
-        )
         if (targetBounds.isEmpty) {
-            return TargetTapResolution.TapPoint(defaultX, defaultY)
+            return TargetTapResolution.TapPoint(targetBounds.left.toFloat(), targetBounds.top.toFloat())
         }
+        val defaultX = ((targetBounds.left + targetBounds.right) / 2f)
+            .coerceIn(targetBounds.left.toFloat(), (targetBounds.right - 1).toFloat())
+        val defaultY = ((targetBounds.top + targetBounds.bottom) / 2f)
+            .coerceIn(targetBounds.top.toFloat(), (targetBounds.bottom - 1).toFloat())
 
         val activeUpperWindows = collectActiveUpperWindows(
             targetWindowId = targetWindowId,
@@ -143,11 +137,6 @@ internal object ClickOcclusionGuard {
             occluderLabel = label,
             occluderBounds = win.bounds,
         )
-    }
-
-    private fun clampPoint(value: Float, minInclusive: Int, maxExclusive: Int): Float {
-        if (maxExclusive <= minInclusive) return minInclusive.toFloat()
-        return value.coerceIn(minInclusive.toFloat(), (maxExclusive - 1).toFloat())
     }
 
     private fun containsPoint(bounds: BoundsBox, x: Int, y: Int): Boolean =

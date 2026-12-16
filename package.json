@@ -12,7 +12,7 @@
     "typecheck": "npm run typecheck --workspace=tea-mcp",
     "build": "npm run build --workspace=tea-mcp",
     "test": "npm run test --workspace=tea-mcp",
-    "verify": "npm run typecheck && npm run build && npm test && python3 -B skills/tea-archive/scripts/check_notes.py skills/tea && python3 -B skills/tea-archive/scripts/check_notes.py skills/tea-archive && python3 -B -m unittest discover -s tests -v"
+    "verify": "npm run typecheck && npm run build && npm test && python3 -B skills/tea-archive/scripts/check_archive.py skills/tea && python3 -B skills/tea-archive/scripts/check_archive.py skills/tea-archive && python3 -B -m unittest discover -s tests -v"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",

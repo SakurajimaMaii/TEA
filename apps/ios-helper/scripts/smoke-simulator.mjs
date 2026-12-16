@@ -24,7 +24,7 @@ const SIM_PROVIDER_MODULE = path.join(
   "dist",
   "device",
   "ios",
-  "simulator-provider.js",
+  "index.js",
 );
 
 function printHelp() {

@@ -16,7 +16,7 @@ export interface ResolveApkOptions {
 
 function packageRoot(): string {
   const here = path.dirname(fileURLToPath(import.meta.url));
-  return path.resolve(here, "..");
+  return path.resolve(here, "..", "..");
 }
 
 function repoRoot(): string {
@@ -94,8 +94,4 @@ export function apkVersionInfo(apkPath: string): ApkVersionInfo | null {
   } catch {
     return null;
   }
-}
-
-export function apkVersion(apkPath: string): string | null {
-  return apkVersionInfo(apkPath)?.versionName ?? null;
 }

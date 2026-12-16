@@ -102,8 +102,6 @@ describe("DevicectlClient", () => {
         tunnelState: "connected",
         pairingState: "paired",
         developerModeStatus: "enabled",
-        ddiServicesAvailable: true,
-        transportType: "wired",
       },
     ]);
     // Temp JSON file must be unlinked in finally
@@ -328,7 +326,6 @@ describe("DevicectlClient", () => {
       name: "Settings",
       isRemovable: false,
       isHidden: false,
-      isAppClip: false,
       isDeveloper: false,
     });
     expect(calls[0]).toContain("--include-all-apps");
@@ -343,7 +340,6 @@ describe("DevicectlClient", () => {
     expect(crashes[0]).toEqual({
       name: "Shop-2026-12-09-101500.ips",
       relativePath: "Shop-2026-12-09-101500.ips",
-      sizeBytes: 2048,
       modifiedEpochMs: Date.parse("2026-12-09T10:15:00Z"),
     });
     expect(crashes[1]!.relativePath).toBe("Retired/Old-2026-12-09-090000.ips");

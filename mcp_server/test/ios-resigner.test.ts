@@ -7,12 +7,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   deriveConcreteBundleIdAndEntitlements,
   ensureResignedDeviceRunner,
-  parsePlistXml,
   parseProvisioningProfilePlist,
   parseValidCodesignIdentities,
   resolveProvisioningProfileAndIdentity,
-  serializePlistXml,
 } from "../src/device/ios/device/resigner.js";
+import { parsePlistXml, serializePlistXml } from "../src/device/ios/plist.js";
 
 const SYNTHETIC_UDID_1 = "00008030-0000000000000001";
 const SYNTHETIC_UDID_2 = "00008030-0000000000000002";
@@ -503,14 +502,7 @@ describe("ensureResignedDeviceRunner", () => {
     expect(first.reusedCache).toBe(false);
     expect(first.runnerBundleId).toBe("dev.tea.helper.uitests.xctrunner");
     expect(first.applicationIdentifier).toBe("TEAM123456.dev.tea.helper.uitests.xctrunner");
-    expect(first.helperBundleIds).toEqual(
-      expect.arrayContaining([
-        "dev.tea.helper.uitests",
-        "dev.tea.helper.uitests.xctrunner",
-        "dev.tea.helper.host",
-        "dev.tea.ioshelper.uitests",
-      ]),
-    );
+    expect(first.helperBundleIds).toEqual(["dev.tea.helper.uitests.xctrunner"]);
     expect(first.discoverySource).toBe("explicit");
     expect(fs.existsSync(first.signedAppPath)).toBe(true);
     expect(

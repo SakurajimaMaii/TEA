@@ -53,9 +53,9 @@
   </picture>
 </p>
 
-- **Recall first, confirm before touching a device**: Before running anything, TEA checks existing App Map docs and presents a fixed 5-section test plan (goal, screens &amp; entry paths, execution &amp; checks, completion criteria, scope &amp; boundaries) and waits for your explicit approval.
-- **Pause and ask on blockers**: When hitting missing permissions, wrong environment/login, dynamic OTP/CAPTCHA, or unapproved sensitive actions, TEA stops to report the exact state and asks whether you want to supplement/take over and continue or stop the run — never spinning blindly or unilaterally aborting.
-- **Evidence-first delivery &amp; archive sync**: Full timelines, screenshots, UI trees, and crash logs stay preserved in `runs/`, while verified pages, routes, and lessons are synced into your reusable App Map.
+- **Recall first, align upfront in one round**: Before touching any device, TEA checks the existing App Map, domain contracts, and `credentials.yaml`, then uses the built-in question tool once to confirm scope, account, preconditions, irreversible-action boundaries, and extra constraints (each with a smooth-execution recommended default).
+- **Run autonomously without constant interruptions**: Once confirmed, execution proceeds end-to-end without popping up repeated confirmation prompts; on irreversible hard blockers or crashes, TEA records factual evidence and either continues remaining testable items or closes cleanly with what was verified.
+- **Evidence-first delivery &amp; post-run sync**: Full timelines, screenshots, UI trees, and crash logs stay preserved in `runs/`, verified pages and routes sync into your reusable App Map, and newly discovered domain glossary merges or rule conflicts are batched once at delivery for your sign-off.
 
 ---
 
@@ -125,7 +125,7 @@ timeline:
   </picture>
 </p>
 
-Every App Map is stored as plain Markdown and Wikilinks that open directly in Obsidian's graph view with zero vendor lock-in. Screen routing (`pages/`) and attached local feature panels (`features/`) stay cleanly orthogonal; each page carries a visual HTML spatial wireframe, verified anchors, and an unexplored frontier, while per-page tips, app-wide notes, and per-run evidence (`runs/`) each stay in their own scope so knowledge compounds without bloat.
+Every App Map is stored as plain Markdown and Wikilinks that open directly in Obsidian's graph view with zero vendor lock-in. Screen routing (`pages/`), attached local feature panels (`features/`), and the lazily-created pure domain contract layer (`domain/`) stay cleanly separated; each page carries a visual HTML spatial wireframe, verified anchors, optional `## Interaction Constraints`, and an unexplored frontier, isolated from per-run evidence (`runs/`) so knowledge compounds without bloat.
 
 ---
 
@@ -211,7 +211,7 @@ When testing **Android**, if your MCP client does not auto-detect `adb` from `PA
 
 </details>
 
-**2. Install the matching companion skills** (plan confirmation gate, blocker handoff, test reports &amp; App Map maintenance):
+**2. Install the matching companion skills** (upfront alignment, autonomous test execution, test reports &amp; App Map / domain maintenance):
 
 Download the matching `tea-skills-v0.1.2.zip` from [GitHub Releases](https://github.com/cipherTing/TEA/releases) and extract it into your agent's skills directory (for example `~/.claude/skills/`):
 
@@ -233,7 +233,7 @@ unzip tea-skills-v0.1.2.zip -d ~/.claude/skills/
 To audit or tidy an existing App Map directly, just ask in plain language:
 
 ```text
-Audit and organize the App Map in this workspace: fix misplaced routes, group notes by scope, and run validation.
+Audit and organize the App Map in this workspace: fix misplaced routes, reconcile domain terms & rules, and run validation.
 ```
 
 *Building from source or contributing? See the [development guide](docs/development/README.md).*
@@ -258,17 +258,17 @@ Audit and organize the App Map in this workspace: fix misplaced routes, group no
 <td width="50%" valign="top">
 
 **`projects/<app>-<platform>/`** — *Reusable App Map (OS family suffix `-android` / `-ios`)*
-- `index.md` — app identity &amp; real launch entry points
-- `pages/**` — route hierarchy, HTML wireframes &amp; per-page tips
-- `features/*.md` — attached local panels, sections &amp; overlays
-- `notes/general.md` &amp; `screenshots/` — app-wide rules &amp; reference shots
+- `index.md` — app identity, real launch entry points &amp; optional `## Global Interaction Constraints`
+- `domain/` — lazily-created domain glossary (`glossary.md`) &amp; declarative business rules (`rules.md`)
+- `pages/**` — route hierarchy, HTML wireframes &amp; optional `## Interaction Constraints`
+- `features/*.md` &amp; `screenshots/` — attached local panels, sections, overlays &amp; reference shots
 
 </td>
 </tr>
 </table>
 
 > [!NOTE]
-> Keep test accounts in workspace-root `credentials.yaml`. Archives, notes, and reports only cite field paths (`credentials.yaml#/...`), regular reference shots are kept as-is (mask only if plaintext passwords, API keys, or tokens appear on screen), and `check_notes.py` automatically scans for accidental plaintext leaks.
+> Keep test accounts in workspace-root `credentials.yaml`. Archives and reports only cite field paths (`credentials.yaml#/...`), regular reference shots are kept as-is (mask only if plaintext passwords, API keys, or tokens appear on screen), and `check_archive.py` automatically scans for accidental plaintext leaks.
 
 <details>
 <summary>Reference: 5 MCP tools &amp; <code>tea.*</code> script APIs</summary>

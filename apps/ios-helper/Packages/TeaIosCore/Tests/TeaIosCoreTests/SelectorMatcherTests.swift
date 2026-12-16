@@ -179,7 +179,7 @@ final class SelectorMatcherTests: XCTestCase {
             )
         )
 
-        // Ambiguity returns top-8 summary
+        // Ambiguity returns all matches; selectForAction surfaces top-4 warning preview.
         let ambiguous = SelectorMatcher.match(
             selector: ElementSelector(element_type: "Button"),
             windows: [win],
@@ -187,14 +187,22 @@ final class SelectorMatcherTests: XCTestCase {
             screenWidthPx: 786,
             screenHeightPx: 1704
         )
-        guard case .ambiguous(let matches, let summary) = ambiguous else {
+        guard case .ambiguous(let matches) = ambiguous else {
             return XCTFail("Expected ambiguous outcome, got \(ambiguous)")
         }
         XCTAssertEqual(matches.count, 12)
-        XCTAssertTrue(summary.contains("12 elements match"))
-        XCTAssertTrue(summary.contains("[0]"))
-        XCTAssertTrue(summary.contains("[7]"))
-        XCTAssertFalse(summary.contains("[8]"))
+        if case .selected(let first, let warning) = SelectorMatcher.selectForAction(
+            outcome: ambiguous,
+            selector: ElementSelector(element_type: "Button")
+        ) {
+            XCTAssertEqual(first.node.identifier, "btn_0")
+            XCTAssertTrue(warning?.contains("matched 12 elements") ?? false)
+            XCTAssertTrue(warning?.contains("[0]") ?? false)
+            XCTAssertTrue(warning?.contains("[3]") ?? false)
+            XCTAssertFalse(warning?.contains("[4]") ?? true)
+        } else {
+            XCTFail("Expected selected with warning for ambiguous outcome")
+        }
 
         // Miss returns closest suggestions (Dice + edit distance >= 0.45)
         let miss = SelectorMatcher.match(
@@ -231,7 +239,9 @@ final class SelectorMatcherTests: XCTestCase {
             screenWidthPx: 786,
             screenHeightPx: 1704
         )
-        XCTAssertEqual(outOfRange.errorCode, .elementIndexOutOfRange)
+        guard case .indexOutOfRange = outOfRange else {
+            return XCTFail("Expected indexOutOfRange, got \(outOfRange)")
+        }
     }
 
     func testValidationErrorsIncludeSystemUiAndScrollViewThreshold() {
@@ -287,28 +297,30 @@ final class SelectorMatcherTests: XCTestCase {
         )
 
         // Empty selector fails validation
-        XCTAssertEqual(
-            SelectorMatcher.match(
-                selector: ElementSelector(anchor_text: "Row Alpha"),
-                windows: [appWin],
-                scale: 2,
-                screenWidthPx: 786,
-                screenHeightPx: 1704
-            ).errorCode,
-            .invalidSelector
-        )
+        if case .invalidSelector = SelectorMatcher.match(
+            selector: ElementSelector(anchor_text: "Row Alpha"),
+            windows: [appWin],
+            scale: 2,
+            screenWidthPx: 786,
+            screenHeightPx: 1704
+        ) {
+            // expected
+        } else {
+            XCTFail("Expected invalidSelector for anchor-only selector")
+        }
 
         // Invalid regex fails validation
-        XCTAssertEqual(
-            SelectorMatcher.match(
-                selector: ElementSelector(text: "[unclosed", match_mode: .regex),
-                windows: [appWin],
-                scale: 2,
-                screenWidthPx: 786,
-                screenHeightPx: 1704
-            ).errorCode,
-            .invalidSelector
-        )
+        if case .invalidSelector = SelectorMatcher.match(
+            selector: ElementSelector(text: "[unclosed", match_mode: .regex),
+            windows: [appWin],
+            scale: 2,
+            screenWidthPx: 786,
+            screenHeightPx: 1704
+        ) {
+            // expected
+        } else {
+            XCTFail("Expected invalidSelector for unclosed regex")
+        }
 
         // Anchor stops before ScrollView so Row Beta's Button never leaks into Row Alpha
         let scrollIsolation = SelectorMatcher.match(
@@ -318,7 +330,9 @@ final class SelectorMatcherTests: XCTestCase {
             screenWidthPx: 786,
             screenHeightPx: 1704
         )
-        XCTAssertEqual(scrollIsolation.errorCode, .elementNotFound)
+        guard case .notFound = scrollIsolation else {
+            return XCTFail("Expected notFound, got \(scrollIsolation)")
+        }
 
         // Unfocused system window excluded by default, included with include_system_ui=true
         let hiddenStatus = SelectorMatcher.match(
@@ -328,7 +342,9 @@ final class SelectorMatcherTests: XCTestCase {
             screenWidthPx: 786,
             screenHeightPx: 1704
         )
-        XCTAssertEqual(hiddenStatus.errorCode, .elementNotFound)
+        guard case .notFound = hiddenStatus else {
+            return XCTFail("Expected notFound for unfocused system window, got \(hiddenStatus)")
+        }
 
         let shownStatus = SelectorMatcher.match(
             selector: ElementSelector(text: "9:41", include_system_ui: true),
@@ -337,7 +353,10 @@ final class SelectorMatcherTests: XCTestCase {
             screenWidthPx: 786,
             screenHeightPx: 1704
         )
-        XCTAssertEqual(shownStatus.selectedMatch?.semanticText, "9:41")
+        guard case .matched(let matchedStatus) = shownStatus else {
+            return XCTFail("Expected matched for include_system_ui=true, got \(shownStatus)")
+        }
+        XCTAssertEqual(matchedStatus.semanticText, "9:41")
     }
 
     func testInputTitleFallbackLabelMatchesTargetAnchorClosestAndSkipsInvisibleNodes() {
@@ -409,7 +428,7 @@ final class SelectorMatcherTests: XCTestCase {
         XCTAssertEqual(matchedEmail.semanticLabel, "Email")
         XCTAssertTrue(matchedEmail.description.contains("label=\"Email\""))
 
-        // 2. Ambiguity summary includes label="Email"
+        // 2. Ambiguity warning includes label="Email"
         let ambiguous = SelectorMatcher.match(
             selector: ElementSelector(label: "Email"),
             windows: [win],
@@ -417,11 +436,18 @@ final class SelectorMatcherTests: XCTestCase {
             screenWidthPx: 786,
             screenHeightPx: 1704
         )
-        guard case .ambiguous(let ambMatches, let summary) = ambiguous else {
+        guard case .ambiguous(let ambMatches) = ambiguous else {
             return XCTFail("Expected ambiguous match across two Email fields, got \(ambiguous)")
         }
         XCTAssertEqual(ambMatches.count, 2)
-        XCTAssertTrue(summary.contains("label=\"Email\""))
+        if case .selected(_, let warning) = SelectorMatcher.selectForAction(
+            outcome: ambiguous,
+            selector: ElementSelector(label: "Email")
+        ) {
+            XCTAssertTrue(warning?.contains("label=\"Email\"") ?? false)
+        } else {
+            XCTFail("Expected selected with warning for ambiguous Email fields")
+        }
 
         // 3. anchor_text matches semanticLabel from TextField.title
         let anchored = SelectorMatcher.match(
@@ -457,15 +483,17 @@ final class SelectorMatcherTests: XCTestCase {
             screenWidthPx: 786,
             screenHeightPx: 1704
         )
-        XCTAssertEqual(hiddenMatch.errorCode, .elementNotFound)
-        let formatted = CompactTreeFormatter.format(
+        guard case .notFound = hiddenMatch else {
+            return XCTFail("Expected notFound for hidden field, got \(hiddenMatch)")
+        }
+        let formatted = CompactTreeFormatter.formatWithRefs(
             windows: [win],
             screenWidthPt: 393,
             screenHeightPt: 852,
             scale: 2,
             rotation: 0,
             collapseOffscreen: true
-        )
+        ).tree
         XCTAssertFalse(formatted.contains("Secret Hidden"))
     }
 
@@ -523,7 +551,7 @@ final class SelectorMatcherTests: XCTestCase {
             screenHeightPx: 1704,
             visibleOnly: false
         )
-        guard case .ambiguous(let allMatches, _) = discoveryOutcome else {
+        guard case .ambiguous(let allMatches) = discoveryOutcome else {
             return XCTFail("Expected both visible and off-screen matches when visibleOnly=false, got \(discoveryOutcome)")
         }
         XCTAssertEqual(allMatches.count, 2)
@@ -637,7 +665,7 @@ final class SelectorMatcherTests: XCTestCase {
             screenHeightPx: 1704,
             visibleOnly: false
         )
-        guard case .ambiguous(let saveMatches, _) = saveOutcome else {
+        guard case .ambiguous(let saveMatches) = saveOutcome else {
             return XCTFail("Expected 4 distinct Save matches after deduping ghost2, got \(saveOutcome)")
         }
         // ghost1 kept, ghost2 dropped, differentType kept, differentId kept, distinctPos kept -> 4 total.
@@ -651,7 +679,7 @@ final class SelectorMatcherTests: XCTestCase {
             screenHeightPx: 1704,
             visibleOnly: false
         )
-        guard case .ambiguous(let switchMatches, _) = switchOutcome else {
+        guard case .ambiguous(let switchMatches) = switchOutcome else {
             return XCTFail("Expected 2 switches with distinct values to remain distinct, got \(switchOutcome)")
         }
         XCTAssertEqual(switchMatches.count, 2)
@@ -677,7 +705,7 @@ final class SelectorMatcherTests: XCTestCase {
             screenHeightPx: 1704,
             visibleOnly: true
         )
-        guard case .ambiguous(let crossWinMatches, _) = crossWinOutcome else {
+        guard case .ambiguous(let crossWinMatches) = crossWinOutcome else {
             return XCTFail("Expected cross-window identical nodes to stay distinct, got \(crossWinOutcome)")
         }
         XCTAssertEqual(crossWinMatches.count, 2)
@@ -718,7 +746,9 @@ final class SelectorMatcherTests: XCTestCase {
             screenHeightPx: 1704,
             visibleOnly: true
         )
-        XCTAssertNil(outcome.errorCode)
+        guard case .ambiguous = outcome else {
+            return XCTFail("Expected ambiguous outcome, got \(outcome)")
+        }
 
         let selection = SelectorMatcher.selectForAction(outcome: outcome, selector: sel)
         guard case .selected(let picked, let warning) = selection else {
@@ -758,7 +788,9 @@ final class SelectorMatcherTests: XCTestCase {
             screenHeightPx: 1704,
             visibleOnly: true
         )
-        XCTAssertEqual(oobOutcome.errorCode, .elementIndexOutOfRange)
+        guard case .indexOutOfRange = oobOutcome else {
+            return XCTFail("Expected indexOutOfRange, got \(oobOutcome)")
+        }
         guard case .retryableIndexOutOfRange = SelectorMatcher.selectForAction(
             outcome: oobOutcome,
             selector: oobSel
@@ -815,7 +847,9 @@ final class SelectorMatcherTests: XCTestCase {
             screenWidthPx: 1179,
             screenHeightPx: 2556
         )
-        XCTAssertNotNil(exactDevice.selectedMatch)
+        guard case .matched = exactDevice else {
+            return XCTFail("Expected exact device match, got \(exactDevice)")
+        }
 
         let containsDevice = SelectorMatcher.match(
             selector: ElementSelector(id: "Foo.framework/bar", match_mode: .contains),
@@ -824,7 +858,9 @@ final class SelectorMatcherTests: XCTestCase {
             screenWidthPx: 1179,
             screenHeightPx: 2556
         )
-        XCTAssertNotNil(containsDevice.selectedMatch)
+        guard case .matched = containsDevice else {
+            return XCTFail("Expected contains device match, got \(containsDevice)")
+        }
 
         // Regex match against normalized identifier.
         let regexSim = SelectorMatcher.match(
@@ -834,7 +870,9 @@ final class SelectorMatcherTests: XCTestCase {
             screenWidthPx: 1179,
             screenHeightPx: 2556
         )
-        XCTAssertNotNil(regexSim.selectedMatch)
+        guard case .matched = regexSim else {
+            return XCTFail("Expected regex sim match, got \(regexSim)")
+        }
 
         // Stripped host prefix must NOT match contains or leak into Closest suggestions.
         let hostPrefixMiss = SelectorMatcher.match(
@@ -844,7 +882,22 @@ final class SelectorMatcherTests: XCTestCase {
             screenWidthPx: 1179,
             screenHeightPx: 2556
         )
-        XCTAssertEqual(hostPrefixMiss.errorCode, .elementNotFound)
+        guard case .notFound = hostPrefixMiss else {
+            return XCTFail("Expected notFound for stripped host prefix, got \(hostPrefixMiss)")
+        }
+
+        // Step 51 fix: id typo miss surfaces Closest suggestions matched against normalized id.
+        let idTypoMiss = SelectorMatcher.match(
+            selector: ElementSelector(id: "shop_bag_ico@3x.png"),
+            windows: [win],
+            scale: 3,
+            screenWidthPx: 1179,
+            screenHeightPx: 2556
+        )
+        guard case .notFound(_, let idClosest, _) = idTypoMiss else {
+            return XCTFail("Expected notFound with id Closest suggestions, got \(idTypoMiss)")
+        }
+        XCTAssertTrue(idClosest.contains(where: { $0.contains("id=\"shop_bag_icon@3x.png\"") }), "Expected id candidate in Closest: \(idClosest)")
 
         let typoMiss = SelectorMatcher.match(
             selector: ElementSelector(label: "Shopping Bg"),

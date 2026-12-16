@@ -192,6 +192,8 @@ function formatValueForOutput(val, collectImage) {
     maxArrayLength: null,
     maxStringLength: null,
     colors: false,
+    compact: true,
+    breakLength: 100,
     ...(collectImage ? { _teaCollectImage: collectImage } : {}),
   });
 }

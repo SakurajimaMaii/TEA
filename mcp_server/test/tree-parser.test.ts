@@ -994,5 +994,23 @@ describe("parseCompactTree", () => {
     expect(single.windows).toEqual([]);
     expect(single.roots[0]!.window).toBeNull();
     expect(single.roots[0]!.children[0]!.window).toBeNull();
+
+    // .some() and .every() on UiTree, UiWindow, and UiNode (short-circuiting & TypeError validation)
+    expect(parsed.some((n) => n.text === "Second")).toBe(true);
+    expect(parsed.some((n) => n.text === "Missing")).toBe(false);
+    expect(parsed.every((n) => n.bounds !== null)).toBe(true);
+    expect(parsed.every((n) => n.tag === "TextView")).toBe(false);
+    expect(multiRootWin!.some((n) => n.id === "child2")).toBe(true);
+    expect(multiRootWin!.every((n) => n.window === multiRootWin)).toBe(true);
+    expect(emptyTopWin!.some(() => true)).toBe(false);
+    expect(emptyTopWin!.every(() => false)).toBe(true);
+    expect(single.roots[0]!.some((n) => n.tag === "Button")).toBe(true);
+    expect(single.roots[0]!.every((n) => n.visible)).toBe(true);
+    expect(Object.keys(multiRootWin!)).not.toContain("some");
+    expect(Object.keys(multiRootWin!)).not.toContain("every");
+    expect(() => parsed.some(null as unknown as () => boolean)).toThrow(TypeError);
+    expect(() => parsed.every(null as unknown as () => boolean)).toThrow(TypeError);
+    expect(() => multiRootWin!.some(null as unknown as () => boolean)).toThrow(TypeError);
+    expect(() => single.roots[0]!.every(null as unknown as () => boolean)).toThrow(TypeError);
   });
 });

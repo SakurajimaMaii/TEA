@@ -4,12 +4,8 @@ import {
   stat as nodeStat,
 } from "node:fs/promises";
 import path from "node:path";
-import {
-  Connection,
-  CrashReport,
-  WatchdogReport,
-} from "../types.js";
-import { asRecord, asTextOutput, nonEmptyString, parseJsonObject } from "./process.js";
+import { type FsOps, asRecord, asTextOutput, nonEmptyString, parseJsonObject } from "../process.js";
+import { Connection, CrashReport, WatchdogReport } from "../types.js";
 
 const CRASH_STACK_MAX_LINES = 80;
 const MAX_REPORTS_PER_POLL = 3;
@@ -33,27 +29,17 @@ export type ParsedIpsDiagnostic =
       report: WatchdogReport;
     };
 
-export type ParsedIpsReport = ParsedIpsDiagnostic;
-
-export interface IpsDiagnosticsScannerOptions {
+export interface IpsDiagnosticsScannerOptions extends Partial<FsOps> {
   expectedPlatformCode: 7 | 2;
-  fallbackCrashSummary?: string;
   resolveReportsDir: (c: Connection) => string | Promise<string>;
-  matchesConnection?: (diag: ParsedIpsReport, c: Connection) => boolean;
+  matchesConnection?: (diag: ParsedIpsDiagnostic, c: Connection) => boolean;
   excludedApps?: (c: Connection) => ReadonlySet<string> | undefined;
-  readDir?: (dirPath: string) => Promise<string[]>;
-  readFile?: (filePath: string, encoding?: BufferEncoding) => Promise<string | Buffer>;
-  stat?: (filePath: string) => Promise<{
-    isFile(): boolean;
-    isDirectory(): boolean;
-    mtimeMs: number;
-  }>;
 }
 
 /**
  * Returns true if `app` belongs to TEA's own iOS helper / XCTest runner (or any
- * caller-supplied helper bundle IDs), so helper diagnostics never masquerade as
- * target-app crashes or watchdogs.
+ * caller-supplied helper bundle IDs), so helper diagnostics and app listings never
+ * expose internal helper bundles.
  */
 export function isTeaHelperAppId(
   app: string,
@@ -73,9 +59,7 @@ export function isTeaHelperAppId(
   if (extraExcluded && extraExcluded.size > 0) {
     if (extraExcluded.has(app.trim())) return true;
     for (const item of extraExcluded) {
-      if (item.trim().toLowerCase() === normalized) {
-        return true;
-      }
+      if (item.trim().toLowerCase() === normalized) return true;
     }
   }
   return false;
@@ -90,16 +74,9 @@ function parseIpsTimestampMs(raw: unknown): number | null {
       str,
     );
   if (appleMatch) {
-    const datePart = appleMatch[1]!;
-    const timePart = appleMatch[2]!;
-    const rawFrac = appleMatch[3] ?? "";
-    const msPart = rawFrac ? rawFrac.slice(0, 3).padEnd(3, "0") : "000";
-    const tz =
-      appleMatch[4] && appleMatch[5]
-        ? `${appleMatch[4]}:${appleMatch[5]}`
-        : "Z";
-    const iso = `${datePart}T${timePart}.${msPart}${tz}`;
-    const parsed = Date.parse(iso);
+    const msPart = (appleMatch[3] ?? "").slice(0, 3).padEnd(3, "0");
+    const tz = appleMatch[4] && appleMatch[5] ? `${appleMatch[4]}:${appleMatch[5]}` : "Z";
+    const parsed = Date.parse(`${appleMatch[1]!}T${appleMatch[2]!}.${msPart}${tz}`);
     if (Number.isFinite(parsed)) return Math.trunc(parsed);
   }
 
@@ -108,15 +85,9 @@ function parseIpsTimestampMs(raw: unknown): number | null {
 }
 
 function containsWatchdogCode(val: unknown): boolean {
-  if (typeof val === "number") {
-    return val === WATCHDOG_CODE_DECIMAL;
-  }
-  if (typeof val === "string") {
-    return val.toLowerCase().includes("8badf00d");
-  }
-  if (Array.isArray(val)) {
-    return val.some((item) => containsWatchdogCode(item));
-  }
+  if (typeof val === "number") return val === WATCHDOG_CODE_DECIMAL;
+  if (typeof val === "string") return val.toLowerCase().includes("8badf00d");
+  if (Array.isArray(val)) return val.some(containsWatchdogCode);
   return false;
 }
 
@@ -127,17 +98,13 @@ function formatIpsFrames(
 ): string[] {
   if (!Array.isArray(frames)) return [];
   const lines: string[] = [];
-  if (prefix && frames.length > 0) {
-    lines.push(prefix);
-  }
+  if (prefix && frames.length > 0) lines.push(prefix);
   for (let i = 0; i < frames.length && lines.length < CRASH_STACK_MAX_LINES; i += 1) {
     const f = asRecord(frames[i]);
     if (!f) continue;
     const imgIdx =
-      typeof f.imageIndex === "number" && Number.isInteger(f.imageIndex)
-        ? f.imageIndex
-        : -1;
-    const imgRec = imgIdx >= 0 ? (usedImages[imgIdx] ?? undefined) : undefined;
+      typeof f.imageIndex === "number" && Number.isInteger(f.imageIndex) ? f.imageIndex : -1;
+    const imgRec = imgIdx >= 0 ? usedImages[imgIdx] : undefined;
     const imgName =
       nonEmptyString(imgRec?.name) ??
       (nonEmptyString(imgRec?.path) ? path.basename(String(imgRec!.path)) : null) ??
@@ -152,21 +119,19 @@ function formatIpsFrames(
 }
 
 function extractIpsStack(payload: Record<string, unknown>): string[] {
-  const usedImages: readonly (Record<string, unknown> | null)[] = Array.isArray(payload.usedImages)
-    ? payload.usedImages.map((item) => asRecord(item))
+  const usedImages = Array.isArray(payload.usedImages)
+    ? payload.usedImages.map(asRecord)
     : [];
 
-  const out: string[] = [];
-  const lastEx = formatIpsFrames(
+  const out = formatIpsFrames(
     payload.lastExceptionBacktrace,
     usedImages,
     "--- Last Exception Backtrace ---",
   );
-  out.push(...lastEx);
 
   if (Array.isArray(payload.threads) && out.length < CRASH_STACK_MAX_LINES) {
     const threads = payload.threads
-      .map((item) => asRecord(item))
+      .map(asRecord)
       .filter((item): item is Record<string, unknown> => item !== null);
     const faultingIdx =
       typeof payload.faultingThread === "number" && Number.isInteger(payload.faultingThread)
@@ -181,9 +146,11 @@ function extractIpsStack(payload: Record<string, unknown>): string[] {
         typeof targetThread.queue === "string" && targetThread.queue
           ? `--- Triggered Thread (${targetThread.queue}) ---`
           : "--- Triggered Thread ---";
-      const remaining = CRASH_STACK_MAX_LINES - out.length;
       out.push(
-        ...formatIpsFrames(targetThread.frames, usedImages, threadHeader).slice(0, remaining),
+        ...formatIpsFrames(targetThread.frames, usedImages, threadHeader).slice(
+          0,
+          CRASH_STACK_MAX_LINES - out.length,
+        ),
       );
     }
   }
@@ -198,9 +165,7 @@ function extractIpsAsiLines(payload: Record<string, unknown>): string[] {
     if (!Array.isArray(msgs)) continue;
     for (const msg of msgs) {
       const text = nonEmptyString(msg);
-      if (text) {
-        lines.push(`[${lib}] ${text}`);
-      }
+      if (text) lines.push(`[${lib}] ${text}`);
     }
   }
   return lines;
@@ -214,11 +179,10 @@ function extractIpsAsiLines(payload: Record<string, unknown>): string[] {
 export function parseIpsDiagnosticReport(
   rawContent: string,
   opts?: number | { fallbackEpochMs?: number; fallbackSummary?: string },
-): ParsedIpsReport | null {
+): ParsedIpsDiagnostic | null {
   const fallbackEpochMs = typeof opts === "number" ? opts : opts?.fallbackEpochMs;
   const fallbackSummary =
-    (typeof opts === "object" && opts !== null ? opts.fallbackSummary : undefined) ??
-    "iOS crash";
+    (typeof opts === "object" && opts !== null ? opts.fallbackSummary : undefined) ?? "iOS crash";
 
   const trimmed = rawContent.trim();
   if (!trimmed) return null;
@@ -228,16 +192,13 @@ export function parseIpsDiagnosticReport(
 
   const firstNewline = trimmed.indexOf("\n");
   if (firstNewline >= 0) {
-    const firstLine = trimmed.slice(0, firstNewline).trim();
-    const rest = trimmed.slice(firstNewline + 1).trim();
-    const parsedHeader = parseJsonObject(firstLine);
-    const parsedPayload = parseJsonObject(rest);
+    const parsedHeader = parseJsonObject(trimmed.slice(0, firstNewline).trim());
+    const parsedPayload = parseJsonObject(trimmed.slice(firstNewline + 1).trim());
     if (parsedHeader && parsedPayload) {
       header = parsedHeader;
       payload = parsedPayload;
     }
   }
-
   if (!payload) {
     const single = parseJsonObject(trimmed);
     if (!single) return null;
@@ -269,8 +230,8 @@ export function parseIpsDiagnosticReport(
       : null;
 
   const procPath = nonEmptyString(payload.procPath);
-  const udidMatch = procPath ? /\/CoreSimulator\/Devices\/([A-Za-z0-9-]+)\//.exec(procPath) : null;
-  const simulatorUdid = udidMatch?.[1] ?? null;
+  const simulatorUdid =
+    (procPath ? /\/CoreSimulator\/Devices\/([A-Za-z0-9-]+)\//.exec(procPath)?.[1] : null) ?? null;
 
   const platform =
     typeof header.platform === "number"
@@ -302,19 +263,9 @@ export function parseIpsDiagnosticReport(
         if (s) reasonParts.push(s);
       }
     }
-    const termReason = nonEmptyString(termination?.reason);
-    if (termReason && !reasonParts.includes(termReason)) {
-      reasonParts.push(termReason);
+    for (const extra of [nonEmptyString(termination?.reason), nonEmptyString(termination?.indicator)]) {
+      if (extra && !reasonParts.includes(extra)) reasonParts.push(extra);
     }
-    const indicator = nonEmptyString(termination?.indicator);
-    if (indicator && !reasonParts.includes(indicator)) {
-      reasonParts.push(indicator);
-    }
-    const reason =
-      reasonParts.join("; ") ||
-      nonEmptyString(exception?.type) ||
-      "Watchdog termination (0x8badf00d)";
-
     return {
       kind: "watchdog",
       simulatorUdid,
@@ -325,7 +276,10 @@ export function parseIpsDiagnosticReport(
         app,
         pid,
         terminationCode: "0x8badf00d",
-        reason,
+        reason:
+          reasonParts.join("; ") ||
+          nonEmptyString(exception?.type) ||
+          "Watchdog termination (0x8badf00d)",
         stack,
       },
     };
@@ -333,13 +287,11 @@ export function parseIpsDiagnosticReport(
 
   const exType = nonEmptyString(exception?.type);
   const exSig = nonEmptyString(exception?.signal);
-  const termInd = nonEmptyString(termination?.indicator);
   const summaryParts = [
     exType && exSig ? `${exType} (${exSig})` : (exType ?? exSig ?? null),
-    termInd,
+    nonEmptyString(termination?.indicator),
     asiLines[0] ?? null,
   ].filter((part): part is string => Boolean(part));
-  const summary = summaryParts.join(" — ") || fallbackSummary;
 
   return {
     kind: "crash",
@@ -350,7 +302,7 @@ export function parseIpsDiagnosticReport(
       timestampMs,
       app,
       pid,
-      summary,
+      summary: summaryParts.join(" — ") || fallbackSummary,
       stack,
       preCrashLogs: asiLines,
     },
@@ -359,94 +311,62 @@ export function parseIpsDiagnosticReport(
 
 export class IpsDiagnosticsScanner {
   private readonly opts: IpsDiagnosticsScannerOptions;
-  private readonly readDirImpl: (dirPath: string) => Promise<string[]>;
-  private readonly readFileImpl: (
-    filePath: string,
-    encoding?: BufferEncoding,
-  ) => Promise<string | Buffer>;
-  private readonly statImpl: (filePath: string) => Promise<{
-    isFile(): boolean;
-    isDirectory(): boolean;
-    mtimeMs: number;
-  }>;
+  private readonly fsOps: FsOps;
   private readonly fallbackCrashSummary: string;
-  private readonly inFlightScans = new WeakMap<Connection, Promise<ParsedIpsReport[]>>();
+  private readonly inFlightScans = new WeakMap<Connection, Promise<ParsedIpsDiagnostic[]>>();
   private readonly parseCache = new Map<
     string,
-    { mtimeMs: number; diag: ParsedIpsReport | null }
+    { mtimeMs: number; diag: ParsedIpsDiagnostic | null }
   >();
 
   constructor(opts: IpsDiagnosticsScannerOptions) {
     this.opts = opts;
-    this.readDirImpl = opts.readDir ?? ((dirPath) => nodeReadDir(dirPath));
-    this.readFileImpl =
-      opts.readFile ??
-      ((filePath, encoding) =>
-        encoding ? nodeReadFile(filePath, encoding) : nodeReadFile(filePath));
-    this.statImpl = opts.stat ?? ((filePath) => nodeStat(filePath));
+    this.fsOps = {
+      readDir: opts.readDir ?? ((dirPath) => nodeReadDir(dirPath)),
+      readFile:
+        opts.readFile ??
+        ((filePath, encoding) =>
+          encoding ? nodeReadFile(filePath, encoding) : nodeReadFile(filePath)),
+      stat: opts.stat ?? ((filePath) => nodeStat(filePath)),
+    };
     this.fallbackCrashSummary =
-      opts.fallbackCrashSummary ??
-      (opts.expectedPlatformCode === 7 ? "iOS Simulator crash" : "iOS Device crash");
+      opts.expectedPlatformCode === 7 ? "iOS Simulator crash" : "iOS Device crash";
   }
 
-  private matchesExpectedPlatform(diag: ParsedIpsReport, c: Connection): boolean {
-    if (this.opts.matchesConnection && !this.opts.matchesConnection(diag, c)) {
-      return false;
-    }
-    if (this.opts.expectedPlatformCode === 2) {
-      if (diag.simulatorUdid !== null) return false;
-      if (diag.platform !== null) {
-        return diag.platform === 2;
-      }
-      if (diag.osVersion !== null && /^macOS\b/i.test(diag.osVersion)) {
-        return false;
-      }
-      return true;
-    }
-    // expectedPlatformCode === 7 (iOS Simulator)
-    if (diag.simulatorUdid !== null) {
-      return diag.platform === null || diag.platform === 7;
-    }
-    if (diag.platform !== null) {
-      return diag.platform === 7;
-    }
-    if (diag.osVersion !== null && /^macOS\b/i.test(diag.osVersion)) {
-      return false;
-    }
-    return true;
+  private matchesExpectedPlatform(diag: ParsedIpsDiagnostic, c: Connection): boolean {
+    if (this.opts.matchesConnection && !this.opts.matchesConnection(diag, c)) return false;
+    if (this.opts.expectedPlatformCode === 2 && diag.simulatorUdid !== null) return false;
+    if (diag.platform !== null) return diag.platform === this.opts.expectedPlatformCode;
+    if (diag.simulatorUdid !== null) return true;
+    return !(diag.osVersion !== null && /^macOS\b/i.test(diag.osVersion));
   }
 
-  private scan(c: Connection): Promise<ParsedIpsReport[]> {
+  private scan(c: Connection): Promise<ParsedIpsDiagnostic[]> {
     const existing = this.inFlightScans.get(c);
-    if (existing) {
-      return existing;
-    }
+    if (existing) return existing;
     const promise = this.performScan(c).finally(() => {
-      if (this.inFlightScans.get(c) === promise) {
-        this.inFlightScans.delete(c);
-      }
+      if (this.inFlightScans.get(c) === promise) this.inFlightScans.delete(c);
     });
     this.inFlightScans.set(c, promise);
     return promise;
   }
 
-  private async performScan(c: Connection): Promise<ParsedIpsReport[]> {
+  private async performScan(c: Connection): Promise<ParsedIpsDiagnostic[]> {
     const diagDir = await this.opts.resolveReportsDir(c);
     let files: string[];
     try {
-      files = await this.readDirImpl(diagDir);
+      files = await this.fsOps.readDir(diagDir);
     } catch {
       return [];
     }
 
-    const ipsNames = files.filter((name) => name.toLowerCase().endsWith(".ips"));
     const statted: Array<{ fileName: string; fullPath: string; mtimeMs: number }> = [];
-    for (const fileName of ipsNames) {
+    for (const fileName of files) {
+      if (!fileName.toLowerCase().endsWith(".ips")) continue;
       const fullPath = path.join(diagDir, fileName);
       try {
-        const st = await this.statImpl(fullPath);
-        if (!st.isFile()) continue;
-        statted.push({ fileName, fullPath, mtimeMs: st.mtimeMs });
+        const st = await this.fsOps.stat(fullPath);
+        if (st.isFile()) statted.push({ fileName, fullPath, mtimeMs: st.mtimeMs });
       } catch {
         continue;
       }
@@ -454,21 +374,18 @@ export class IpsDiagnosticsScanner {
     statted.sort((a, b) =>
       a.mtimeMs !== b.mtimeMs ? a.mtimeMs - b.mtimeMs : a.fileName.localeCompare(b.fileName),
     );
-    const recent = statted.slice(-MAX_IPS_FILES_PER_SCAN);
 
     const excludedApps = this.opts.excludedApps?.(c);
-    const parsedList: ParsedIpsReport[] = [];
-    for (const { fullPath, mtimeMs } of recent) {
-      let diag: ParsedIpsReport | null;
+    const parsedList: ParsedIpsDiagnostic[] = [];
+    for (const { fullPath, mtimeMs } of statted.slice(-MAX_IPS_FILES_PER_SCAN)) {
       const cached = this.parseCache.get(fullPath);
+      let diag: ParsedIpsDiagnostic | null;
       if (cached && cached.mtimeMs === mtimeMs) {
-        this.parseCache.delete(fullPath);
-        this.parseCache.set(fullPath, cached);
         diag = cached.diag;
       } else {
         let raw: string;
         try {
-          raw = asTextOutput(await this.readFileImpl(fullPath, "utf8"));
+          raw = asTextOutput(await this.fsOps.readFile(fullPath, "utf8"));
         } catch {
           continue;
         }
@@ -476,14 +393,11 @@ export class IpsDiagnosticsScanner {
           fallbackEpochMs: mtimeMs,
           fallbackSummary: this.fallbackCrashSummary,
         });
-        this.parseCache.delete(fullPath);
-        this.parseCache.set(fullPath, { mtimeMs, diag });
-        if (this.parseCache.size > MAX_IPS_PARSE_CACHE_ENTRIES) {
+        if (this.parseCache.size >= MAX_IPS_PARSE_CACHE_ENTRIES && !this.parseCache.has(fullPath)) {
           const oldest = this.parseCache.keys().next().value;
-          if (oldest !== undefined) {
-            this.parseCache.delete(oldest);
-          }
+          if (oldest !== undefined) this.parseCache.delete(oldest);
         }
+        this.parseCache.set(fullPath, { mtimeMs, diag });
       }
 
       if (!diag) continue;
@@ -496,55 +410,39 @@ export class IpsDiagnosticsScanner {
     return parsedList;
   }
 
-  async pollCrashes(
+  private async pollByKind<T extends CrashReport | WatchdogReport>(
+    c: Connection,
+    sinceEpochMs: number,
+    kind: "crash" | "watchdog",
+  ): Promise<{ reports: T[]; maxEpochMs: number | null }> {
+    const diagnostics = await this.scan(c);
+    const matched = diagnostics
+      .filter((d) => d.kind === kind && d.report.timestampMs > sinceEpochMs)
+      .map((d) => d.report as T);
+
+    if (matched.length === 0) return { reports: [], maxEpochMs: null };
+    const maxEpochMs = matched.reduce(
+      (max, r) => Math.max(max, r.timestampMs),
+      matched[0]!.timestampMs,
+    );
+    return {
+      reports:
+        matched.length > MAX_REPORTS_PER_POLL ? matched.slice(-MAX_REPORTS_PER_POLL) : matched,
+      maxEpochMs,
+    };
+  }
+
+  pollCrashes(
     c: Connection,
     sinceEpochMs: number,
   ): Promise<{ reports: CrashReport[]; maxEpochMs: number | null }> {
-    const diagnostics = await this.scan(c);
-    const crashes = diagnostics
-      .filter(
-        (d): d is Extract<ParsedIpsReport, { kind: "crash" }> =>
-          d.kind === "crash" && d.report.timestampMs > sinceEpochMs,
-      )
-      .map((d) => d.report);
-
-    if (crashes.length === 0) {
-      return { reports: [], maxEpochMs: null };
-    }
-    const maxEpochMs = crashes.reduce(
-      (max, r) => Math.max(max, r.timestampMs),
-      crashes[0]!.timestampMs,
-    );
-    const bounded =
-      crashes.length > MAX_REPORTS_PER_POLL
-        ? crashes.slice(crashes.length - MAX_REPORTS_PER_POLL)
-        : crashes;
-    return { reports: bounded, maxEpochMs };
+    return this.pollByKind<CrashReport>(c, sinceEpochMs, "crash");
   }
 
-  async pollWatchdogs(
+  pollWatchdogs(
     c: Connection,
     sinceEpochMs: number,
   ): Promise<{ reports: WatchdogReport[]; maxEpochMs: number | null }> {
-    const diagnostics = await this.scan(c);
-    const watchdogs = diagnostics
-      .filter(
-        (d): d is Extract<ParsedIpsReport, { kind: "watchdog" }> =>
-          d.kind === "watchdog" && d.report.timestampMs > sinceEpochMs,
-      )
-      .map((d) => d.report);
-
-    if (watchdogs.length === 0) {
-      return { reports: [], maxEpochMs: null };
-    }
-    const maxEpochMs = watchdogs.reduce(
-      (max, w) => Math.max(max, w.timestampMs),
-      watchdogs[0]!.timestampMs,
-    );
-    const bounded =
-      watchdogs.length > MAX_REPORTS_PER_POLL
-        ? watchdogs.slice(watchdogs.length - MAX_REPORTS_PER_POLL)
-        : watchdogs;
-    return { reports: bounded, maxEpochMs };
+    return this.pollByKind<WatchdogReport>(c, sinceEpochMs, "watchdog");
   }
 }

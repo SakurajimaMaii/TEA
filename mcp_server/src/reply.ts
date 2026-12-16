@@ -23,18 +23,6 @@ export interface AppInfo {
   entries?: string[];
 }
 
-export interface AppList {
-  apps: AppInfo[];
-  total: number;
-}
-
-export function makeAppList(apps: AppInfo[]): AppList {
-  return {
-    apps,
-    total: apps.length,
-  };
-}
-
 function compactAppText(raw: string): string {
   return raw.toLowerCase().replace(/[\s._\-/]+/g, "");
 }

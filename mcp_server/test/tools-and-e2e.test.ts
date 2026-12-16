@@ -584,19 +584,19 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       expect(ref).toContain('"home" | "enter" | "backspace"');
       expect(ref).toContain("tea.setClipboard(");
       expect(ref).toContain("Paste");
-      expect(ref).toContain("粘贴");
+      expect(ref).not.toContain("粘贴");
       expect(ref).toContain("Allow Paste");
       expect(ref).toContain("longPress: true");
       expect(ref).toContain("app_changed");
       expect(ref).toContain("currentApp");
       expect(ref).toContain("snap.app");
       expect(ref).toContain("SpringBoard");
-      expect(ref).toContain("ContactsUI.LimitedAccessPromptView");
+      expect(ref).not.toContain("ContactsUI.LimitedAccessPromptView");
       expect(ref).toContain("UIWindow");
       expect(ref).toContain("[window type=<app|system|...>");
       expect(ref).not.toContain("type=<app|ime|system");
       expect(ref).not.toContain("type=ime");
-      expect(ref).toContain("single-point OS hit-test");
+      expect(ref).toContain("same-window modal/overlay");
       expect(ref).toContain("target_occluded");
       expect(ref).toContain("device_locked");
       expect(ref).toContain("| `device_locked` |");
@@ -668,19 +668,18 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       }
     }
 
-    // Per-variant differentiation: ios-simulator vs ios-device
+    // Single-layer iOS spec with minimal simulator vs device parameter notes
     for (const simRef of [refIosSimUnconfigured, refIosSimConfigured]) {
       expect(simRef).toContain('platform: "ios-simulator"');
-      expect(simRef).toContain("iOS Simulator");
-      expect(simRef).toContain("Captured directly on the simulator as orientation-normalized JPEG");
-      expect(simRef).toContain("simulator pasteboard");
+      expect(simRef).toContain("Platform Specification: iOS");
+      expect(simRef).toContain("orientation-normalized JPEG");
+      expect(simRef).toContain("UIPasteboard");
       expect(simRef).toContain("within?: Selector | { ref: string } |");
       expect(simRef).toContain("within: { ref: \"@e31\" }");
       expect(simRef).toContain("hardwareKeyboardConnected: boolean | null");
       expect(simRef).toContain("hardware-keyboard connection");
       expect(simRef).not.toContain("Shift+Cmd+K");
       expect(simRef).not.toContain("simctl");
-      expect(simRef).not.toContain("UIPasteboard");
       expect(simRef).not.toContain("Developer Mode");
       expect(simRef).not.toContain("| `device_not_paired` |");
       expect(simRef).not.toContain("| `developer_mode_disabled` |");
@@ -688,11 +687,11 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
     }
     for (const devRef of [refIosDevUnconfigured, refIosDevConfigured]) {
       expect(devRef).toContain('platform: "ios-device"');
-      expect(devRef).toContain("iOS Device");
+      expect(devRef).toContain("Platform Specification: iOS");
       expect(devRef).toContain("Developer Mode");
       expect(devRef).toContain("UIPasteboard");
       expect(devRef).toContain("zero UI side effects");
-      expect(devRef).toContain("Captured directly on the device as orientation-normalized JPEG");
+      expect(devRef).toContain("orientation-normalized JPEG");
       expect(devRef).toContain("| `device_not_paired` |");
       expect(devRef).toContain("| `developer_mode_disabled` |");
       expect(devRef).toContain("| `signing_identity_missing` |");
@@ -756,7 +755,7 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       const offlineMissingText = (offlineMissing.content[0] as { text: string }).text;
       expect(offlineMissingText).toContain("[invalid_argument]");
       expect(offlineMissingText).toContain(
-        "offline `tea.map.*` queries do not require `tea_get_api_reference`",
+        "`tea.map.*` queries do not require `tea_get_api_reference`",
       );
 
       const offlineAndroid = await offlineTools.get("tea_get_api_reference")!({
@@ -1084,7 +1083,7 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
         );
         fs.writeFileSync(
           path.join(proj, "pages/主页.md"),
-          "---\nupdated_at: 2026-11-30\nsource_run: runs/2026-11-30-a3f27c91bd\n---\n# 主页\n## 参考截图\n![[screenshots/home.png]]\n## UI 示意\n<div>home</div>\n## 页面功能\n- 首页\n## 页面跳转\n- 无\n",
+          "---\nupdated_at: 2026-11-30\nsource_run: runs/2026-11-30-a3f27c91bd\n---\n# 主页\n## Reference Screenshots\n![[screenshots/home.png]]\n## UI Layout\n<div>home</div>\n## Capabilities\n- 首页\n## Navigation\n- 无\n",
         );
 
         const child = spawn(process.execPath, [DIST_MAIN], {
@@ -1409,7 +1408,7 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
         );
         fs.writeFileSync(
           path.join(proj, "pages/主页.md"),
-          "---\nupdated_at: 2026-12-07\nsource_run: runs/2026-12-07-a3f27c91bd\n---\n# 主页\n## 参考截图\n![[screenshots/home.png]]\n## UI 示意\n<div>home</div>\n## 页面功能\n- 首页\n## 页面跳转\n- 无\n",
+          "---\nupdated_at: 2026-12-07\nsource_run: runs/2026-12-07-a3f27c91bd\n---\n# 主页\n## Reference Screenshots\n![[screenshots/home.png]]\n## UI Layout\n<div>home</div>\n## Capabilities\n- 首页\n## Navigation\n- 无\n",
         );
 
         const pngBytes = await createSolidPng(16, 16, 120, 120, 120);
@@ -1593,7 +1592,7 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
         );
         fs.writeFileSync(
           path.join(proj, "pages/主页.md"),
-          "---\nupdated_at: 2026-12-07\nsource_run: runs/2026-12-07-a3f27c91bd\n---\n# 主页\n## 参考截图\n![[screenshots/home.png]]\n## UI 示意\n<div>home</div>\n## 页面功能\n- 首页\n## 页面跳转\n- 无\n",
+          "---\nupdated_at: 2026-12-07\nsource_run: runs/2026-12-07-a3f27c91bd\n---\n# 主页\n## Reference Screenshots\n![[screenshots/home.png]]\n## UI Layout\n<div>home</div>\n## Capabilities\n- 首页\n## Navigation\n- 无\n",
         );
 
         // 1. Official v2 Client + StdioClientTransport pinned to modern 2026-07-28 era via serveStdio
@@ -1797,7 +1796,7 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
         );
         fs.writeFileSync(
           path.join(proj, "pages/主页.md"),
-          "---\nupdated_at: 2026-12-07\nsource_run: runs/2026-12-07-a3f27c91bd\n---\n# 主页\n## 参考截图\n![[screenshots/home.png]]\n## UI 示意\n<div>home</div>\n## 页面功能\n- 首页\n## 页面跳转\n- 无\n",
+          "---\nupdated_at: 2026-12-07\nsource_run: runs/2026-12-07-a3f27c91bd\n---\n# 主页\n## Reference Screenshots\n![[screenshots/home.png]]\n## UI Layout\n<div>home</div>\n## Capabilities\n- 首页\n## Navigation\n- 无\n",
         );
 
         const makeMockProvider = (): DeviceProvider =>
@@ -2428,7 +2427,7 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       },
       deviceEpochMs: async () => Date.now(),
       page: async () => "com.demo/.MainActivity",
-      tree: async () => "[1080x2400 rotation=0]",
+      tree: async () => ({ tree: "[1080x2400 rotation=0]" }),
       shot: async () => ({
         bytes: Buffer.from([1]),
         meta: { width: 1080, height: 2400, format: "png" },

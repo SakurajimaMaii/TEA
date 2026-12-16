@@ -82,11 +82,11 @@ function createAbortAwareProvider(opts?: {
     async page(): Promise<string | null> {
       return "com.demo/.MainActivity";
     },
-    async tree(): Promise<string> {
+    async tree(): Promise<{ tree: string }> {
       const sig = currentAbortSignal();
       if (sig?.aborted) throw DeviceError.timeout("Request /tree cancelled.");
-      if (opts?.onTree) return opts.onTree(sig);
-      return '[1080x2400 rotation=0]\n- TextView text="Ready" [0,0][100,100]';
+      if (opts?.onTree) return { tree: await opts.onTree(sig) };
+      return { tree: '[1080x2400 rotation=0]\n- TextView text="Ready" [0,0][100,100]' };
     },
     async perform(): Promise<string> {
       const sig = currentAbortSignal();

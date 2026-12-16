@@ -201,10 +201,12 @@ internal class TransientBuffer(
             "androidx.recyclerview.widget.RecyclerView",
         )
 
+        private val WHITESPACE_REGEX = Regex("\\s+")
+
         private fun normalizeText(raw: String): String =
             raw.replace('\r', ' ')
                 .replace('\n', ' ')
-                .replace(Regex("\\s+"), " ")
+                .replace(WHITESPACE_REGEX, " ")
                 .trim()
 
         /**
