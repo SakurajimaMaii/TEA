@@ -140,6 +140,70 @@ describe("Android adapter parsers and guards", () => {
     ).toBeNull();
   });
 
+  it("display_sections_select_default_display_0_over_secondary_screen", () => {
+    const dualScreenDump = [
+      "  Display: mDisplayId=1 (organized)",
+      "  mCurrentFocus=null",
+      "  mFocusedApp=ActivityRecord{1001 u0 com.example.secondary/.SecondaryLauncher t1}",
+      "  Display: mDisplayId=0 (organized)",
+      "  mCurrentFocus=Window{1002 u0 com.example.focus/com.example.focus.MainActivity}",
+      "  mFocusedApp=ActivityRecord{1003 u0 com.example.focus/.MainActivity t2}",
+    ].join("\n");
+    expect(parseFocusedActivity(dualScreenDump)).toBe(
+      "com.example.focus/com.example.focus.MainActivity",
+    );
+
+    expect(
+      parseFocusedActivity(
+        [
+          "  Display: mDisplayId=1 (organized)",
+          "  mCurrentFocus=null",
+          "  mFocusedApp=ActivityRecord{1004 u0 com.example.secondary/.SecondaryLauncher t3}",
+          "  mImeWindow=null  Display: mDisplayId=0 (organized)",
+          "  mCurrentFocus=Window{1005 u0 com.example.focus/com.example.focus.view.PlayerActivity}",
+          "  mFocusedApp=ActivityRecord{1006 u0 com.example.focus/.view.PlayerActivity t4}",
+        ].join("\n"),
+      ),
+    ).toBe(
+      "com.example.focus/com.example.focus.view.PlayerActivity",
+    );
+
+    expect(
+      parseFocusedActivity(
+        [
+          "Display: mDisplayId=0",
+          "mCurrentFocus=null",
+          "mFocusedApp=ActivityRecord{1 u0 com.demo/.Main t1}",
+          "Display: mDisplayId=1",
+          "mCurrentFocus=null",
+          "mFocusedApp=ActivityRecord{2 u0 com.other/.Other t2}",
+        ].join("\n"),
+      ),
+    ).toBe("com.demo/com.demo.Main");
+
+    expect(
+      parseFocusedActivity(
+        [
+          "Display: mDisplayId=1",
+          "mCurrentFocus=Window{1 u0 com.other/.Other}",
+          "mFocusedApp=ActivityRecord{2 u0 com.other/.Other t2}",
+          "Display: mDisplayId=0",
+          "mCurrentFocus=null",
+          "mFocusedApp=null",
+        ].join("\n"),
+      ),
+    ).toBeNull();
+
+    expect(
+      parseFocusedActivity(
+        [
+          "Display: mDisplayId=1",
+          "mFocusedApp=ActivityRecord{2 u0 com.other/.Other t2}",
+        ].join("\n"),
+      ),
+    ).toBeNull();
+  });
+
   it("inventory_keeps_all_apps_even_when_names_are_unavailable", () => {
     let raw = "package:android\npackage:com.example.app000\n";
     for (let i = 600; i >= 0; i -= 1) {
@@ -687,13 +751,13 @@ describe("Android adapter parsers and guards", () => {
       "com.demo/com.demo.Main",
     );
     expect(pageShellCalls).toEqual([
-      "dumpsys window windows | grep -E 'mFocusedApp|mCurrentFocus' || true",
+      "dumpsys window windows | grep -E 'Display: mDisplayId=|mFocusedApp=|mCurrentFocus=' || true",
     ]);
 
     pageShellCalls.length = 0;
     expect(await provider.page({ serial: "S33", token: "T", port: 41888, sdkInt: 33 })).toBeNull();
     expect(pageShellCalls).toEqual([
-      "dumpsys window displays | grep -E 'mFocusedApp|mCurrentFocus' || true",
+      "dumpsys window displays | grep -E 'Display: mDisplayId=|mFocusedApp=|mCurrentFocus=' || true",
     ]);
 
     pageShellSpy.mockRejectedValueOnce(new Error("device offline"));

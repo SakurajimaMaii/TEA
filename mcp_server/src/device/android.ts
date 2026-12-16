@@ -795,8 +795,8 @@ export class AndroidProvider implements DeviceProvider {
     const sdkInt = (c as AndroidConnection).sdkInt ?? null;
     const cmd =
       sdkInt != null && sdkInt < 29
-        ? "dumpsys window windows | grep -E 'mFocusedApp|mCurrentFocus' || true"
-        : "dumpsys window displays | grep -E 'mFocusedApp|mCurrentFocus' || true";
+        ? "dumpsys window windows | grep -E 'Display: mDisplayId=|mFocusedApp=|mCurrentFocus=' || true"
+        : "dumpsys window displays | grep -E 'Display: mDisplayId=|mFocusedApp=|mCurrentFocus=' || true";
     let out: string;
     try {
       out = await this.adbShell(c.serial, cmd);
@@ -1536,9 +1536,7 @@ function extractComponentFromBracedRecord(
   return null;
 }
 
-export function parseFocusedActivity(dump: string): string | null {
-  const lines = dump.split(/\r?\n/);
-
+function extractFocusedActivityFromLines(lines: readonly string[]): string | null {
   for (const rawLine of lines) {
     if (!rawLine.includes("mFocusedApp=")) continue;
     const match =
@@ -1554,6 +1552,51 @@ export function parseFocusedActivity(dump: string): string | null {
   }
 
   return null;
+}
+
+export function parseFocusedActivity(dump: string): string | null {
+  const lines = dump.split(/\r?\n/);
+
+  let currentDisplayId: number | null = null;
+  let hasDisplaySections = false;
+  let mainDisplayLines: string[] | null = null;
+  const displayMarkerRe = /Display:\s*mDisplayId=(\d+)\b/g;
+  const pushMainDisplayLine = (text: string): void => {
+    if (currentDisplayId === 0 && mainDisplayLines !== null && text.trim().length > 0) {
+      mainDisplayLines.push(text);
+    }
+  };
+
+  for (const rawLine of lines) {
+    displayMarkerRe.lastIndex = 0;
+    let cursor = 0;
+    let foundMarker = false;
+    let match: RegExpExecArray | null;
+    while ((match = displayMarkerRe.exec(rawLine)) !== null) {
+      foundMarker = true;
+      hasDisplaySections = true;
+      // Some dumps omit the newline before the next display header, so a line may contain
+      // both the previous display's field text and the next "Display: mDisplayId=..." marker.
+      pushMainDisplayLine(rawLine.slice(cursor, match.index));
+      currentDisplayId = Number.parseInt(match[1]!, 10);
+      if (currentDisplayId === 0 && mainDisplayLines === null) {
+        mainDisplayLines = [];
+      }
+      cursor = match.index + match[0].length;
+    }
+    if (foundMarker) {
+      pushMainDisplayLine(rawLine.slice(cursor));
+    } else {
+      pushMainDisplayLine(rawLine);
+    }
+  }
+
+  if (hasDisplaySections) {
+    return mainDisplayLines === null
+      ? null
+      : extractFocusedActivityFromLines(mainDisplayLines);
+  }
+  return extractFocusedActivityFromLines(lines);
 }
 
 const COMPONENT_LINE_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._$-]+$/;
